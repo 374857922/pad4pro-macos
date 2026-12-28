@@ -54,7 +54,6 @@ bool dpuSlicesWanted();
 void dpuSlicesReadArgs();
 void dpuSlicesStart(IOService *dpu);
 bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p3, IOReturn *result);
-bool dpuSlicesSleepStatus(bool *displayOff, const char **panelState, bool *scanning);
 
 extern "C" {
 // Post-mortem breadcrumb (also in the console log): the last stage reached, negative when it failed there.
@@ -246,48 +245,6 @@ uint64_t nowNs()
   uint64_t ns = 0;
   absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
   return ns;
-}
-
-constexpr uint64_t kSleepPages[] = {
-    (kGcc + kGccDispAhb) & ~0xfffull,
-    (kDispCc + kCcAhb) & ~0xfffull,
-    (kDispCc + kCcMdssGdsc) & ~0xfffull,
-    panel::intfReg(1, 0) & ~0xfffull,
-    panel::intfReg(2, 0) & ~0xfffull,
-};
-constexpr unsigned kSleepPageCount = sizeof(kSleepPages) / sizeof(kSleepPages[0]);
-Page gSleepPages[kSleepPageCount];
-uint32_t gSleepSeq;
-
-void mapSleepPages()
-{
-  for (unsigned i = 0; i < kSleepPageCount; ++i) {
-    if (gSleepPages[i].va) continue;
-    IODeviceMemory *m = IODeviceMemory::withRange(kSleepPages[i], 0x1000);
-    IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-    if (m) m->release();
-    if (map) gSleepPages[i] = {kSleepPages[i], map, uintptr_t(map->getVirtualAddress())};
-  }
-}
-
-uint32_t sleepLoad(uint64_t pa)
-{
-  const uint64_t base = pa & ~0xfffull;
-  for (unsigned i = 0; i < kSleepPageCount; ++i) {
-    if (gSleepPages[i].pa == base && gSleepPages[i].va) return rd32(gSleepPages[i].va + uintptr_t(pa & 0xfffull));
-  }
-  return 0xffffffffu;
-}
-
-void logSleepEntry()
-{
-  bool displayOff, scanning;
-  const char *panelState;
-  if (!dpuSlicesSleepStatus(&displayOff, &panelState, &scanning)) return;
-  const panel::SleepStatus st = panel::readSleepStatus(sleepLoad);
-  char body[245];
-  panel::formatSleepStatus(body, sizeof(body), ++gSleepSeq, displayOff ? "off" : "on", panelState, scanning ? "running" : "stopped", st);
-  note("%s", body);
 }
 
 // ------------------------------------------------------------------------------------------------------------- the report
@@ -768,7 +725,6 @@ bool Sm8750Dpu::start(IOService *provider)
          gArgs.level >= 2 ? "; then B1b (sm8750-dpu=2): the flips of sm8750-dpu-flip" : "");
   else note("level 1: loads only, nothing written%s", gArgs.level >= 2 ? "; then B1b (sm8750-dpu=2): the flips of sm8750-dpu-flip" : "");
   setProperty("sm8750-dpu", gArgs.level, 32);
-  mapSleepPages();
   setProperty("IOPlatformSleepAction", sleep_scanout::kPlatformActionPriority, 32);
   setProperty("IOPlatformWakeAction", sleep_scanout::kPlatformActionPriority, 32);
 #if SM8750_DPU_COMMAND_PANEL
@@ -806,12 +762,6 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
 #if SM8750_DPU_EXTERNAL
   if (name && name->isEqualTo(kSm8750DpuOutputFunction)) return outputFunction(static_cast<Sm8750DpuOutputRequest *>(p1));
 #endif
-  if (name && name->isEqualTo("IOPlatformSleepAction")) {
-    IOReturn r = kIOReturnSuccess;
-    dpuSlicesPlatformFunction(name, p1, p2, p3, &r);
-    logSleepEntry();
-    return r;
-  }
   if (dpuSlicesPlatformFunction(name, p1, p2, p3, &result)) return result;
   return IOService::callPlatformFunction(name, wait, p1, p2, p3, p4);
 }
@@ -878,11 +828,6 @@ void Sm8750Dpu::run()
     reportRefresh(s, r);
     reportPath(s, m, r, summary, sizeof summary);
     if (r.milliHz[0]) setProperty("sm8750-dpu-refresh-mhz", r.milliHz[0], 64);
-    if (!dpuSlicesWanted()) {
-      const panel::SleepStatus st = panel::readSleepStatus(load);
-      const bool active = st.intfRead && ((st.intfEn[0] & 1u) || (st.intfEn[1] & 1u));
-      setProperty("sm8750-display-scanout", active ? kOSBooleanTrue : kOSBooleanFalse);
-    }
   }
   setProperty("sm8750-dpu-survey", summary);
   note("summary: %s", summary);

@@ -23,25 +23,21 @@ flips, a ladder of four steps (`sm8750-dpu-flip=1..4`), the last of which serves
 - Night Light in the DSPPs' PCC (`sm8750-dpu-pcc=1|2` from macOS's colour matrices, `native-gop-display-night-shift=1` from Night
   Shift's) and a command-mode panel (`DpuCommandPanel.h`: its refresh rate, brightness, off and on over the DSI command FIFO). One
   thread, its own page maps and a store guard that cannot reach TLMM.
-- `sm8750-dpu-cold=0|1|2|3` (`DpuCold.h`, default 3): a system sleep with the internal display off powers the display off after the
-  timing engines stop, the way Linux does: 1 the panel (display-off, sleep-in, reset, LCD bias, vddio), 2 also both DSI hosts' link
-  clocks, the DSI PLL and both PHYs, 3 also MDSS (VBIF halted, its clocks, the GDSC, the DISPCC PLLs) with MMCX's sleep vote at 0. At
-  wake MMCX is voted back and confirmed, then the display is rebuilt from the words read at sleep entry (the boot's link, PHY, PLL
-  and clock words, the DPU's configuration) and the panel re-initialised with the board's on-commands. A power-off step that fails
-  puts back what it took down (the panel keeps its power); a failed rebuild leaves the display dark without touching unpowered
-  blocks; either turns the cold path off for the boot. 0 keeps the panel powered through the sleep (only the timing engines stop).
-  A command-mode panel keeps its supplies: its worker turned it off before the sleep and turns it on after the rebuild.
-  `sysctl machdep.sm8750_dpu_cold=N` sets the depth of the next sleeps, from 0 up to the boot's value, so one boot can compare
-  depths. Lines: `cold #N: off to depth ...`, `cold #N: on from depth ...`.
-
+- System sleep (`DpuCold.h`). CX collapses in every system sleep and takes the display's power with it, so the display powers down first, the
+  way Linux does: the timing engines, the panel (display-off, sleep-in, reset, LCD bias, vddio), both DSI hosts' link clocks, the DSI
+  PLL and both PHYs, then MDSS (VBIF halted, its clocks, the GDSC, the DISPCC PLLs) with MMCX's sleep vote at 0. At wake MMCX is voted
+  back and confirmed, then the display is rebuilt from the words read at sleep entry (the boot's link, PHY, PLL and clock words, the
+  DPU's configuration) and the panel re-initialised with the board's on-commands. A display that is still on, or does not power down,
+  cancels the sleep, and the wake that follows brings back what went down. A failed rebuild leaves the display dark for the boot
+  without touching unpowered blocks. A command-mode panel keeps its supplies: its worker turned it off before the sleep and turns it
+  on after the rebuild. Lines: `cold #N: off in ...`, `cold #N: on in ...`.
 - The display's power is a lock (`displayPowerTake`, `DpuFlipKernel.h`). Whoever works on the display outside the flips' lock holds it.
-  System sleep takes it before the power-off and gives it back after the rebuild; an external display that is connected keeps the
-  power on, whether or not the internal panel is off.
+  System sleep takes it before the power-off and gives it back after the rebuild.
 
 Design, hardware facts, the staged plan, the boot arguments and the test plan with the expected lines: `docs/drivers/dpu.md` in
 UniXNU-xiaomipad8pro, where this driver comes from (revision 2438556, see `NOTICE`):
 <https://github.com/lenzhang/UniXNU-xiaomipad8pro/blob/2438556c77c90c22c7b76e57eb8b40c44b35f1af/docs/drivers/dpu.md>. It was
-written for the Xiaomi Pad 8 Pro; the comments that cite `docs/drivers/dpu.md` mean that document. The cold path (`sm8750-dpu-cold`)
+written for the Xiaomi Pad 8 Pro; the comments that cite `docs/drivers/dpu.md` mean that document. System sleep
 is described above and in `DpuCold.h`.
 
 | File | What |

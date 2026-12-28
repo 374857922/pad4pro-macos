@@ -3,16 +3,16 @@
 // sleep can let MMCX (and with it CX) collapse. Portable (host tests in tests/cold-path.cpp): the hardware is reached through an
 // Io; the caller stops both timing engines before the power-off and starts them after the power-on (dpu/SleepScanout.h).
 // A command-mode panel (one link) is asleep before the power-off, keeps its supplies, and is woken by its own driver after the
-// power-on: depth 1 does nothing to it.
+// power-on.
 //
-// Depths, each adding to the one before:
-//   1 panel  off: the hosts disabled (msm_dsi_host_disable), display-off, sleep-in, reset asserted, LCD bias off, vddio off.
+// Three stages, off in this order and on in the other; a power-off that fails is undone from the stage it reached:
+//   panel    off: the hosts disabled (msm_dsi_host_disable), display-off, sleep-in, reset asserted, LCD bias off, vddio off.
 //            On: vddio, bias, the reset pulse, the board's on-commands, sleep-out, display-on (csot_xn242_prepare). The DSI
 //            hosts, PHYs, clocks and the DPU keep their power.
-//   2 link   + off: both hosts' link clocks, the DSI PLL and both PHYs (msm_dsi_host_power_off, dsi_pll_7nm_vco_unprepare,
+//   link     off: both hosts' link clocks, the DSI PLL and both PHYs (msm_dsi_host_power_off, dsi_pll_7nm_vco_unprepare,
 //            dsi_7nm_phy_disable). On: both PHYs, the PLL, the link clocks, the hosts, the PHY retime FIFOs and the bonded
 //            controller reset, before the panel.
-//   3 mdss   + off: VBIF's AXI port halted, the DPU and MDSS clocks off or parked, GCC's display AXI clock, the MDSS GDSC and the
+//   mdss     off: VBIF's AXI port halted, the DPU and MDSS clocks off or parked, GCC's display AXI clock, the MDSS GDSC and the
 //            DISPCC PLLs the MDP and AHB sources run on (dpu_runtime_suspend, msm_mdss_disable, gdsc_disable). The caller then lets
 //            MMCX go in sleep. On: those PLLs, the GDSC, the clocks, MDSS's UBWC words, VBIF and, after the panel is up, the DPU's
 //            configuration and its flush.
@@ -42,7 +42,7 @@
 namespace sm8750dpu {
 namespace cold {
 
-enum : unsigned { kHosts = 0, kPanel = 1, kLink = 2, kMdssDepth = 3 };   // kHosts: only the hosts' mode was changed
+enum Stage : unsigned { kHosts, kPanel, kLink, kMdssOff };   // kHosts: only the hosts' mode was changed
 
 // ------------------------------------------------------------------------------------------------------------ the facts
 // DISPCC PLLs (dispcc-sm8750.c disp_cc_pll0 / _pll1, CLK_ALPHA_PLL_TYPE_TAYCAN_ELU): MODE bit 0 OUTCTRL, 2 RESET_N, 8 PCAL_NOT_DONE,
@@ -299,9 +299,8 @@ inline bool storeAllowed(uint64_t pa)
 // ------------------------------------------------------------------------------------------------------------ the capture
 struct Snapshot {
   bool valid = false;
-  unsigned depth = 0;
   uint32_t dsi[2][kDsiWordCount] = {};
-  uint32_t dsiCheck[2][kDsiCheckCount] = {};    // kDsiCheckWords as read (depth 2 and 3)
+  uint32_t dsiCheck[2][kDsiCheckCount] = {};    // kDsiCheckWords as read
   PhyRegs phy[2] = {};
   uint32_t pll[2][kPllWordCount] = {}, rcgCfg[kRcgCount] = {}, rcgMnd[kRcgCount][3] = {}, byteDiv[2] = {};
   bool ccRead = false;                          // the MDP and AHB sources and both DISPCC PLLs were read (readCcPlls)
@@ -340,11 +339,10 @@ constexpr uint32_t kCtrlMode = panel::kCtrlEnable | (kPanelCommand ? panel::kCtr
 // awake); the PHYs need the GDSC and the MDSS AHB clock (the caller's gate, SleepScanout.h clockGateOpen); a DSI host is loaded only
 // after its escape, byte and pixel branches read running, a PLL only after its PHY's CTRL_0 reads 6 and 5 set.
 template <class Io>
-bool capture(Io &io, unsigned depth, Snapshot &s, const char **why)
+bool capture(Io &io, Snapshot &s, const char **why)
 {
   static constexpr Snapshot kEmpty;   // 5.7 KB: not for the stack
   s = kEmpty;
-  s.depth = depth;
   for (unsigned i = 0; i < kPinCount; ++i)
     if ((io.rd(pinCfg(kPins[i])) & (kPinFunc | kPinOe)) != kPinOe) return *why = "a panel pin (reset, VSP or VSN) is not a GPIO output", false;
   for (unsigned l = 0; l < kPanelLinks; ++l)
@@ -354,46 +352,42 @@ bool capture(Io &io, unsigned depth, Snapshot &s, const char **why)
     for (unsigned k = 0; k < kDsiWordCount; ++k) s.dsi[l][k] = io.rd(kDsi[l] + kDsiWords[k]);
   for (unsigned l = 0; l < kPanelLinks; ++l)
     if ((s.dsiWord(l, kDsiCtrl) & kCtrlMode) != kCtrlMode) return *why = "a DSI host is not in the panel's mode", false;
-  if (depth >= kLink) {
-    for (unsigned l = 0; l < kPanelLinks; ++l) {
-      PhyRegs &p = s.phy[l];
-      for (unsigned k = 0; k < kPhyCmnCount; ++k) p.cmn[k] = io.rd(kDsiPhy[l] + kPhyCmnWords[k]);
-      for (unsigned n = 0; n < kPhyLaneCount; ++n)
-        for (unsigned k = 0; k < kPhyLaneWords; ++k) p.lane[n][k] = io.rd(kDsiPhy[l] + kDsiPhyLanes + kDsiPhyLaneStride * n + 4 * k);
-      p.pllRead = (phyWord(p, kPhyCtrl0) & 0x60u) == 0x60u;
-      if (!p.pllRead) return *why = "a DSI PHY's digital top or PLL bias is off", false;
-      for (unsigned k = 0; k < kPhyPllCount; ++k) p.pll[k] = io.rd(kDsiPll[l] + kPhyPllWords[k]);
-    }
-    if (!(pllWord(s.phy[0], kPllStatusOne) & 1u)) return *why = "the DSI PLL is not locked", false;
-    for (unsigned l = 0; l < kPanelLinks; ++l)
-      for (unsigned k = 0; k < kDsiCheckCount; ++k) s.dsiCheck[l][k] = io.rd(kDsi[l] + kDsiCheckWords[k]);
-    for (unsigned r = 0; r < kRcgCount; ++r) {
-      s.rcgCfg[r] = io.rd(kDispCc + kRcgCmd[r] + 4);
-      for (unsigned k = 0; k < 3; ++k) s.rcgMnd[r][k] = io.rd(kDispCc + kRcgCmd[r] + 8 + 4 * k);
-    }
-    for (unsigned l = 0; l < kPanelLinks; ++l) s.byteDiv[l] = io.rd(kDispCc + kCcByteDiv[l]);
+  for (unsigned l = 0; l < kPanelLinks; ++l) {
+    PhyRegs &p = s.phy[l];
+    for (unsigned k = 0; k < kPhyCmnCount; ++k) p.cmn[k] = io.rd(kDsiPhy[l] + kPhyCmnWords[k]);
+    for (unsigned n = 0; n < kPhyLaneCount; ++n)
+      for (unsigned k = 0; k < kPhyLaneWords; ++k) p.lane[n][k] = io.rd(kDsiPhy[l] + kDsiPhyLanes + kDsiPhyLaneStride * n + 4 * k);
+    p.pllRead = (phyWord(p, kPhyCtrl0) & 0x60u) == 0x60u;
+    if (!p.pllRead) return *why = "a DSI PHY's digital top or PLL bias is off", false;
+    for (unsigned k = 0; k < kPhyPllCount; ++k) p.pll[k] = io.rd(kDsiPll[l] + kPhyPllWords[k]);
   }
-  if (depth >= kMdssDepth) {
-    if (!readCcPlls(io, s)) return *why = "the MDP or AHB source selects no parent dispcc-sm8750 gives it", false;
-    for (unsigned p = 0; p < 2; ++p) {
-      if (!(s.ccUse & (1u << p))) continue;
-      s.ccRefused = int(p);
-      if (!pllRunning(s.ccMode[p], s.ccOpmode[p])) return *why = "a DISPCC PLL in use is not running and locked", false;
-      if (s.pll[p][kPllUserCtlWord] & kPllVote) return *why = "a DISPCC PLL in use is in FSM voting mode", false;
-      s.ccRefused = -1;
-    }
-    s.gdscr = io.rd(kDispCc + kCcMdssGdsc);
-    for (unsigned k = 0; k < kCcAonCount; ++k) s.aon[k] = io.rd(kDispCc + kCcAon[k]);
-    s.mdp = io.rd(kDispCc + kCcMdp);
-    s.vsync = io.rd(kDispCc + kCcVsync);
-    s.mdpLut = io.rd(kDispCc + kCcMdpLut);
-    s.gccAxi = io.rd(kGcc + kGccDispHfAxi);
-    s.vbifClkOn = io.rd(kVbif + kVbifClkOn);
-    for (unsigned k = 0; k < kVbifWords; ++k) s.vbif[k] = io.rd(kVbif + vbifWord(k));
-    for (unsigned k = 0; k < kDpu.n; ++k) s.dpu[k] = io.rd(kMdss + kDpu.off[k]);
-    s.intrEn = io.rd(kMdp + kTopIntrEn);
-    s.intr2En = io.rd(kMdp + kTopIntr2En);
+  if (!(pllWord(s.phy[0], kPllStatusOne) & 1u)) return *why = "the DSI PLL is not locked", false;
+  for (unsigned l = 0; l < kPanelLinks; ++l)
+    for (unsigned k = 0; k < kDsiCheckCount; ++k) s.dsiCheck[l][k] = io.rd(kDsi[l] + kDsiCheckWords[k]);
+  for (unsigned r = 0; r < kRcgCount; ++r) {
+    s.rcgCfg[r] = io.rd(kDispCc + kRcgCmd[r] + 4);
+    for (unsigned k = 0; k < 3; ++k) s.rcgMnd[r][k] = io.rd(kDispCc + kRcgCmd[r] + 8 + 4 * k);
   }
+  for (unsigned l = 0; l < kPanelLinks; ++l) s.byteDiv[l] = io.rd(kDispCc + kCcByteDiv[l]);
+  if (!readCcPlls(io, s)) return *why = "the MDP or AHB source selects no parent dispcc-sm8750 gives it", false;
+  for (unsigned p = 0; p < 2; ++p) {
+    if (!(s.ccUse & (1u << p))) continue;
+    s.ccRefused = int(p);
+    if (!pllRunning(s.ccMode[p], s.ccOpmode[p])) return *why = "a DISPCC PLL in use is not running and locked", false;
+    if (s.pll[p][kPllUserCtlWord] & kPllVote) return *why = "a DISPCC PLL in use is in FSM voting mode", false;
+    s.ccRefused = -1;
+  }
+  s.gdscr = io.rd(kDispCc + kCcMdssGdsc);
+  for (unsigned k = 0; k < kCcAonCount; ++k) s.aon[k] = io.rd(kDispCc + kCcAon[k]);
+  s.mdp = io.rd(kDispCc + kCcMdp);
+  s.vsync = io.rd(kDispCc + kCcVsync);
+  s.mdpLut = io.rd(kDispCc + kCcMdpLut);
+  s.gccAxi = io.rd(kGcc + kGccDispHfAxi);
+  s.vbifClkOn = io.rd(kVbif + kVbifClkOn);
+  for (unsigned k = 0; k < kVbifWords; ++k) s.vbif[k] = io.rd(kVbif + vbifWord(k));
+  for (unsigned k = 0; k < kDpu.n; ++k) s.dpu[k] = io.rd(kMdss + kDpu.off[k]);
+  s.intrEn = io.rd(kMdp + kTopIntrEn);
+  s.intr2En = io.rd(kMdp + kTopIntr2En);
   s.valid = true;
   return true;
 }
@@ -401,7 +395,7 @@ bool capture(Io &io, unsigned depth, Snapshot &s, const char **why)
 // ------------------------------------------------------------------------------------------------------------ a run
 struct Report {
   bool ok = true;
-  unsigned reached = kHosts;    // power-off: the deepest stage begun (what an undo rebuilds from)
+  Stage reached = kHosts;       // power-off: the last stage begun (what an undo rebuilds from)
   const char *failed = "";      // the first failure
   const char *step = "";        // the last step begun
   const char *dcsWhy = "";      // the last failed DCS write's reason
@@ -850,7 +844,7 @@ struct Run {
       wr(kVbif + kVbifClkOn, s.vbifClkOn);
       return false;
     }
-    r.reached = kMdssDepth;
+    r.reached = kMdssOff;
     if (!branch(kCcVsync, false) || !branch(kCcMdpLut, false) || !rcgPark(kRcgMdp, true) || !escapes(true)) return false;
     wr(kGcc + kGccDispHfAxi, s.gccAxi & ~kCbcrEnable);
     if (!branch(kCcAhb, false) || !rcgPark(kRcgAhb, true)) return false;
@@ -904,8 +898,8 @@ struct Run {
   }
 };
 
-// Power-off down to the snapshot's depth; the caller stopped both timing engines and holds every other display access off.
-// Stops at the first failure: Report::reached says what the undo (powerOn from that depth) has to bring back.
+// Power-off; the caller stopped both timing engines and holds every other display access off.
+// Stops at the first failure: Report::reached says what the undo (powerOn from it) has to bring back.
 template <class Io>
 Report powerOff(Io &io, const Snapshot &s)
 {
@@ -913,24 +907,24 @@ Report powerOff(Io &io, const Snapshot &s)
   {
     Run<Io> run(io, s, r);
     if (!s.valid) run.fail("no capture");
-    else if (run.panelOff() && s.depth >= kLink && run.linkOff() && s.depth >= kMdssDepth) run.mdssOff();
+    else if (run.panelOff() && run.linkOff()) run.mdssOff();
   }
   return r;
 }
 
-// Power-on from `depth` (the snapshot's after a sleep, a failed power-off's reached for its undo) to stopped engines with the panel
+// Power-on from the stage a power-off reached to stopped engines with the panel
 // on and the DPU flushed. Stops at the first failure (a later step would reach a block an earlier one left unpowered).
 template <class Io>
-Report powerOn(Io &io, const Snapshot &s, unsigned depth)
+Report powerOn(Io &io, const Snapshot &s, Stage from)
 {
   Report r;
   {
     Run<Io> run(io, s, r);
-    if (!s.valid || depth > s.depth) run.fail("no capture of that depth");
-    else if (depth == kHosts) run.hostsBack();
-    else if ((depth < kMdssDepth || run.mdssOn()) && (depth < kLink || run.linkOn())) {
-      if (depth == kPanel) run.resetHosts();
-      if (run.panelOn() && depth >= kMdssDepth) run.dpuOn();
+    if (!s.valid) run.fail("no capture");
+    else if (from == kHosts) run.hostsBack();
+    else if ((from < kMdssOff || run.mdssOn()) && (from < kLink || run.linkOn())) {
+      if (from == kPanel) run.resetHosts();
+      if (run.panelOn() && from == kMdssOff) run.dpuOn();
     }
   }
   return r;
@@ -940,7 +934,7 @@ Report powerOn(Io &io, const Snapshot &s, unsigned depth)
 template <class Io>
 void interruptsOn(Io &io, const Snapshot &s)
 {
-  if (!s.valid || s.depth < kMdssDepth) return;
+  if (!s.valid) return;
   io.wr(kMdp + kTopIntr2En, s.intr2En);
   io.wr(kMdp + kTopIntrEn, s.intrEn);
 }

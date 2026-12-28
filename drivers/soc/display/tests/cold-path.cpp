@@ -445,25 +445,25 @@ static void noViolations(const Model &m)
 #if SM8750_DPU_COMMAND_PANEL
 // Off and on again behind a sleeping panel: every word as before, the whole path armed for the frame that turns the display on, not one
 // packet sent, and no store to the second link, which this board does not have.
-static void behindTheCommandPanel(unsigned depth, bool vbifFails)
+static void behindTheCommandPanel(bool vbifFails)
 {
   Model m;
   Boot b = boot(m);
   Snapshot s;
   const char *why = "";
-  CHECK(capture(m, depth, s, &why) && s.valid);
+  CHECK(capture(m, s, &why) && s.valid);
   m.failVbif = vbifFails;
   const Report off = powerOff(m, s);
   m.failVbif = false;
-  CHECK(off.ok != vbifFails && off.reached == (vbifFails ? unsigned(kLink) : depth) && !off.refused);
-  if (off.ok && depth >= kMdssDepth) {
+  CHECK(off.ok != vbifFails && off.reached == (vbifFails ? kLink : kMdssOff) && !off.refused);
+  if (off.ok) {
     CHECK(!m.gdscOn());
     m.collapseMmcx();
   }
   const Report on = powerOn(m, s, off.reached);
   CHECK(on.ok && !on.refused && !on.dcsSent && !off.dcsSent && m.dcs[0].empty());
   CHECK(differences(m, b, true) == 0 && m.get(kDsi[0] + kDsiCtrl) == kCtrlOn);
-  if (off.reached >= kMdssDepth) {
+  if (off.ok) {
     const uint64_t ctl0 = kMdp + kCtlBase;
     CHECK(m.get(ctl0 + kCtlFlush) == (kFlushCtl | kFlushDsc | kFlushDspp | kFlushIntf | 1u << kPipes[0].flushBit | 1u << kPipes[1].flushBit |
                                       1u << kLmFlushBit[0] | 1u << kLmFlushBit[1]));
@@ -476,8 +476,8 @@ static void behindTheCommandPanel(unsigned depth, bool vbifFails)
 
 int main()
 {
-  for (unsigned depth : {kPanel, kLink, kMdssDepth}) behindTheCommandPanel(depth, false);
-  behindTheCommandPanel(kMdssDepth, true);
+  behindTheCommandPanel(false);
+  behindTheCommandPanel(true);
   std::printf("cold-path, a command-mode panel: %u checks, %u failures\n", gChecks, gFailures);
   return gFailures ? 1 : 0;
 }
@@ -506,32 +506,30 @@ static void guard()
   CHECK(storeAllowed(kDsiPll[1] + kPllSystemMuxes) && storeAllowed(kDsiPhy[1] + kDsiPhyLanes + 4 * kDsiPhyLaneStride + 0x18));
 }
 
-static void cycle(unsigned depth, uint32_t ahbCfg = kAhbOnXo)
+static void cycle(uint32_t ahbCfg)
 {
   Model m;
   Boot b = boot(m, ahbCfg);
-  if (depth >= kLink) slaveAsLinux(b);
+  slaveAsLinux(b);
   const bool pll1 = ahbCfg != kAhbOnXo;
   Snapshot s;
   const char *why = "";
-  CHECK(capture(m, depth, s, &why) && s.valid);
-  if (depth >= kMdssDepth) CHECK(s.ccUse == (pll1 ? 3u : 1u) && s.ccRefused < 0);
+  CHECK(capture(m, s, &why) && s.valid);
+  CHECK(s.ccUse == (pll1 ? 3u : 1u) && s.ccRefused < 0);
   const Report off = powerOff(m, s);
-  CHECK(off.ok && off.reached == depth && !off.refused);
+  CHECK(off.ok && off.reached == kMdssOff && !off.refused);
   CHECK(!m.vddioOn);
   for (unsigned g : kPins) CHECK(!(m.get(pinIo(g)) & kPinOut));
-  if (depth >= kLink) CHECK(!(m.get(kDsiPll[0] + kPllStatusOne) & 1u) && m.get(kDsiPhy[0] + kPhyCtrl0) == 0 && !m.branchOn(kCcByte[0]));
-  if (depth >= kMdssDepth) {
-    CHECK(!m.gdscOn() && m.get(kDispCc + kCcPll[0] + kPllOpmode) == 0 && !(m.get(kDispCc + kCcPll[1] + kPllMode) & kPllOutctrl));
-    CHECK(!(m.get(kGcc + kGccDispHfAxi) & kCbcrEnable));
-    m.mmcx = false;
-    m.collapseMmcx();
-    m.mmcx = true;   // the caller's completed ACTIVE vote
-  }
+  CHECK(!(m.get(kDsiPll[0] + kPllStatusOne) & 1u) && m.get(kDsiPhy[0] + kPhyCtrl0) == 0 && !m.branchOn(kCcByte[0]));
+  CHECK(!m.gdscOn() && m.get(kDispCc + kCcPll[0] + kPllOpmode) == 0 && !(m.get(kDispCc + kCcPll[1] + kPllMode) & kPllOutctrl));
+  CHECK(!(m.get(kGcc + kGccDispHfAxi) & kCbcrEnable));
+  m.mmcx = false;
+  m.collapseMmcx();
+  m.mmcx = true;   // the caller's completed ACTIVE vote
   for (unsigned l = 0; l < 2; ++l) CHECK(m.dcs[l] == std::vector<Bytes>({{panel::kDcsDisplayOff}, {panel::kDcsSleepIn}}));
   for (auto &d : m.dcs) d.clear();
   const size_t first = m.events.size();
-  const Report on = powerOn(m, s, depth);
+  const Report on = powerOn(m, s, off.reached);
   CHECK(on.ok && !on.refused && on.dcsSent == kPanelOnCount + 2 && !on.dcsFailed);
   interruptsOn(m, s);
   for (unsigned l = 0; l < 2; ++l) CHECK(m.dcs[l] == expectedOn());
@@ -548,28 +546,21 @@ static void cycle(unsigned depth, uint32_t ahbCfg = kAhbOnXo)
   }
   // The rebuilt hosts: the power-on's TEST_PATTERN_GEN_CTRL and the boot chain's words it changed reported, every configuration
   // word back as the boot chain left it (the command engine's as the tablet's boot chain sets them), DMA_CMD_OFFSET left alone.
-  if (depth >= kLink) {
-    CHECK(on.dsiChecked && on.tpgFound[0] == (depth >= kMdssDepth ? kTpgPowerOn : 0u) && on.tpgFound[1] == on.tpgFound[0]);
-    const unsigned reset = depth >= kMdssDepth ? 3u : 0u;
-    CHECK(on.resetDiffer[0] == reset && on.resetDiffer[1] == reset && on.resets == 2 * reset);
-    if (reset) CHECK(on.reset[0].off == 0x040 && on.reset[0].was == 0x06100006u && on.reset[0].now == 0x06100008u);
-    CHECK(on.dsiDiffer[0] == 0 && on.dsiDiffer[1] == 0 && on.diffs == 0);
-    for (unsigned l = 0; l < 2; ++l) {
-      CHECK(m.get(kDsi[l] + 0x040) == 0x06100008u && (m.get(kDsi[l] + 0x040) & 0xfu) == 8u);   // CMD_CFG0 DST_FORMAT RGB888
-      CHECK(m.get(kDsi[l] + 0x044) == 0x00013c2cu);   // CMD_CFG1: 0x2c, 0x3c, INSERT_DCS_COMMAND
-      CHECK(m.get(kDsi[l] + 0x1b8) == 0x00110006u);   // CMD_MODE_MDP_CTRL2: BURST_MODE, DATABUS_WIDEN
-      CHECK(!std::count(m.stored.begin(), m.stored.end(), kDsi[l] + kDmaCmdOffset));
-    }
-  } else {
-    CHECK(!on.dsiChecked);
+  CHECK(on.dsiChecked && on.tpgFound[0] == kTpgPowerOn && on.tpgFound[1] == kTpgPowerOn);
+  CHECK(on.resetDiffer[0] == 3 && on.resetDiffer[1] == 3 && on.resets == 6);
+  CHECK(on.reset[0].off == 0x040 && on.reset[0].was == 0x06100006u && on.reset[0].now == 0x06100008u);
+  CHECK(on.dsiDiffer[0] == 0 && on.dsiDiffer[1] == 0 && on.diffs == 0);
+  for (unsigned l = 0; l < 2; ++l) {
+    CHECK(m.get(kDsi[l] + 0x040) == 0x06100008u && (m.get(kDsi[l] + 0x040) & 0xfu) == 8u);   // CMD_CFG0 DST_FORMAT RGB888
+    CHECK(m.get(kDsi[l] + 0x044) == 0x00013c2cu);   // CMD_CFG1: 0x2c, 0x3c, INSERT_DCS_COMMAND
+    CHECK(m.get(kDsi[l] + 0x1b8) == 0x00110006u);   // CMD_MODE_MDP_CTRL2: BURST_MODE, DATABUS_WIDEN
+    CHECK(!std::count(m.stored.begin(), m.stored.end(), kDsi[l] + kDmaCmdOffset));
   }
-  if (depth >= kMdssDepth) {
-    CHECK(m.pllRuns(0) && m.pllRuns(1) == pll1);
-    // An unused PLL is neither stopped nor rebuilt.
-    if (!pll1) CHECK(m.storesIn(kDispCc + kCcPll[1], kDispCc + kCcPll[1] + 0x40) == 0);
-    CHECK(m.get(kMdp + kCtlBase + kCtlFlush) == 0xa04603c7u);
-    CHECK(m.get(kMdp + kCtlBase + kCtlIntfFlush) == slices::kIntfFlushDsi && m.get(kMdp + kCtlBase + kCtlDscFlush) == 3);
-  }
+  CHECK(m.pllRuns(0) && m.pllRuns(1) == pll1);
+  // An unused PLL is neither stopped nor rebuilt.
+  if (!pll1) CHECK(m.storesIn(kDispCc + kCcPll[1], kDispCc + kCcPll[1] + 0x40) == 0);
+  CHECK(m.get(kMdp + kCtlBase + kCtlFlush) == 0xa04603c7u);
+  CHECK(m.get(kMdp + kCtlBase + kCtlIntfFlush) == slices::kIntfFlushDsi && m.get(kMdp + kCtlBase + kCtlDscFlush) == 3);
   noViolations(m);
 }
 
@@ -578,24 +569,22 @@ static void cycle(unsigned depth, uint32_t ahbCfg = kAhbOnXo)
 // then the master PLL started. The slave's own words, kept or lost with the GDSC, are not what it gets back.
 static void slavePll()
 {
-  for (unsigned depth : {kLink, kMdssDepth}) {
-    Model m;
-    boot(m);
-    m.reg[kDsiPll[0] + 0x154] = 0x01;
-    m.reg[kDsiPhy[1] + kPhyClkCfg0] = 0x52;
-    m.reg[kDsiPll[1] + 0x260] = 0x24;
-    Snapshot s;
-    const char *why = "";
-    CHECK(capture(m, depth, s, &why));
-    CHECK(powerOff(m, s).ok);
-    if (depth >= kMdssDepth) m.collapseMmcx();
-    CHECK(powerOn(m, s, depth).ok);
-    const uint32_t want[4] = {0x01, 0x31, 0x01, 0x22};
-    for (unsigned k = 0; k < 4; ++k) CHECK(m.slaveAtStart[k] == want[k]);
-    CHECK(m.get(kDsiPll[1] + 0x154) == 0x01 && m.get(kDsiPhy[1] + kPhyClkCfg0) == 0x31 && m.get(kDsiPhy[1] + kPhyClkCfg1) == 0x35 &&
-          m.get(kDsiPll[1] + 0x260) == 0x22);
-    noViolations(m);
-  }
+  Model m;
+  boot(m);
+  m.reg[kDsiPll[0] + 0x154] = 0x01;
+  m.reg[kDsiPhy[1] + kPhyClkCfg0] = 0x52;
+  m.reg[kDsiPll[1] + 0x260] = 0x24;
+  Snapshot s;
+  const char *why = "";
+  CHECK(capture(m, s, &why));
+  CHECK(powerOff(m, s).ok);
+  m.collapseMmcx();
+  CHECK(powerOn(m, s, kMdssOff).ok);
+  const uint32_t want[4] = {0x01, 0x31, 0x01, 0x22};
+  for (unsigned k = 0; k < 4; ++k) CHECK(m.slaveAtStart[k] == want[k]);
+  CHECK(m.get(kDsiPll[1] + 0x154) == 0x01 && m.get(kDsiPhy[1] + kPhyClkCfg0) == 0x31 && m.get(kDsiPhy[1] + kPhyClkCfg1) == 0x35 &&
+        m.get(kDsiPll[1] + 0x260) == 0x22);
+  noViolations(m);
 }
 
 // A DSI PLL that does not lock: the rebuild stops there, with no access to the hosts behind their never-started clocks.
@@ -605,11 +594,11 @@ static void pllFails()
   boot(m);
   Snapshot s;
   const char *why = "";
-  CHECK(capture(m, kMdssDepth, s, &why));
+  CHECK(capture(m, s, &why));
   CHECK(powerOff(m, s).ok);
   m.collapseMmcx();
   m.failDsiPll = true;
-  const Report on = powerOn(m, s, kMdssDepth);
+  const Report on = powerOn(m, s, kMdssOff);
   CHECK(!on.ok && std::string(on.failed) == "the DSI PLL did not lock" && std::string(on.step) == "PLL on");
   CHECK(m.dcs[0].size() == 2 && !(m.get(kDsiPhy[0] + kPhyPllCntrl) & 1u));
   noViolations(m);
@@ -625,7 +614,7 @@ static void offFailsUndo()
   slaveAsLinux(b);
   Snapshot s;
   const char *why = "";
-  CHECK(capture(m, kMdssDepth, s, &why));
+  CHECK(capture(m, s, &why));
   m.failVbif = true;
   const Report off = powerOff(m, s);
   CHECK(!off.ok && off.reached == kLink && std::string(off.failed) == "VBIF's AXI port did not halt" && m.gdscOn());
@@ -644,7 +633,7 @@ static void dcsFailsUndo()
   const Boot b = boot(m);
   Snapshot s;
   const char *why = "";
-  CHECK(capture(m, kMdssDepth, s, &why));
+  CHECK(capture(m, s, &why));
   m.failDcs = true;
   const Report off = powerOff(m, s);
   CHECK(!off.ok && off.reached == kHosts && off.dcsFailed == 1 && off.lastDcs == panel::kDcsDisplayOff && m.vddioOn);
@@ -664,47 +653,45 @@ static void refusals()
     Model m;
     boot(m);
     m.reg[pinCfg(kPanelVsnGpio)] = 1u << 2;   // a function other than GPIO
-    CHECK(!capture(m, kPanel, s, &why) && !s.valid);
+    CHECK(!capture(m, s, &why) && !s.valid);
   }
   {
     Model m;
     boot(m);
     m.reg[kDsiPll[0] + kPllStatusOne] = 0x50;
-    CHECK(!capture(m, kLink, s, &why) && std::string(why) == "the DSI PLL is not locked");
-    CHECK(capture(m, kPanel, s, &why));   // the panel alone does not need it
+    CHECK(!capture(m, s, &why) && std::string(why) == "the DSI PLL is not locked");
   }
   {
     Model m;
     boot(m);
     m.reg[kDispCc + kCcByte[1]] = kCbcrOff;
-    CHECK(!capture(m, kPanel, s, &why) && std::string(why) == "a DSI link clock is off");
+    CHECK(!capture(m, s, &why) && std::string(why) == "a DSI link clock is off");
     noViolations(m);
   }
   // The DISPCC PLL gate: only the PLLs the MDP and AHB sources select, and their words kept for the log.
   {
     Model m;   // the tablet's sleep entries: PLL1 off, the AHB source on XO
     boot(m);
-    CHECK(capture(m, kMdssDepth, s, &why) && s.ccUse == 1u && !m.pllRuns(1) && s.ccMode[1] == kPllPcalNotDone);
+    CHECK(capture(m, s, &why) && s.ccUse == 1u && !m.pllRuns(1) && s.ccMode[1] == kPllPcalNotDone);
   }
   {
     Model m;
     boot(m);
     m.reg[kDispCc + kCcPll[0] + kPllOpmode] = 0;
-    CHECK(!capture(m, kMdssDepth, s, &why) && std::string(why) == "a DISPCC PLL in use is not running and locked");
+    CHECK(!capture(m, s, &why) && std::string(why) == "a DISPCC PLL in use is not running and locked");
     CHECK(s.ccRefused == 0 && s.ccRead && s.ccOpmode[0] == 0 && s.ccMode[0] == (kPllLockDet | kPllResetN | 2u | kPllOutctrl));
-    CHECK(capture(m, kLink, s, &why));   // the link alone does not need it
   }
   {
     Model m;
     boot(m, kAhbOnPll1);
     m.reg[kDispCc + kCcPll[1] + kPllUserCtl] |= kPllVote;
-    CHECK(!capture(m, kMdssDepth, s, &why) && std::string(why) == "a DISPCC PLL in use is in FSM voting mode" && s.ccRefused == 1);
+    CHECK(!capture(m, s, &why) && std::string(why) == "a DISPCC PLL in use is in FSM voting mode" && s.ccRefused == 1);
   }
   {
     Model m;
     boot(m);
     m.reg[kDispCc + kRcgCmd[kRcgMdp] + 4] = 0x00100205;   // source 2: not a parent of the MDP source
-    CHECK(!capture(m, kMdssDepth, s, &why) && std::string(why) == "the MDP or AHB source selects no parent dispcc-sm8750 gives it");
+    CHECK(!capture(m, s, &why) && std::string(why) == "the MDP or AHB source selects no parent dispcc-sm8750 gives it");
     noViolations(m);
   }
   {
@@ -719,8 +706,8 @@ int main()
 {
   packets();
   guard();
-  for (unsigned depth : {kPanel, kLink, kMdssDepth}) cycle(depth);
-  cycle(kMdssDepth, kAhbOnPll1);
+  cycle(kAhbOnXo);
+  cycle(kAhbOnPll1);
   slavePll();
   pllFails();
   offFailsUndo();

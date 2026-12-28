@@ -2444,26 +2444,20 @@ extern "C" int32_t adreno830_suspend_gpu(A830SuspendReport *report)
     return result;
 }
 
-/* Step 2 (PreSleep): the DDR to the keepalive minimum or the display's need, then the rails (A830Suspend.h). Only with the GPU
+/* Step 2 (PreSleep): the DDR to the keepalive minimum, then the rails (A830Suspend.h). Only with the GPU
  * suspended; a failure puts back what went down. */
-extern "C" int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConfig *config,A830SuspendReport *report)
+extern "C" int32_t adreno830_suspend_votes(A830SuspendReport *report)
 {
     A830SuspendReport local{};
     A830SuspendReport *r=report?report:&local;
     *r=A830SuspendReport{};
     Sm8750RpmhHost &h=g830.host;
-    if(!config || !g830.power_bound || !h.drv2 || !h.res || !g830.power_state.suspended()) {r->result=kIOReturnNotReady;return r->result;}
+    if(!g830.power_bound || !h.drv2 || !h.res || !g830.power_state.suspended()) {r->result=kIOReturnNotReady;return r->result;}
     const uint64_t begin=nowUs();
     reportVotes(r,false);
     gSaved={true,h.mx_hlvl,h.cx_hlvl};
-    int rc=Sm8750Bandwidth().park(scanout!=A830ScanoutStopped);
-    if(!rc && (h.held&Sm8750RpmhHeldRails)) {
-        const uint32_t mx=A830SuspendRailHlvl(h.res->mx.vlvl,h.res->mx.count,h.mx_hlvl,
-                                              A830SuspendRailVlvl(config->railVlvl,scanout,A830HostMxVlvl));
-        const uint32_t cx=A830SuspendRailHlvl(h.res->cx.vlvl,h.res->cx.count,h.cx_hlvl,
-                                              A830SuspendRailVlvl(config->railVlvl,scanout,A830PanelCxVlvl));
-        rc=Sm8750RpmhHostRailsSet(&h,mx,cx);
-    }
+    int rc=Sm8750Bandwidth().park();
+    if(!rc && (h.held&Sm8750RpmhHeldRails))rc=Sm8750RpmhHostRailsSet(&h,0,0);
     if(rc) {
         /* What went down comes back (rails first, then the DDR), best effort; the suspend goes on with the votes as they were. */
         (void)Sm8750RpmhHostRailsSet(&h,gSaved.mx,gSaved.cx);

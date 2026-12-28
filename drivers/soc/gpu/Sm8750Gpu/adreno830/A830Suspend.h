@@ -11,11 +11,10 @@
  *      sleep that drops the GMU's own GX, CX and DDR votes through the GPU's RSC, GBIF halt, the CX power-off). The GPU then
  *      stays asleep: no submission, touch, screen or IFPC wake until step 4 (A830PowerState::suspend).
  *   2. the platform sleep action (IOCPUSleepKernel's PreSleep, after every driver of the power tree acknowledged its kOff): the
- *      host votes, under the DRV-2 lock (Sm8750RpmhWriteActive): the DDR (SH0, MC0, ACV)
- *      to the keepalive minimum, or to the display's need while the panel is still scanning out, then CX and MX to railVlvl
- *      (0: hlvl 0, the votes gone; never below what the lit panel needs while it scans, A830PanelCxVlvl and A830HostMxVlvl; never above
- *      what is held). These host votes are the only HLOS votes for CX, MX and the DDR on this system, which is why they wait for
- *      PreSleep and why the rails go to 0 only on request. CN0 stays (the CPU's config-NoC keepalive; only a SLEEP set drops it).
+ *      host votes, under the DRV-2 lock (Sm8750RpmhWriteActive): the DDR (SH0, MC0, ACV) to the keepalive minimum, then CX and MX
+ *      gone; none of it while a display still scans (Sm8750BandwidthVotes::park). These are the only HLOS votes for CX, MX and the DDR
+ *      on this system, which is why they wait for PreSleep, after the display powered down in its own. CN0 stays (the CPU's config-NoC
+ *      keepalive; only a SLEEP set drops it).
  *   3. the platform wake action (PostResume, before any driver's kOn): the rails back to what was held, then the DDR.
  *   4. kOn: the votes again if step 3 did not run or failed, the gate open and, with eagerWake, the GPU woken at once (its first
  *      frame then waits for nothing; the wake's time is reported against wakeBoundMs).
@@ -24,33 +23,12 @@
  * A failure in 2 puts back what went down; in 3 it is tried again in 4.
  * The votes stay ACTIVE-only: what persists through the sleep is these lowered values (no SLEEP/WAKE TCS is written here). */
 
-/* The display's scanout as the power contract reads it (Sm8750PowerContract.h sm8750power::displayScanout). */
-enum A830Scanout : uint8_t {A830ScanoutUnknown,A830ScanoutRunning,A830ScanoutStopped};
-
 struct A830SuspendConfig {
     bool enabled=false;          /* sm8750-gpu-suspend=1 */
-    uint32_t railVlvl=0x140;     /* sm8750-gpu-suspend-rails: host CX/MX while suspended (RPMh vlvl); 0: the rails' votes gone */
     bool eagerWake=true;         /* sm8750-gpu-suspend-wake: wake the GPU in kOn (0: the first submission wakes it) */
     uint32_t wakeBoundMs=100;    /* sm8750-gpu-suspend-wake-ms: a wake slower than this is reported as over the bound */
-    uint32_t displayWaitMs=300;  /* PreSleep: how long to wait for Sm8750Dpu's panel sleep to finish (it runs on its own thread) */
     uint32_t failTest=0;         /* sm8750-gpu-suspend-fail-test=N: suspend N counts as a failed entry, the GPU untouched (a test) */
 };
-
-/* A rail's RPMh level while suspended: the configured one, but at least the lit panel's while the scanout is not known stopped. */
-static inline uint32_t A830SuspendRailVlvl(uint32_t railVlvl,uint8_t scanout,uint32_t panelVlvl)
-{
-    return scanout==A830ScanoutStopped || railVlvl>panelVlvl?railVlvl:panelVlvl;
-}
-
-/* The hlvl of one ARC (its vlvl table, `count` levels) for `vlvl`: 0 for vlvl 0 (the vote gone), else the first level reaching
- * vlvl, never above the level held; a table without such a level keeps the held one. */
-static inline uint32_t A830SuspendRailHlvl(const uint16_t *table,uint8_t count,uint32_t heldHlvl,uint32_t vlvl)
-{
-    if(!vlvl)return 0;
-    for(uint32_t h=0;table && h<count;++h)
-        if(table[h]>=vlvl)return h<heldHlvl?h:heldHlvl;
-    return heldHlvl;
-}
 
 /* Where the suspend is (the board's, one per boot; kOff, PreSleep, PostResume and kOn run one after the other). */
 enum A830SuspendPhase : uint8_t {A830SuspendUp,A830SuspendGpuDown,A830SuspendVotesDown};
@@ -172,7 +150,7 @@ extern "C" {
 #endif
 /* The orchestrator's steps (Adreno830Start.cpp; thread context; NotReady before S10 bound the power state). */
 int32_t adreno830_suspend_gpu(A830SuspendReport *report);
-int32_t adreno830_suspend_votes(uint8_t scanout,const A830SuspendConfig *config,A830SuspendReport *report);
+int32_t adreno830_suspend_votes(A830SuspendReport *report);
 int32_t adreno830_resume_votes(A830SuspendReport *report);
 int32_t adreno830_resume_gpu(bool wake,A830SuspendReport *report);
 /* The rails' votes as held now (vlvl). */
