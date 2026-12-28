@@ -702,7 +702,7 @@ void flipPanelEnd(bool paused)
 bool PanelLink::stop()
 {
   IOLockLock(gLock);
-  if (gFlipper.link.ready() && gFlipper.link.stop(gFlipper.wholeFlush())) return true;
+  if (gFlipper.link.ready() && gFlipper.link.stop()) return true;
   IOLockUnlock(gLock);
   return false;
 }
@@ -719,8 +719,7 @@ void PanelLink::dark()
 bool PanelLink::show()
 {
   IOLockLock(gLock);
-  const bool sent = gFlipper.link.show(gFlipper.wholeFlush());
-  return gFlipper.link.stop(gFlipper.wholeFlush()) && sent;
+  return gFlipper.link.show();
 }
 void PanelLink::setTeCount(uint32_t clocks) { gFlipper.link.setTeCount(clocks); }
 void PanelLink::beforeFlush() { gFlipper.beforeFlush(gFlipper.programmed); }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Sm8750Dpu's cold path: the bonded DSI display powered off the way Linux powers it off, and rebuilt from power-off, so that system
+// Sm8750Dpu's cold path: the DSI display powered off the way Linux powers it off, and rebuilt from power-off, so that system
 // sleep can let MMCX (and with it CX) collapse. Portable (host tests in tests/cold-path.cpp): the hardware is reached through an
 // Io; the caller stops both timing engines before the power-off and starts them after the power-on (dpu/SleepScanout.h).
+// A command-mode panel (one link) is asleep before the power-off, keeps its supplies, and is woken by its own driver after the
+// power-on: depth 1 does nothing to it.
 //
 // Depths, each adding to the one before:
 //   1 panel  off: the hosts disabled (msm_dsi_host_disable), display-off, sleep-in, reset asserted, LCD bias off, vddio off.
@@ -33,6 +35,9 @@
 #include <stdint.h>
 #include "DpuSurvey.h"
 #include "DpuPanel.h"
+#if SM8750_DPU_COMMAND_PANEL
+#include "DpuCommand.h"
+#endif
 
 namespace sm8750dpu {
 namespace cold {
@@ -185,6 +190,8 @@ constexpr uint32_t kIntfWords[] = {kIntfConfig, kIntfHsyncCtl, kIntfVsyncPeriod,
                                    kIntfActVStart, kIntfActVEnd, kIntfDispHctl, kIntfActHctl, kIntfBorder, kIntfUnderflowColor,
                                    kIntfHsyncSkew, kIntfPolarity, kIntfConfig2, kIntfDataHctl, 0x068, kIntfPanelFormat, kIntfCountEn,
                                    kIntfProgFetch, kIntfProgDrStart, kIntfMux, kIntfAvrMode, kIntfAvrVtotal, kIntfIntrEn};
+// INTF1's tear check (dpu_hw_intf.c INTF_TEAR_*; dpu_hw_intf_enable_te's words, autorefresh, then the enable).
+constexpr uint32_t kTearWords[] = {0x280, 0x288, 0x28c, 0x290, 0x294, 0x29c, 0x2a0, 0x2a4, 0x2a8, 0x2b4, 0x800, 0x284};
 constexpr uint32_t kLmWords[] = {kLmOpMode, kLmOutSize, kLmBgSrcSel}, kLmStageWords[] = {kLmBlendOp, kLmFgSrcSel, kLmConstAlpha};
 constexpr uint32_t kDscCtlWords[] = {0x00, 0x04, 0x10, 0x14};   // DSC_CTL, DSC_CFG, DSC_4HS_MERGE_EN / _CFG
 constexpr uint32_t kCtlWords[] = {kCtlTop, kCtlMerge3dActive, kCtlDscActive, kCtlWbActive, kCtlCwbActive, kCtlIntfActive,
@@ -230,8 +237,10 @@ constexpr DpuList dpuList()
     l.add(kMdp + m);
     l.add(kMdp + m + 4);
   }
-  for (unsigned i = 1; i <= 2; ++i)
+  for (unsigned i = 1; i <= kPanelLinks; ++i)
     for (uint32_t w : kIntfWords) l.add(kMdp + kIntfBase + kIntfStride * i + w);
+  if (kPanelCommand)
+    for (uint32_t w : kTearWords) l.add(kMdp + kIntfBase + kIntfStride + w);
   for (unsigned c = 0; c < kCtlCount; ++c)
     for (uint32_t w : kCtlWords) l.add(kMdp + kCtlBase + kCtlStride * c + w);
   return l;
@@ -240,8 +249,12 @@ constexpr DpuList kDpu = dpuList();
 static_assert(kDpu.n < sizeof kDpu.off / sizeof kDpu.off[0], "the DPU word list");
 constexpr unsigned kDpuUbwcWords = 3;   // kDpu.off[0..2]: MDSS top, written with the clocks, before VBIF
 
-// The panel's pins (TLMM: CFG +0 function 5:2, output enable bit 9; IN_OUT +4 bit 1 the output).
-constexpr unsigned kPins[3] = {kPanelResetGpio, kPanelVspGpio, kPanelVsnGpio};
+// The panel's pins (TLMM: CFG +0 function 5:2, output enable bit 9; IN_OUT +4 bit 1 the output). A command-mode panel keeps its supplies.
+#if SM8750_DPU_COMMAND_PANEL
+constexpr unsigned kPinCount = 0, kPins[1] = {};
+#else
+constexpr unsigned kPinCount = 3, kPins[kPinCount] = {kPanelResetGpio, kPanelVspGpio, kPanelVsnGpio};
+#endif
 constexpr uint64_t pinCfg(unsigned gpio) { return kTlmm + uint64_t(kTlmmStride) * gpio; }
 constexpr uint64_t pinIo(unsigned gpio) { return pinCfg(gpio) + 4; }
 constexpr uint32_t kPinFunc = 0xfu << 2, kPinOe = 1u << 9, kPinOut = 1u << 1;
@@ -252,8 +265,8 @@ constexpr uint32_t kPinFunc = 0xfu << 2, kPinOe = 1u << 9, kPinOut = 1u << 1;
 inline bool storeAllowed(uint64_t pa)
 {
   if (pa & 3u) return false;
-  for (unsigned g : kPins)
-    if (pa == pinIo(g)) return true;
+  for (unsigned i = 0; i < kPinCount; ++i)
+    if (pa == pinIo(kPins[i])) return true;
   if (pa == kGcc + kGccDispHfAxi) return true;
   if (pa >= kDispCc && pa < kDispCc + 0x10000) {
     const uint32_t o = uint32_t(pa - kDispCc);
@@ -273,7 +286,7 @@ inline bool storeAllowed(uint64_t pa)
     if (pa == kMdss + w) return true;
   if (pa >= kMdp && pa < kMdp + kMdpBytes) return true;
   if (pa >= kVbif && pa < kVbif + 0x1000) return true;
-  for (unsigned l = 0; l < 2; ++l)
+  for (unsigned l = 0; l < kPanelLinks; ++l)
     if ((pa >= kDsi[l] && pa < kDsi[l] + kDsiBytes) || (pa >= kDsiPhy[l] && pa < kDsiPhy[l] + kDsiPhyLanes + 5 * kDsiPhyLaneStride) ||
         (pa >= kDsiPll[l] && pa < kDsiPll[l] + kDsiPllBytes))
       return true;
@@ -284,7 +297,6 @@ inline bool storeAllowed(uint64_t pa)
 struct Snapshot {
   bool valid = false;
   unsigned depth = 0;
-  uint32_t pinCfg[3] = {};
   uint32_t dsi[2][kDsiWordCount] = {};
   uint32_t dsiCheck[2][kDsiCheckCount] = {};    // kDsiCheckWords as read (depth 2 and 3)
   PhyRegs phy[2] = {};
@@ -319,6 +331,8 @@ bool readCcPlls(Io &io, Snapshot &s)
   return mdp != kCcOutside && ahb != kCcOutside;
 }
 
+constexpr uint32_t kCtrlMode = panel::kCtrlEnable | (kPanelCommand ? panel::kCtrlCommand : panel::kCtrlVideo);
+
 // Loads only, all with the display running and both engines stopped: TLMM is always on; DISPCC and GCC are in MMCX (up while
 // awake); the PHYs need the GDSC and the MDSS AHB clock (the caller's gate, SleepScanout.h clockGateOpen); a DSI host is loaded only
 // after its escape, byte and pixel branches read running, a PLL only after its PHY's CTRL_0 reads 6 and 5 set.
@@ -328,20 +342,17 @@ bool capture(Io &io, unsigned depth, Snapshot &s, const char **why)
   static constexpr Snapshot kEmpty;   // 5.7 KB: not for the stack
   s = kEmpty;
   s.depth = depth;
-  for (unsigned i = 0; i < 3; ++i) {
-    s.pinCfg[i] = io.rd(pinCfg(kPins[i]));
-    if ((s.pinCfg[i] & (kPinFunc | kPinOe)) != kPinOe) return *why = "a panel pin (reset, VSP or VSN) is not a GPIO output", false;
-  }
-  for (unsigned l = 0; l < 2; ++l)
+  for (unsigned i = 0; i < kPinCount; ++i)
+    if ((io.rd(pinCfg(kPins[i])) & (kPinFunc | kPinOe)) != kPinOe) return *why = "a panel pin (reset, VSP or VSN) is not a GPIO output", false;
+  for (unsigned l = 0; l < kPanelLinks; ++l)
     for (const uint32_t *b : kCcLink)
       if (b != kCcByteIntf && (io.rd(kDispCc + b[l]) & kCbcrOff)) return *why = "a DSI link clock is off", false;
-  for (unsigned l = 0; l < 2; ++l)
+  for (unsigned l = 0; l < kPanelLinks; ++l)
     for (unsigned k = 0; k < kDsiWordCount; ++k) s.dsi[l][k] = io.rd(kDsi[l] + kDsiWords[k]);
-  for (unsigned l = 0; l < 2; ++l)
-    if ((s.dsiWord(l, kDsiCtrl) & (panel::kCtrlEnable | panel::kCtrlVideo)) != (panel::kCtrlEnable | panel::kCtrlVideo))
-      return *why = "a DSI host is not in video mode", false;
+  for (unsigned l = 0; l < kPanelLinks; ++l)
+    if ((s.dsiWord(l, kDsiCtrl) & kCtrlMode) != kCtrlMode) return *why = "a DSI host is not in the panel's mode", false;
   if (depth >= kLink) {
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       PhyRegs &p = s.phy[l];
       for (unsigned k = 0; k < kPhyCmnCount; ++k) p.cmn[k] = io.rd(kDsiPhy[l] + kPhyCmnWords[k]);
       for (unsigned n = 0; n < kPhyLaneCount; ++n)
@@ -351,13 +362,13 @@ bool capture(Io &io, unsigned depth, Snapshot &s, const char **why)
       for (unsigned k = 0; k < kPhyPllCount; ++k) p.pll[k] = io.rd(kDsiPll[l] + kPhyPllWords[k]);
     }
     if (!(pllWord(s.phy[0], kPllStatusOne) & 1u)) return *why = "the DSI PLL is not locked", false;
-    for (unsigned l = 0; l < 2; ++l)
+    for (unsigned l = 0; l < kPanelLinks; ++l)
       for (unsigned k = 0; k < kDsiCheckCount; ++k) s.dsiCheck[l][k] = io.rd(kDsi[l] + kDsiCheckWords[k]);
     for (unsigned r = 0; r < kRcgCount; ++r) {
       s.rcgCfg[r] = io.rd(kDispCc + kRcgCmd[r] + 4);
       for (unsigned k = 0; k < 3; ++k) s.rcgMnd[r][k] = io.rd(kDispCc + kRcgCmd[r] + 8 + 4 * k);
     }
-    for (unsigned l = 0; l < 2; ++l) s.byteDiv[l] = io.rd(kDispCc + kCcByteDiv[l]);
+    for (unsigned l = 0; l < kPanelLinks; ++l) s.byteDiv[l] = io.rd(kDispCc + kCcByteDiv[l]);
   }
   if (depth >= kMdssDepth) {
     if (!readCcPlls(io, s)) return *why = "the MDP or AHB source selects no parent dispcc-sm8750 gives it", false;
@@ -451,15 +462,15 @@ struct Run {
   // dsi_sw_reset: the clocks forced on, RESET held 20 ms (both hosts together, the bonded pair).
   void swReset()
   {
-    for (unsigned l = 0; l < 2; ++l) wr(kDsi[l] + kDsiClkCtrl, kDsiEnableClocks);
-    for (unsigned l = 0; l < 2; ++l) wr(kDsi[l] + slices::kDsiSwReset, 1);
+    for (unsigned l = 0; l < kPanelLinks; ++l) wr(kDsi[l] + kDsiClkCtrl, kDsiEnableClocks);
+    for (unsigned l = 0; l < kPanelLinks; ++l) wr(kDsi[l] + slices::kDsiSwReset, 1);
     ms(20);
-    for (unsigned l = 0; l < 2; ++l) wr(kDsi[l] + slices::kDsiSwReset, 0);
+    for (unsigned l = 0; l < kPanelLinks; ++l) wr(kDsi[l] + slices::kDsiSwReset, 0);
   }
   // msm_dsi_host_reset_after_phy_sync on DSI0 then DSI1: enables off, the reset clocks forced, RESET pulsed, clocks and CTRL back.
   void resetHosts()
   {
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       const uint64_t d = kDsi[l];
       const uint32_t ctrl = io.rd(d + kDsiCtrl), clk = io.rd(d + kDsiClkCtrl);
       wr(d + kDsiCtrl, ctrl & ~panel::kCtrlRun);
@@ -474,12 +485,12 @@ struct Run {
   // msm_dsi_host_xfer_prepare's mode for the transfers: enabled, command mode, no video.
   void commandMode()
   {
-    for (unsigned l = 0; l < 2; ++l)
+    for (unsigned l = 0; l < kPanelLinks; ++l)
       wr(kDsi[l] + kDsiCtrl, (s.dsiWord(l, kDsiCtrl) & ~panel::kCtrlRun) | panel::kCtrlEnable | panel::kCtrlCommand);
   }
-  void videoMode()
+  void panelMode()
   {
-    for (unsigned l = 0; l < 2; ++l) wr(kDsi[l] + kDsiCtrl, s.dsiWord(l, kDsiCtrl));
+    for (unsigned l = 0; l < kPanelLinks; ++l) wr(kDsi[l] + kDsiCtrl, s.dsiWord(l, kDsiCtrl));
   }
   // One DCS write on both links, low power (DpuPanel.h's command FIFO route, the hosts in command mode). A command list entry is
   // a DCS write by construction (panel::dcsWrite): never a PPS or compression-mode packet.
@@ -501,21 +512,34 @@ struct Run {
     // (DpuPanel.h panelOn's abort).
     if (sent.triggerAttempted && (!sent.done[0] || !sent.done[1])) {
       resetHosts();
-      for (unsigned l = 0; l < 2; ++l)
+      for (unsigned l = 0; l < kPanelLinks; ++l)
         if (!sent.done[l]) panel::restoreDcsLink(io, l, sent.before[l], false, [this](uint64_t pa, uint32_t v) { wr(pa, v); });
     }
     return false;
   }
   bool dcs1(uint8_t command) { return dcs(&command, 1); }
-  void pin(unsigned gpio, bool high) { wr(pinIo(gpio), high ? kPinOut : 0); }
 
   // ----------------------------------------------------------------------------------------------------- the panel
+#if SM8750_DPU_COMMAND_PANEL
+  bool panelOff()
+  {
+    r.reached = kPanel;
+    return r.ok;
+  }
+  bool panelOn()
+  {
+    panelMode();
+    return r.ok;
+  }
+  bool hostsBack() { return r.ok; }
+#else
+  void pin(unsigned gpio, bool high) { wr(pinIo(gpio), high ? kPinOut : 0); }
   // msm_dsi_host_disable (op mode off, dsi_sw_reset: the stopped INTF leaves the video engine holding the command engine), then
   // csot_xn242_unprepare. A display-off or sleep-in that does not go out stops here, before any supply changes.
   bool panelOff()
   {
     at("hosts disabled");
-    for (unsigned l = 0; l < 2; ++l) wr(kDsi[l] + kDsiCtrl, s.dsiWord(l, kDsiCtrl) & ~panel::kCtrlRun);
+    for (unsigned l = 0; l < kPanelLinks; ++l) wr(kDsi[l] + kDsiCtrl, s.dsiWord(l, kDsiCtrl) & ~panel::kCtrlRun);
     swReset();
     commandMode();
     at("display-off");
@@ -564,7 +588,7 @@ struct Run {
     at("display-on");
     if (!dcs1(panel::kDcsDisplayOn)) return fail("display-on was not sent");
     ms(kPanelDisplayOnMs);
-    videoMode();
+    panelMode();
     return r.ok;
   }
 
@@ -578,9 +602,10 @@ struct Run {
     ms(kPanelSleepOutMs);
     if (!dcs1(panel::kDcsDisplayOn)) return fail("display-on was not sent");
     ms(kPanelDisplayOnMs);
-    videoMode();
+    panelMode();
     return r.ok;
   }
+#endif
 
   // ------------------------------------------------------------------------------------------------------- clocks
   bool branch(uint32_t cbcr, bool on)
@@ -610,6 +635,7 @@ struct Run {
     clear(cmd, kRcgRootEn);
     return r.ok;
   }
+  bool escapes(bool park) { return rcgPark(kRcgEsc0, park) && (kPanelLinks == 1 || rcgPark(kRcgEsc1, park)); }
   bool rcgRestore(unsigned i)
   {
     const uint64_t cmd = kDispCc + kRcgCmd[i];
@@ -625,12 +651,12 @@ struct Run {
     r.reached = kLink;
     // dsi_mgr_bridge_post_disable: each host's CTRL off and its link clocks (dsi_link_clk_disable_6g: esc, pixel, byte_intf,
     // byte); then the PLL (dsi_pll_7nm_vco_unprepare: the master's, then the slave's half) and both PHYs (dsi_7nm_phy_disable).
-    for (int l = 1; l >= 0; --l) {
+    for (int l = kPanelLinks - 1; l >= 0; --l) {
       wr(kDsi[l] + kDsiCtrl, 0);
       for (const uint32_t *b : kCcLinkOff)
         if (!branch(b[l], false)) return false;
     }
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       const uint64_t p = kDsiPhy[l];
       clear(p + kPhyClkCfg1, kPhyClkEn);
       if (!l) wr(p + kPhyPllCntrl, 0);
@@ -639,7 +665,7 @@ struct Run {
       clear(p + kPhyCtrl0, kPhyPllBias);
       io.delayUs(1);
     }
-    for (int l = 1; l >= 0; --l) {
+    for (int l = kPanelLinks - 1; l >= 0; --l) {
       const uint64_t p = kDsiPhy[l];
       wr(p + kDsiPhyLanes + kLaneLprx, 0);   // dsi_phy_hw_v4_0_config_lpcdrx(false): lane 0
       wr(p + kPhyRefgen, 0);
@@ -672,7 +698,7 @@ struct Run {
   bool linkOn()
   {
     at("PHYs on");
-    for (unsigned l = 0; l < 2; ++l)
+    for (unsigned l = 0; l < kPanelLinks; ++l)
       if (!phyOn(l)) return false;
     at("PLL on");
     // dsi_pll_7nm_vco_set_rate (the master's rate words), restore_state (the master's dividers), vco_prepare: both biases,
@@ -680,33 +706,35 @@ struct Run {
     // master started and locked, both digital resets, both global clocks (the slave keeps that DSICLK_SEL), both retime FIFOs.
     const PhyRegs &master = s.phy[0];
     const uint32_t dsiClkSel = phyWord(master, kPhyClkCfg1) & kPhyDsiClkSel;
-    for (unsigned l = 0; l < 2; ++l) wr(kDsiPll[l] + kPllSystemMuxes, kPllBiasOn);
+    for (unsigned l = 0; l < kPanelLinks; ++l) wr(kDsiPll[l] + kPllSystemMuxes, kPllBiasOn);
     io.delayUs(1);
     for (uint32_t w : kPllOrder) wr(kDsiPll[0] + w, pllWord(master, w));
     wr(kDsiPhy[0] + kPhyClkCfg0, phyWord(master, kPhyClkCfg0));
-    wr(kDsiPll[1] + kPllOutdivRate, pllWord(master, kPllOutdivRate));
-    wr(kDsiPhy[1] + kPhyClkCfg0, (phyWord(master, kPhyClkCfg0) & kPhyPixDiv) | 1u);
-    wr(kDsiPhy[1] + kPhyClkCfg1, (io.rd(kDsiPhy[1] + kPhyClkCfg1) & ~kPhyDsiClkSel) | dsiClkSel);
-    wr(kDsiPll[1] + kPllPerfOptimize, pllWord(master, kPllPerfOptimize));
+    if (kPanelLinks == 2) {
+      wr(kDsiPll[1] + kPllOutdivRate, pllWord(master, kPllOutdivRate));
+      wr(kDsiPhy[1] + kPhyClkCfg0, (phyWord(master, kPhyClkCfg0) & kPhyPixDiv) | 1u);
+      wr(kDsiPhy[1] + kPhyClkCfg1, (io.rd(kDsiPhy[1] + kPhyClkCfg1) & ~kPhyDsiClkSel) | dsiClkSel);
+      wr(kDsiPll[1] + kPllPerfOptimize, pllWord(master, kPllPerfOptimize));
+    }
     wr(kDsiPhy[0] + kPhyPllCntrl, 1);
     if (!poll(kDsiPll[0] + kPllStatusOne, 1, 1, 100, 5000, "the DSI PLL did not lock")) {
       wr(kDsiPhy[0] + kPhyPllCntrl, 0);
       return false;
     }
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       wr(kDsiPhy[l] + kPhyDigReset, 1);
       wr(kDsiPhy[l] + kPhyDigReset, 0);
     }
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       wr(kDsiPhy[l] + kPhyCtrl3, phyWord(s.phy[l], kPhyCtrl3));
       const uint32_t cfg1 = phyWord(s.phy[l], kPhyClkCfg1);
       wr(kDsiPhy[l] + kPhyClkCfg1, l ? (cfg1 & ~kPhyDsiClkSel) | dsiClkSel : cfg1);
     }
-    for (unsigned l = 0; l < 2; ++l) wr(kDsiPhy[l] + kPhyRbuf, 1);
+    for (unsigned l = 0; l < kPanelLinks; ++l) wr(kDsiPhy[l] + kPhyRbuf, 1);
     at("link clocks on");
     // dsi_link_clk_set_rate_6g / _enable_6g per host: the byte and pixel sources (both on the DSI0 PLL, bonded), the byte_intf
     // divider, then esc, byte, pixel, byte_intf.
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       if (!rcgRestore(l ? kRcgByte1 : kRcgByte0) || !rcgRestore(l ? kRcgPclk1 : kRcgPclk0)) return false;
       wr(kDispCc + kCcByteDiv[l], s.byteDiv[l]);
       for (const uint32_t *b : kCcLink)
@@ -714,7 +742,7 @@ struct Run {
     }
     at("DSI hosts on");
     // Loads first, before any store (the clocks are on): what the hosts' power-on left (Report::tpgFound, Report::reset).
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       r.tpgFound[l] = io.rd(kDsi[l] + slices::kDsiTpgCtrl);
       for (unsigned k = 0; k < kDsiCheckCount; ++k) {
         const uint32_t found = io.rd(kDsi[l] + kDsiCheckWords[k]);
@@ -726,26 +754,26 @@ struct Run {
     // dsi_timing_setup (with the DSC word); the boot chain's other words as read at sleep entry (kDsiCheckWords); the command FIFO
     // route idle (dsi_ctrl_hw_cmn_reset_cmd_fifo: TEST_PATTERN_GEN_CTRL 0, the TPG DMA FIFO reset pulsed); dsi_sw_reset,
     // dsi_ctrl_enable (CTRL enabled, without the mode bits).
-    for (unsigned l = 0; l < 2; ++l)
+    for (unsigned l = 0; l < kPanelLinks; ++l)
       for (unsigned k = 0; k < kDsiWordCount; ++k)
         if (kDsiWords[k] != kDsiCtrl && kDsiWords[k] != kDsiIntrCtrl) wr(kDsi[l] + kDsiWords[k], s.dsi[l][k]);
-    for (unsigned l = 0; l < 2; ++l)
+    for (unsigned l = 0; l < kPanelLinks; ++l)
       for (unsigned k = 0; k < kDsiCheckCount; ++k)
         if (rebuiltAsRead(kDsiCheckWords[k])) wr(kDsi[l] + kDsiCheckWords[k], s.dsiCheck[l][k]);
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       wr(kDsi[l] + slices::kDsiTpgCtrl, 0);
       wr(kDsi[l] + slices::kDsiShadow[2], 1);
       io.delayUs(1);
       wr(kDsi[l] + slices::kDsiShadow[2], 0);
     }
     swReset();
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       wr(kDsi[l] + kDsiClkCtrl, s.dsiWord(l, kDsiClkCtrl));
       wr(kDsi[l] + kDsiIntrCtrl, s.dsiWord(l, kDsiIntrCtrl) & kDsiIntrMasks);
       wr(kDsi[l] + kDsiCtrl, (s.dsiWord(l, kDsiCtrl) & ~panel::kCtrlRun) | panel::kCtrlEnable);
     }
     // dsi_mgr_bridge_power_on on this board: both PHYs' retime FIFOs toggled, then each controller reset with its clocks forced.
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       wr(kDsiPhy[l] + kPhyRbuf, 0);
       wr(kDsiPhy[l] + kPhyRbuf, 1);
     }
@@ -763,7 +791,7 @@ struct Run {
       ++r.dsiDiffer[l];
       if (r.diffs < 4) r.diff[r.diffs++] = {uint8_t(l), uint16_t(off), was, now};
     };
-    for (unsigned l = 0; l < 2; ++l) {
+    for (unsigned l = 0; l < kPanelLinks; ++l) {
       for (unsigned k = 0; k < kDsiWordCount; ++k)
         if (kDsiWords[k] != kDsiCtrl && kDsiWords[k] != kDsiIntrCtrl) same(l, kDsiWords[k], s.dsi[l][k]);
       for (unsigned k = 0; k < kDsiCheckCount; ++k) same(l, kDsiCheckWords[k], s.dsiCheck[l][k]);
@@ -823,9 +851,7 @@ struct Run {
       return false;
     }
     r.reached = kMdssDepth;
-    if (!branch(kCcVsync, false) || !branch(kCcMdpLut, false) || !rcgPark(kRcgMdp, true) || !rcgPark(kRcgEsc0, true) ||
-        !rcgPark(kRcgEsc1, true))
-      return false;
+    if (!branch(kCcVsync, false) || !branch(kCcMdpLut, false) || !rcgPark(kRcgMdp, true) || !escapes(true)) return false;
     wr(kGcc + kGccDispHfAxi, s.gccAxi & ~kCbcrEnable);
     if (!branch(kCcAhb, false) || !rcgPark(kRcgAhb, true)) return false;
     const uint64_t g = kDispCc + kCcMdssGdsc;
@@ -853,9 +879,7 @@ struct Run {
     // msm_mdss_enable's clocks, dpu_runtime_resume's, the escape sources for the link that follows.
     if (!rcgPark(kRcgAhb, false) || !branch(kCcAhb, true)) return false;
     wr(kGcc + kGccDispHfAxi, s.gccAxi);
-    if (!rcgPark(kRcgMdp, false) || ((s.mdp & kCbcrEnable) && !branch(kCcMdp, true)) || !rcgPark(kRcgEsc0, false) ||
-        !rcgPark(kRcgEsc1, false))
-      return false;
+    if (!rcgPark(kRcgMdp, false) || ((s.mdp & kCbcrEnable) && !branch(kCcMdp, true)) || !escapes(false)) return false;
     if ((s.mdpLut & kCbcrEnable) && !branch(kCcMdpLut, true)) return false;
     if (!rcgRestore(kRcgVsync) || ((s.vsync & kCbcrEnable) && !branch(kCcVsync, true))) return false;
     // MDSS's UBWC words, VBIF's port released and its configuration.
@@ -868,41 +892,13 @@ struct Run {
 
   // The DPU's configuration written back, then flushed the way msm's trigger_flush does: the sub-flushes, CTL_FLUSH last. The
   // timing engines start in the caller; the interrupt enables after that (interruptsOn).
-  uint32_t dpuWord(uint64_t pa) const
-  {
-    for (unsigned k = 0; k < kDpu.n; ++k)
-      if (kMdss + kDpu.off[k] == pa) return s.dpu[k];
-    return 0;
-  }
   bool dpuOn()
   {
     at("DPU configuration");
     for (unsigned k = kDpuUbwcWords; k < kDpu.n; ++k) wr(kMdss + kDpu.off[k], s.dpu[k]);
     for (unsigned c = 0; c < kCtlCount; ++c) {
       const uint64_t b = kMdp + kCtlBase + kCtlStride * c;
-      const uint32_t intf = dpuWord(b + kCtlIntfActive);
-      if (!intf) continue;
-      const uint32_t pipes = dpuWord(b + kCtlPipeActive) | dpuWord(b + kCtlFetchActive), lms = dpuWord(b + kCtlLayerActive);
-      uint32_t flush = slices::kFlushIntf | 1u << 17;
-      for (const Pipe &p : kPipes)
-        if (pipes & (1u << p.activeBit)) flush |= 1u << p.flushBit;
-      for (unsigned m = 0; m < kLmCount; ++m)
-        if (lms & (1u << m)) flush |= 1u << kLmFlushBit[m];
-      if (const uint32_t dsc = dpuWord(b + kCtlDscActive)) {
-        wr(b + kCtlDscFlush, dsc);
-        flush |= 1u << 22;
-      }
-      if (const uint32_t merge = dpuWord(b + kCtlMerge3dActive)) {
-        wr(b + kCtlMerge3dFlush, merge);
-        flush |= 1u << 23;
-      }
-      for (unsigned d = 0; d < kDsppCount; ++d)
-        if (lms & (1u << d)) {
-          wr(b + kCtlDspp0Flush + 4 * d, slices::kDsppFlushPcc);
-          flush |= slices::kFlushDspp;
-        }
-      wr(b + kCtlIntfFlush, intf);
-      wr(b + kCtlFlush, flush);
+      if (io.rd(b + kCtlIntfActive)) wr(b + kCtlFlush, armPath(io, c, [this](uint64_t pa, uint32_t v) { wr(pa, v); }));
     }
     return r.ok;
   }

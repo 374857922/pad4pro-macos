@@ -151,6 +151,9 @@ python3 drivers/soc/display/dpu/board-header.py drivers/soc/display/tests/comman
 $CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT/command-panel" -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_command_host.cpp" -o "$OUT/dpu_command_host"
 "$OUT/dpu_command_host"
+$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT/command-panel" -I"drivers/soc/display/Sm8750Dpu" \
+  drivers/soc/display/tests/cold-path.cpp -o "$OUT/cold-path-command"
+"$OUT/cold-path-command"
 
 $CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_refresh_host.cpp" -o "$OUT/dpu_refresh_host"
