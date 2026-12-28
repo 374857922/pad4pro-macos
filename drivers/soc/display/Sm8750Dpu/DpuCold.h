@@ -249,11 +249,14 @@ constexpr DpuList kDpu = dpuList();
 static_assert(kDpu.n < sizeof kDpu.off / sizeof kDpu.off[0], "the DPU word list");
 constexpr unsigned kDpuUbwcWords = 3;   // kDpu.off[0..2]: MDSS top, written with the clocks, before VBIF
 
-// The panel's pins (TLMM: CFG +0 function 5:2, output enable bit 9; IN_OUT +4 bit 1 the output). A command-mode panel keeps its supplies.
+// The panel's pins (TLMM: CFG +0 function 5:2, output enable bit 9; IN_OUT +4 bit 1 the output) and its regulator. A command-mode panel
+// keeps its supplies.
 #if SM8750_DPU_COMMAND_PANEL
 constexpr unsigned kPinCount = 0, kPins[1] = {};
+constexpr const char *kVddio = nullptr;
 #else
 constexpr unsigned kPinCount = 3, kPins[kPinCount] = {kPanelResetGpio, kPanelVspGpio, kPanelVsnGpio};
+constexpr const char *kVddio = kPanelVddio;
 #endif
 constexpr uint64_t pinCfg(unsigned gpio) { return kTlmm + uint64_t(kTlmmStride) * gpio; }
 constexpr uint64_t pinIo(unsigned gpio) { return pinCfg(gpio) + 4; }

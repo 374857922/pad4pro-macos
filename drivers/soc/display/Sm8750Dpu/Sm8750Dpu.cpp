@@ -41,6 +41,7 @@
 #endif
 #include "DpuFlipKernel.h"
 #include "DpuPanel.h"
+#include "SleepScanout.h"
 #include "Sm8750DpuFlipClient.h"
 #include "Sm8750DpuOutput.h"
 #include "Sm8750DpuSteady.h"
@@ -53,7 +54,7 @@ bool dpuSlicesWanted();
 void dpuSlicesReadArgs();
 void dpuSlicesStart(IOService *dpu);
 bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p3, IOReturn *result);
-void dpuSlicesSleepStatus(bool *started, bool *displayOff, bool *panelManaged, const char **panelState, bool *scanout);
+bool dpuSlicesSleepStatus(bool *displayOff, const char **panelState, bool *scanning);
 
 extern "C" {
 // Post-mortem breadcrumb (also in the console log): the last stage reached, negative when it failed there.
@@ -94,6 +95,13 @@ void sm8750dpu::externalBandwidth(const Sm8750DpuTiming &t)
   sm8750_bandwidth(SM8750_BANDWIDTH_EXTERNAL, kbps, kbps ? kScanoutPeakKbps : 0);
 }
 #endif
+
+static IOLock *gPowerLock;
+static bool gPowered = true;
+void sm8750dpu::displayPowerTake() { IOLockLock(gPowerLock); }
+void sm8750dpu::displayPowerGive() { IOLockUnlock(gPowerLock); }
+void sm8750dpu::displayPowerSet(bool on) { __atomic_store_n(&gPowered, on, __ATOMIC_RELEASE); }
+bool sm8750dpu::displayPowered() { return __atomic_load_n(&gPowered, __ATOMIC_ACQUIRE); }
 
 namespace {
 
@@ -273,19 +281,12 @@ uint32_t sleepLoad(uint64_t pa)
 
 void logSleepEntry()
 {
-  const unsigned seq = __atomic_add_fetch(&gSleepSeq, 1u, __ATOMIC_RELAXED);
-  bool started = false, displayOff = false, panelManaged = false, scanoutFlag = true;
-  const char *panelState = "unmanaged";
-  dpuSlicesSleepStatus(&started, &displayOff, &panelManaged, &panelState, &scanoutFlag);
+  bool displayOff, scanning;
+  const char *panelState;
+  if (!dpuSlicesSleepStatus(&displayOff, &panelState, &scanning)) return;
   const panel::SleepStatus st = panel::readSleepStatus(sleepLoad);
-  const char *displayPower = panelManaged ? (displayOff ? "off" : "on")
-                                          : (displayOff ? "off" : "unmanaged");
-  const char *scanoutState = "unknown";
-  if (started) scanoutState = scanoutFlag ? "running" : "stopped";
-  else if (st.intfRead) scanoutState = ((st.intfEn[0] & 1u) || (st.intfEn[1] & 1u)) ? "running" : "stopped";
-  else if (st.gccOk && st.dispccRead && !st.gdscPowered) scanoutState = "stopped";
   char body[245];
-  panel::formatSleepStatus(body, sizeof(body), seq, displayPower, panelState, scanoutState, st);
+  panel::formatSleepStatus(body, sizeof(body), ++gSleepSeq, displayOff ? "off" : "on", panelState, scanning ? "running" : "stopped", st);
   note("%s", body);
 }
 
@@ -755,7 +756,8 @@ bool Sm8750Dpu::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
   gBandwidthLock = IOLockAlloc();
-  if (!gBandwidthLock) return false;
+  gPowerLock = IOLockAlloc();
+  if (!gBandwidthLock || !gPowerLock) return false;
   note("start: sm8750-dpu=%u smmu=%u measure=%u ms delay=%u repeat=%u samples=%u (MDSS %#llx, DPU %#llx, DSI %#llx/%#llx)", gArgs.level,
        gArgs.smmu, gArgs.measure, gArgs.delay, gArgs.repeat, gArgs.samples, (unsigned long long)kMdss, (unsigned long long)kMdp,
        (unsigned long long)kDsi[0], (unsigned long long)kDsi[1]);
@@ -767,7 +769,8 @@ bool Sm8750Dpu::start(IOService *provider)
   else note("level 1: loads only, nothing written%s", gArgs.level >= 2 ? "; then B1b (sm8750-dpu=2): the flips of sm8750-dpu-flip" : "");
   setProperty("sm8750-dpu", gArgs.level, 32);
   mapSleepPages();
-  setProperty("IOPlatformSleepAction", 90000u, 32);
+  setProperty("IOPlatformSleepAction", sleep_scanout::kPlatformActionPriority, 32);
+  setProperty("IOPlatformWakeAction", sleep_scanout::kPlatformActionPriority, 32);
 #if SM8750_DPU_COMMAND_PANEL
   setProperty("IOPlatformPanicAction", 90000u, 32);   // the boot framebuffer on a panel that shows only what it is sent
 #endif
@@ -788,7 +791,7 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
   IOReturn result = kIOReturnUnsupported;
 #if SM8750_DPU_COMMAND_PANEL
   if (name && name->isEqualTo("IOPlatformPanicAction")) {
-    if (uint32_t(uintptr_t(p1)) == kPEPanicBegin) flipCrash();
+    if (uint32_t(uintptr_t(p2)) == kPEPanicBegin) flipCrash();   // p1 is the action's priority
     return kIOReturnSuccess;
   }
 #endif

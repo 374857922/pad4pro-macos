@@ -205,13 +205,6 @@ Sent sendPacket(Io &io, const Packet &pk, bool lowPower)
   return s;
 }
 
-// Whether something still fetches the framebuffer from the DRAM.
-inline bool scanoutActive(bool asleep, bool enginesStopped, bool panelUnsafe, bool sleepStopped = false, bool externalActive = false)
-{
-  if (externalActive) return true;
-  return !((asleep && enginesStopped && !panelUnsafe) || sleepStopped);
-}
-
 struct SleepStatus {
   uint32_t gccDispAhb = 0;
   uint32_t mdssGdsc = 0;

@@ -30,8 +30,13 @@ flips, a ladder of four steps (`sm8750-dpu-flip=1..4`), the last of which serves
   and clock words, the DPU's configuration) and the panel re-initialised with the board's on-commands. A power-off step that fails
   puts back what it took down (the panel keeps its power); a failed rebuild leaves the display dark without touching unpowered
   blocks; either turns the cold path off for the boot. 0 keeps the panel powered through the sleep (only the timing engines stop).
+  A command-mode panel keeps its supplies: its worker turned it off before the sleep and turns it on after the rebuild.
   `sysctl machdep.sm8750_dpu_cold=N` sets the depth of the next sleeps, from 0 up to the boot's value, so one boot can compare
   depths. Lines: `cold #N: off to depth ...`, `cold #N: on from depth ...`.
+
+- The display's power is a lock (`displayPowerTake`, `DpuFlipKernel.h`). Whoever works on the display outside the flips' lock holds it.
+  System sleep takes it before the power-off and gives it back after the rebuild; an external display that is connected keeps the
+  power on, whether or not the internal panel is off.
 
 Design, hardware facts, the staged plan, the boot arguments and the test plan with the expected lines: `docs/drivers/dpu.md` in
 UniXNU-xiaomipad8pro, where this driver comes from (revision 2438556, see `NOTICE`):

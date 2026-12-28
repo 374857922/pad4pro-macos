@@ -23,25 +23,10 @@ int main()
     dpu.setProperty(key, val ? kOSBooleanTrue : kOSBooleanFalse);
   };
 
-  // Case A: awake scanout -> published true -> running (not unknown).
-  setBool("sm8750-display-scanout", panel::scanoutActive(false, false, false));
+  setBool("sm8750-display-scanout", true);
   CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::running);
-
-  // Case C: a command-mode panel asleep, nothing sent to it -> GPU must read Scanout::stopped.
-  setBool("sm8750-display-scanout", panel::scanoutActive(true, true, false));
+  setBool("sm8750-display-scanout", false);
   CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::stopped);
-
-  // Case E: panel wake/sleep fault (unsafe) -> treated as running.
-  setBool("sm8750-display-scanout", panel::scanoutActive(true, true, true));
-  CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::running);
-
-  // Case F: a video panel's timing engines stopped for system sleep -> Scanout::stopped.
-  setBool("sm8750-display-scanout", panel::scanoutActive(false, false, false, true, false));
-  CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::stopped);
-
-  // Case G: external display active overrides internal panel/s2idle stop -> Scanout::running.
-  setBool("sm8750-display-scanout", panel::scanoutActive(true, true, false, true, true));
-  CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::running);
 
   // 2. Gated MMIO reads in panel::readSleepStatus and bounded log formatting.
   struct Hw {

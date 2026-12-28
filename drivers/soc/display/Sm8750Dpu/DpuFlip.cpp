@@ -491,8 +491,8 @@ constinit flip::Flipper<KernelHw> gFlipper(gHw, gShared);
 constinit KernelHw gExternalHw;    // its tableMemory: the external output's
 constinit flip::Flipper<KernelHw, flip::ExternalOutput> gExternal(gExternalHw, gShared);
 IOLock *volatile gExternalLock;    // the external output's flips, start and stop; taken alone or before gLock
-volatile bool gExternalHeld;       // the DisplayPort driver works on hardware the display's power feeds; set only under gLock
-sm8750irq::Waiter gPathReady;      // the panel's path serves (again)
+volatile bool gExternalHeld;       // the DisplayPort driver works on hardware the display's power feeds; set only by that power's holder
+sm8750irq::Waiter gPathReady;      // the panel's path serves
 #endif
 IOLock *volatile gLock;
 const OSSymbol *volatile gSymbol;
@@ -685,9 +685,6 @@ void flipPanelEnd(bool paused)
     if (!paused) gFlipper.invalidateCleanEpochs();
     IOLockUnlock(lock);
     gWatch.kick();
-#if SM8750_DPU_EXTERNAL
-    if (!paused) gPathReady.kick();
-#endif
   }
 }
 
@@ -801,24 +798,22 @@ static void externalFlip(Sm8750DpuFlipRequest &r, bool producerComplete)
 static bool externalRunning() { return gExternal.state == flip::State::ready; }
 bool externalHeld() { return __atomic_load_n(&gExternalHeld, __ATOMIC_ACQUIRE); }
 
-// Once the panel's path serves and is not asleep: the display's power stays from here on (sleepScanoutPreSleep looks after it paused
-// the path). The caller asks again for as long as it has a display to show.
+// Once the panel's path serves: the display's power stays on from here on. The caller asks again for as long as it has a display to show.
 static IOReturn holdPath(uint32_t ms)
 {
   const uint64_t until = nowUs() + uint64_t(ms) * 1000;
   for (;;) {
     const uint32_t seen = gPathReady.now();
-    if (__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) {
-      IOLockLock(gLock);
-      const bool held = !gPanelPaused;
-      if (held) __atomic_store_n(&gExternalHeld, true, __ATOMIC_RELEASE);
-      IOLockUnlock(gLock);
-      if (held) return kIOReturnSuccess;
-    }
+    if (__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) break;
     const uint64_t now = nowUs();
     if (now >= until) return kIOReturnNotReady;
     gPathReady.wait(seen, uint32_t((until - now + 999) / 1000));
   }
+  displayPowerTake();
+  const bool held = displayPowered();
+  if (held) __atomic_store_n(&gExternalHeld, true, __ATOMIC_RELEASE);
+  displayPowerGive();
+  return held ? kIOReturnSuccess : kIOReturnNotReady;
 }
 
 IOReturn outputFunction(Sm8750DpuOutputRequest *r)
