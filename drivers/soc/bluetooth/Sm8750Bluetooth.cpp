@@ -1389,17 +1389,16 @@ void Sm8750Bluetooth::run()
       const bool rxPending = !fBootError && (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
       const bool drainPending = __atomic_load_n(&qbt_transport_drain_waiters, __ATOMIC_ACQUIRE) != 0;
       const bool attached = qbt_transport_active();
-      const bool txWork = attached && fShim->hasTxWork();
+      const bool txWork = attached && fShim->hasTxWork(qbt_transport_tx_pending() != 0);
       const bool idle = !fWant && !fPowerRequest && !fSuspended && !fBootError &&
                         !__atomic_load_n(&gAbort, __ATOMIC_ACQUIRE) &&
-                        !gB.port.rawHave && !qbt_transport_tx_pending() &&
-                        !txWork && !fShim->hasDrainableRx() && !drainPending;
+                        !gB.port.rawHave && !txWork && !fShim->hasDrainableRx() && !drainPending;
       slept = fUartIrq.sleepIfIdle(idle, obs, rxPending);
       const bool rxNow = !slept && !fSuspended && gB.uart.clocked &&
                          (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
       // Never put stalled/backpressured shim RX buffers into fastYield: let IOSleep(1) pace retries.
       fastYield = !slept && (gB.port.rxBytes != rxBefore || fTxPackets != txBefore ||
-                             fShimRxDelivered != shimBefore || txWork ||
+                             fShimRxDelivered != shimBefore || (attached && fShim->hasTxWork()) ||
                              fWant || fPowerRequest || fSuspended ||
                              fUartIrq.wake.load() != obs ||
                              (rxNow && gB.port.rawHave < gB.port.rawCap));

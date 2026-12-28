@@ -243,12 +243,15 @@ struct ErhaiBtHciShim {
 
   bool isLeHandle(uint16_t handle) const { return findLeHandle(handle) >= 0; }
 
+  bool translating() const { return scanTrans != ScanTrans::Idle || advRandTrans != AdvRandTrans::Idle; }
   bool txPending() const
   {
-    return txReady || txHave != 0 || txDiscard != 0 || synthTxLen != 0 ||
-           scanTrans != ScanTrans::Idle || advRandTrans != AdvRandTrans::Idle;
+    return txReady || txHave != 0 || txDiscard != 0 || synthTxLen != 0 || translating();
   }
-  bool hasTxWork() const { return txReady || synthTxLen != 0; }
+  bool hasTxWork(bool hostQueued = false) const
+  {
+    return txReady || synthTxLen != 0 || (hostQueued && !translating());
+  }
   bool hasDrainableRx() const
   {
     return scanFlushLen != 0 || advRandFlushLen != 0 || (rxLen != 0 && rxFramer.pos == 0);
@@ -1176,7 +1179,7 @@ struct ErhaiBtHciShim {
       txReady = true;
       return 1;
     }
-    if (scanTrans != ScanTrans::Idle || advRandTrans != AdvRandTrans::Idle) return 0;
+    if (translating()) return 0;
     for (;;) {
       while (txDiscard > 0) {
         const uint32_t want = txDiscard < kTxBufBytes ? uint32_t(txDiscard) : uint32_t(kTxBufBytes);

@@ -873,6 +873,7 @@ static void testSrsAtomicScanTranslation()
   assert((toCtrl[0] == std::vector<uint8_t>{0x01, 0x41, 0x20, 0x08, 0x00, 0x00, 0x01, 0x00, 0xe0, 0x01, 0x30, 0x00}));
   assert(shim.txPending());
   toCtrl.clear();
+  assert(txIn.pos < txIn.bytes.size() && !shim.hasTxWork(true));
 
   // Feed an interleaved unrelated Command Complete (0x0c01), an Extended Adv Report (0x3e/0x0d),
   // an ACL packet, AND the 0x2041 Command Complete — split 1 byte at a time with 1-byte deliver backpressure!
@@ -903,12 +904,14 @@ static void testSrsAtomicScanTranslation()
   assert(rxOut.size() == 7u + 8u + 7u);  // all 3 unrelated packets intact, 0x2041 CC suppressed
   assert(std::memcmp(rxOut.data(), rxBurst.data(), rxOut.size()) == 0);
   assert(shim.rxAvailable() == 0u);  // not done yet; 0x2042 staged
+  assert(txIn.pos < txIn.bytes.size() && shim.hasTxWork());
 
   // Step 2: pullFrame emits staged 0x2042 (enable=1, fdup=1), STILL holding queued 0x1001!
   drainAllTx(shim, txIn, toCtrl, toHost);
   assert(toCtrl.size() == 1u);
   assert((toCtrl[0] == std::vector<uint8_t>{0x01, 0x42, 0x20, 0x06, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00}));
   toCtrl.clear();
+  assert(txIn.pos < txIn.bytes.size() && !shim.hasTxWork(true));
 
   // Feed 0x2042 Command Complete followed back-to-back by another ExtAdvReport
   const uint8_t cc2042AndAdv[] = {
@@ -929,6 +932,7 @@ static void testSrsAtomicScanTranslation()
     return n;
   });
   assert((rxOut == std::vector<uint8_t>{0x04, 0x0e, 0x06, 0x01, 0xd0, 0xfd, 0x00, 0x04, 0x01}));
+  assert(txIn.pos < txIn.bytes.size() && shim.hasTxWork(true));
   // Trailing ExtAdvReport passes cleanly afterward
   rxOut.clear();
   assert(shim.forwardRealRx(cc2042AndAdv + c1, sizeof(cc2042AndAdv) - c1, [&](const uint8_t *p, size_t n) {
@@ -1114,6 +1118,7 @@ static void testExtAdvSetRandDeferredReplay()
   assert(shim.txPending());
   toHost.clear();
   toCtrl.clear();
+  assert(txIn.pos < txIn.bytes.size() && !shim.hasTxWork(true));
 
   // Interleaved ExtAdvReport + 0x207f Command Complete (Selected_Tx_Power=0x04), 1 byte at a time
   // with 1-byte backpressure.
@@ -1146,6 +1151,7 @@ static void testExtAdvSetRandDeferredReplay()
   assert(toCtrl.size() == 1u);
   assert((toCtrl[0] == std::vector<uint8_t>{0x01, 0x35, 0x20, 0x07, 0x02, 0xc2, 0x11, 0x22, 0x33, 0x44, 0x02}));
   toCtrl.clear();
+  assert(txIn.pos < txIn.bytes.size() && !shim.hasTxWork(true));
 
   // Controller completes 0x2035 (ncmd=3) -> shim releases original 0x207f reply with ncmd=3 and tx_power=0x04.
   const uint8_t cc2035[7] = {0x04, 0x0e, 0x04, 0x03, 0x35, 0x20, 0x00};
@@ -1164,6 +1170,7 @@ static void testExtAdvSetRandDeferredReplay()
   }
   assert((toHost == std::vector<uint8_t>{0x04, 0x0e, 0x05, 0x03, 0x7f, 0x20, 0x00, 0x04}));
   toHost.clear();
+  assert(txIn.pos < txIn.bytes.size() && shim.hasTxWork(true));
 
   // Queued 0x2039 now flows cleanly, and subsequent 0x2035 rotation on created handle 2 forwards directly!
   txIn.push({0x01, 0x35, 0x20, 0x07, 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x5f});
