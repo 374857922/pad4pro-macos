@@ -99,10 +99,8 @@ constexpr IOReturn kAckNow = kIOPMAckImplied;
 // follow at once (a normal wake, reason "erhai_board.cancelled"). Only for a state the system must not sleep in (a disk link that would not
 // come back, data not yet safe), not for a lost saving: a cancelled sleep costs the whole suspend.
 
-// The display's scanout (who reads the framebuffer from DDR while suspended): stopped only when Sm8750Dpu's panel slice put the panel to
-// sleep with the timing engines stopped (its "sm8750-dpu-panel" property "asleep", and sm8750-dpu-panel-engines not 0); running when the
-// slice is there and awake, or Sm8750Dpu says so with a "sm8750-display-scanout" boolean (preferred when present: true while an engine
-// fetches); unknown without Sm8750Dpu's slice: the boot framebuffer then scans as ABL left it, so treat unknown as running.
+// The display's scanout (who reads the framebuffer from DDR while suspended): Sm8750Dpu's "sm8750-display-scanout" boolean, true while
+// anything fetches. Unknown without it: the boot framebuffer then scans as ABL left it, so treat unknown as running.
 enum class Scanout : uint8_t { unknown = 0, running = 1, stopped = 2 };
 
 inline Scanout
@@ -114,18 +112,7 @@ displayScanout(IOService *dpu)
 	if (OSBoolean *b = OSDynamicCast(OSBoolean, dpu->getProperty("sm8750-display-scanout"))) {
 		return b->isTrue() ? Scanout::running : Scanout::stopped;
 	}
-	OSString *panel = OSDynamicCast(OSString, dpu->getProperty("sm8750-dpu-panel"));
-	if (panel == nullptr) {
-		return Scanout::unknown;
-	}
-	if (!panel->isEqualTo("asleep")) {
-		return Scanout::running;
-	}
-	uint32_t engines = 1;
-	if (!PE_parse_boot_argn("sm8750-dpu-panel-engines", &engines, sizeof(engines))) {
-		engines = 1;
-	}
-	return engines != 0 ? Scanout::stopped : Scanout::running;
+	return Scanout::unknown;
 }
 
 // Whether the ADSP's slice of the system cache (ISLAND1, SCID 12) is reserved, which releasing the LPASS votes needs. The kernel

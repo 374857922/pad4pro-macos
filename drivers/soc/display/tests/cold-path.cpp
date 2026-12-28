@@ -108,7 +108,7 @@ struct Model {
     check(pa, "load");
     return get(pa);
   }
-  bool wr(uint64_t pa, uint32_t v, int = -1)
+  bool wr(uint64_t pa, uint32_t v)
   {
     if (!storeAllowed(pa)) {
       char what[96];
@@ -495,9 +495,6 @@ static void packets()
   CHECK(panel::dcsWrite(seventeen, 17, &p) && p.count == 6 && p.bytes == 24 && p.words[5] == 0xffffffa1u);
   uint8_t big[29] = {};
   CHECK(!panel::dcsWrite(big, 29, &p) && !panel::dcsWrite(big, 0, &p));
-  // The light sleep's guard is unchanged: only its four commands.
-  Model m;
-  CHECK(!panel::sendDcs(m, 0x51, panel::Options()).ok && m.reg.empty());
 }
 
 static void guard()

@@ -22,9 +22,9 @@
 //                level 1, all to GCC_DISP_AHB_CBCR, undone after the survey unless a later stage reads MDSS.
 //   sm8750-dpu=2  level 1, then B1b, the zero-copy flips (DpuFlip.cpp: sm8750-dpu-flip=N, the ladder of docs/drivers/dpu.md section 8);
 //                the service is registered so that NativeGopDisplay (native-gop-display-flip=1) finds its "Sm8750DpuFlip" function.
-// The writing slices B1d (sm8750-dpu-pcc) and B1e (sm8750-dpu-panel) are DpuSlices.cpp's: their own thread,
-// page maps and store guard, started here after the survey's thread and waiting for it (at any level >= 1); their platform functions
-// come through callPlatformFunction below. Without their arguments nothing of them runs.
+// The writers (Night Light, a command-mode panel, the display through system sleep) are DpuSlices.cpp's: their own thread, page maps and
+// store guard, started here after the survey's thread and waiting for it (at any level >= 1); their platform functions come through
+// callPlatformFunction below.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>

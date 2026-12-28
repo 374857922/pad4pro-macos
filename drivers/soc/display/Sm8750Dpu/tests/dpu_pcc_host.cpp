@@ -191,19 +191,17 @@ static void testApply()
     CHECK(v.enabled && !v.identity && v.m[0][0] == 1000 && v.m[0][1] == 125 && v.m[1][0] == 0 && v.m[1][1] == 867 && v.m[2][2] == 696);
   }
   CHECK(std::memcmp(m.pccActive[0], m.pccActive[1], sizeof m.pccActive[0]) == 0);
-  CHECK(m.glitches == 0 && m.refused.empty());
+  CHECK(m.refused.empty());
   CHECK(!m.anyStoreIn(kTlmm, 0x200000) && !m.anyStoreIn(kDsi[0], 0x3000) && !m.anyStoreIn(kMdp + kIntfBase, 0x4000));
   {   // engines stopped: the flush cannot latch (the caller keeps the matrix for the wake)
     model::Dpu s;
     s.sleepMs(2);
     const LivePath q = readPath(s);
-    s.wr(intfReg(1, kIntfEn), 0);
-    s.wr(intfReg(2, kIntfEn), 0);
-    s.sleepMs(20);
+    s.running = false;
     const Apply b = apply(s, q, identity(), false);
     CHECK(!b.ok && std::strstr(b.why, "bit 29"));
-    s.wr(intfReg(1, kIntfEn), 1);   // the start latches what was pending
-    s.wr(intfReg(2, kIntfEn), 1);
+    s.running = true;   // the next frame takes what was pending
+    s.sleepMs(9);
     CHECK(s.pccActive[0][0] == 1 && s.ctlFlush == 0);
   }
   {   // a path whose LMs have no DSPP: refused, nothing written

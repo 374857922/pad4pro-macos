@@ -788,6 +788,10 @@ static void testRefusals()
   refused(kCtl0 + kCtlTop, 0xf0000000, "the CTL is in video mode");
   refused(cmd::kTearCheckEn, 0, "INTF1's tear check is off");
   refused(cmd::kIntf + kIntfMux, 0xf, "INTF1 is not fed by PINGPONG0..3");
+  // A packet that finds the command FIFO taken is not sent, and changes nothing.
+  Rig busy;
+  busy.phone.regs[dsiReg(0, kDsiTpgCtrl)] = panel::kTpgFifo;
+  CHECK(busy.panel.setBrightness(9) && busy.phone.dcs.empty() && busy.phone.fifo.empty() && busy.sentIn(100) >= 5);
   CHECK(!storeAllowed(intfReg(1, kIntfEn), 1) && !storeAllowed(intfReg(1, kIntfConfig), 0) && !storeAllowed(dsiReg(1, kDsiTrigDma), 1));
   CHECK(!storeAllowed(kCtl0Start, 1) && !storeAllowed(cmd::kTearAutorefresh, 0) && storeAllowed(dsiReg(0, kDsiReadCtrl), 1));
 }

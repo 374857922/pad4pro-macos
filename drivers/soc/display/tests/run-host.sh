@@ -164,10 +164,6 @@ $CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
 "$OUT/dpu_host"
 
 $CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
-  "drivers/soc/display/Sm8750Dpu/tests/dpu_panel_host.cpp" -o "$OUT/dpu_panel_host"
-"$OUT/dpu_panel_host"
-
-$CXX_BIN -std=c++20 -O1 $FLAGS -I"$OUT" -I"drivers/soc/display/Sm8750Dpu" \
   "drivers/soc/display/Sm8750Dpu/tests/dpu_pcc_host.cpp" -o "$OUT/dpu_pcc_host"
 "$OUT/dpu_pcc_host"
 

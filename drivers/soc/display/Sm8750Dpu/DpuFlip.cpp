@@ -662,13 +662,6 @@ void flipInvalidateCleanEpochs()
   gFlipper.invalidateCleanEpochs();
 }
 
-uint32_t flipPendingUnderruns(bool clear)
-{
-  const uint32_t bits = clear ? __atomic_fetch_and(&gHw.sticky, ~flip::kUnderrunBits, __ATOMIC_ACQ_REL)
-                              : __atomic_load_n(&gHw.sticky, __ATOMIC_ACQUIRE);
-  return bits & flip::kUnderrunBits;
-}
-
 void flipPanelBegin()
 {
   if (IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE)) {

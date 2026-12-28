@@ -22,36 +22,20 @@ int main()
   auto setBool = [&](const char *key, bool val) {
     dpu.setProperty(key, val ? kOSBooleanTrue : kOSBooleanFalse);
   };
-  auto setStr = [&](const char *key, const char *val) {
-    auto *s = OSString::withCString(val);
-    dpu.setProperty(key, s);
-    s->release();
-  };
 
-  // Case A: panel slice disabled (sm8750-dpu-panel=0), awake scanout -> published true -> running (not unknown).
+  // Case A: awake scanout -> published true -> running (not unknown).
   setBool("sm8750-display-scanout", panel::scanoutActive(false, false, false));
   CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::running);
 
-  // Case B: panel awake with panel slice enabled.
-  setStr("sm8750-dpu-panel", "awake");
-  setBool("sm8750-display-scanout", panel::scanoutActive(false, false, false));
-  CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::running);
-
-  // Case C: display off -> panel asleep and timing engines stopped -> GPU must read Scanout::stopped.
-  setStr("sm8750-dpu-panel", "asleep");
+  // Case C: a command-mode panel asleep, nothing sent to it -> GPU must read Scanout::stopped.
   setBool("sm8750-display-scanout", panel::scanoutActive(true, true, false));
   CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::stopped);
 
-  // Case D: panel in DCS sleep while timing engines remain running (sm8750-dpu-panel-engines=0) -> running.
-  setBool("sm8750-display-scanout", panel::scanoutActive(true, false, false));
-  CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::running);
-
   // Case E: panel wake/sleep fault (unsafe) -> treated as running.
-  setStr("sm8750-dpu-panel", "fault");
   setBool("sm8750-display-scanout", panel::scanoutActive(true, true, true));
   CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::running);
 
-  // Case F: s2idle scanout stop with panel slice disabled -> Scanout::stopped.
+  // Case F: a video panel's timing engines stopped for system sleep -> Scanout::stopped.
   setBool("sm8750-display-scanout", panel::scanoutActive(false, false, false, true, false));
   CHECK(sm8750power::displayScanout(&dpu) == sm8750power::Scanout::stopped);
 

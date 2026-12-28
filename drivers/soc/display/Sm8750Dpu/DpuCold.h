@@ -498,9 +498,7 @@ struct Run {
   {
     panel::Packet p;
     if (!panel::dcsWrite(bytes, n, &p)) return fail("a command that is not a DCS write");
-    const panel::Sent sent = panel::sendPacket(io, p, bytes[0], panel::Options(), true);
-    r.stores += sent.stores;
-    r.refused += sent.refused;
+    const panel::Sent sent = panel::sendPacket(io, p, true);
     if (sent.ok) {
       ++r.dcsSent;
       return true;
@@ -508,9 +506,8 @@ struct Run {
     ++r.dcsFailed;
     r.lastDcs = bytes[0];
     r.dcsWhy = sent.why;
-    // A transfer that did not finish still owns its FIFO: the controllers reset, then that link's DMA words as they were
-    // (DpuPanel.h panelOn's abort).
-    if (sent.triggerAttempted && (!sent.done[0] || !sent.done[1])) {
+    // A transfer that did not finish still owns its FIFO: the controllers reset, then that link's DMA words as they were.
+    if (sent.triggered && !(sent.done[0] && (kPanelLinks == 1 || sent.done[1]))) {
       resetHosts();
       for (unsigned l = 0; l < kPanelLinks; ++l)
         if (!sent.done[l]) panel::restoreDcsLink(io, l, sent.before[l], false, [this](uint64_t pa, uint32_t v) { wr(pa, v); });
