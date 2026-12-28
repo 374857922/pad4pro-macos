@@ -663,7 +663,8 @@ class Flipper {
       if (ps.multirect) hw.wr(b + kSrc1Addr, rectAddress(ps.offset[1], t));
       hw.wr(b + kYStride0, ps.multirect ? t.stride << 16 | t.stride : (ps.ystride0 & 0xffff0000u) | t.stride);
       const uint32_t clear = t.surface ? path.clear : 0;
-      hw.wr(b + kSrcFormat, compressed ? (ps.format[0] & ~(clear | ubwc::kFormatFrameMask)) | ubwc::kFormatFrameUbwc : ps.format[0] & ~clear);
+      hw.wr(b + kSrcFormat, compressed ? (ps.format[0] & ~(clear | ubwc::kFormatFrameMask)) | ubwc::kFormatFrameUbwc | ubwc::kFormatTenBit
+                                                : ps.format[0] & ~clear);
       if (ps.multirect) hw.wr(b + kSrcFormatRec1, ps.format[1] & ~clear);
     }
     // Follow staged values, not current: rollback must restore a failed flush too.

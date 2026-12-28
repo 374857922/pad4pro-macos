@@ -968,7 +968,7 @@ static void testCompressed()
     const uint64_t b = kMdp + kPipes[i].base;
     const auto is = [&](uint32_t off, uint32_t v) { return r.dpu.rd(b + off) == v; };
     CHECK(is(kSrc0Addr, slot + 0x26000) && is(kSrc2Addr, slot) && is(kYStride0, 13568) && is(kYStride1, 256));
-    CHECK(is(kSrcFormat, 0x800236ffu) && is(kUnpack, 0x03010002) && (r.dpu.rd(b + kOpMode) & 7) == 1 && is(kUbwcStatic, 0xc0000000u));
+    CHECK(is(kSrcFormat, 0x800276ffu) && is(kUnpack, 0x03010002) && (r.dpu.rd(b + kOpMode) & 7) == 1 && is(kUbwcStatic, 0xc0000000u));
     CHECK(is(kFetchConfig, 0x000c0087) && is(kCdpCntl, 0xf) && is(kCreqLut0, 0x44556677) && is(kCreqLut1, 0x00112233));
     CHECK(is(kSrcXy, i * (kPanelWidth / 4)));
   }
