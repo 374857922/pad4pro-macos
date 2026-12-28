@@ -8,8 +8,7 @@
 # Every C, C++ or Objective-C source with a main() in a tests directory is named in a run or in a script it starts.
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
 # Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
-# llvm and Mesa's build tools (meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev
-# pkgconf glslang-tools).
+# llvm.
 
 [[test]]
 name = "read-only-syscfg"
@@ -500,34 +499,39 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-rec
 "$OUT/t"
 '''
 
+# The core's own tests on the machine of adreno830/tests/GpuMachine.h, then what only the Adreno 830's rings do.
 [[test]]
 name = "gpu-device"
-paths = ["drivers/soc/gpu/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml"]
+needs = ["TURNIPMETAL"]
 run = '''
-g=drivers/soc/gpu/Sm8750Gpu
+t=$(tools/build-support/turnipmetal.py "$OUT")
+a=drivers/soc/gpu/Sm8750Gpu/adreno830
+pm4=drivers/soc/gpu/Sm8750Gpu/kits/AdrenoPM4
 mkdir -p "$OUT/host/IOKit" "$OUT/host/libkern/c++" "$OUT/obj"
 for h in IOKit/{IOTypes,IOReturn,IOLib,IOBufferMemoryDescriptor}.h libkern/c++/OSObject.h; do echo '#include "GpuHost.h"' > "$OUT/host/$h"; done
-flags="-O1 -DGPU_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/soc/gpu -I$g -I$g/core -I$g/adreno830 -I$g/adreno830/tests -I$g/kits/ArmSmmu4K -I$g/kits/AdrenoPM4"
-for f in "$g"/kits/ArmSmmu4K/*.c "$g/kits/AdrenoPM4/AdrenoPM4.c"; do cc -std=c11 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"; done
-for f in "$g"/core/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp "$g"/adreno830/{A830Rings,NativeAdrenoRing,NativeAdrenoSmmuContext}.cpp; do
-  c++ -std=c++23 -Wall -Wextra -Werror $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
+flags="-O1 -DGPU_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -I$a/tests -I$t/tests/kernel -I$t -I$t/kernel -I$t/kernel/ArmSmmu4K -Idrivers/soc/gpu -I$a -I$pm4"
+for f in "$t"/kernel/ArmSmmu4K/*.c "$pm4/AdrenoPM4.c"; do cc -std=c11 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"; done
+for f in "$t"/kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp "$t/tests/kernel/HostSched.cpp" "$a"/{A830Rings,NativeAdrenoRing,NativeAdrenoSmmuContext}.cpp; do
+  c++ -std=c++23 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
 done
-c++ -std=c++23 $flags -c "drivers/soc/gpu/tests/HostSched.cpp" -o "$OUT/obj/HostSched.o"
-for t in gpu-device sparse-memory; do
-  c++ -std=c++23 -Wall -Wextra -Werror $flags drivers/soc/gpu/tests/$t.cpp "$OUT/obj/"*.o -pthread -o "$OUT/t"
+for f in "$t"/tests/kernel/{gpu-device,sparse-memory}.cpp drivers/soc/gpu/tests/a830-rings.cpp; do
+  c++ -std=c++23 $flags "$f" "$OUT/obj/"*.o -pthread -o "$OUT/t"
   ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 done
 '''
 
 [[test]]
 name = "gpu-bandwidth-votes"
-paths = ["drivers/soc/gpu/", "drivers/common/include/Sm8750Bandwidth.h", "drivers/common/rpmh/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "drivers/common/include/Sm8750Bandwidth.h", "drivers/common/rpmh/"]
+needs = ["TURNIPMETAL"]
 run = '''
+t=$(tools/build-support/turnipmetal.py "$OUT")
 g=drivers/soc/gpu/Sm8750Gpu
 p=$g/adreno830/platform/sm8750
 mkdir -p "$OUT/host/IOKit"
 echo '#include "GpuHost.h"' > "$OUT/host/IOKit/IOTypes.h"
-flags="-O1 -DGPU_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Idrivers/soc/gpu/tests -Idrivers/common/include -Idrivers/common/rpmh -I$g/core -I$g/adreno830 -I$p"
+flags="-O1 -DGPU_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -I$t/tests/kernel -Idrivers/common/include -Idrivers/common/rpmh -I$t/kernel -I$g/adreno830 -I$p"
 cc -std=c11 $flags -c "$p/Sm8750Rpmh.c" -o "$OUT/rpmh.o"
 c++ -std=c++23 $flags drivers/soc/gpu/tests/bandwidth-votes.cpp "$p/Sm8750BandwidthVotes.cpp" "$OUT/rpmh.o" -pthread -o "$OUT/t"
 ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
@@ -551,43 +555,47 @@ c++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=
 
 [[test]]
 name = "gpu-hang-recovery"
-paths = ["drivers/soc/gpu/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml"]
+needs = ["TURNIPMETAL"]
 run = '''
+t=$(tools/build-support/turnipmetal.py "$OUT")
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern"
 for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
   echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
-flags="-std=c++23 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DGPU_HOST_TEST -I$OUT/host -I$a/tests -I$a -I$a/../core -Idrivers/common/include -Idrivers/common/scm -I$a/platform/sm8750"
+flags="-std=c++23 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DGPU_HOST_TEST -I$OUT/host -I$a/tests -I$a -I$t/kernel -I$t/tests/kernel -Idrivers/common/include -Idrivers/common/scm -I$a/platform/sm8750"
 c++ $flags drivers/soc/gpu/tests/hang-recovery.cpp "$a/A830PowerState.cpp" "$a/A830Recovery.cpp" -o "$OUT/t"
 "$OUT/t"
-c++ $flags drivers/soc/gpu/tests/cx-interrupt.cpp "$a/A830PowerState.cpp" "$a/A830Irq.cpp" "$a/A830Fence.cpp" "$a/Adreno830Status.cpp" drivers/soc/gpu/tests/HostSched.cpp -pthread -o "$OUT/cx"
+c++ $flags drivers/soc/gpu/tests/cx-interrupt.cpp "$a/A830PowerState.cpp" "$a/A830Irq.cpp" "$a/A830Fence.cpp" "$a/Adreno830Status.cpp" "$t/tests/kernel/HostSched.cpp" -pthread -o "$OUT/cx"
 "$OUT/cx"
 '''
 
 [[test]]
 name = "gpu-cold-recovery"
-paths = ["drivers/soc/gpu/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml"]
+needs = ["TURNIPMETAL"]
 run = '''
+t=$(tools/build-support/turnipmetal.py "$OUT")
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 k=drivers/soc/gpu/Sm8750Gpu/kits
-c=drivers/soc/gpu/Sm8750Gpu/core
+c=$t/kernel
 mkdir -p "$OUT/host/IOKit" "$OUT/host/kern" "$OUT/obj"
 for h in IOKit/IOTypes.h IOKit/IOReturn.h IOKit/IOBufferMemoryDescriptor.h IOKit/IOLib.h kern/task.h; do
   echo '#include "XnuMemoryFixture.h"' > "$OUT/host/$h"
 done
 echo '#include "Adreno830HostClock.h"' > "$OUT/host/kern/clock.h"
 cc -std=c11 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -DGPU_HOST_TEST \
-  -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -I"$c" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
+  -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$c/ArmSmmu4K" -I"$c" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
   -c "$a/platform/sm8750/Sm8750GpuPower.c" -o "$OUT/obj/Sm8750GpuPower.o"
 for s in A830Gmu A830PowerState A830Recovery Adreno830Status; do
   c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -DGPU_HOST_TEST \
-    -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$k/ArmSmmu4K" -I"$c" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
+    -I"$OUT/host" -I"$a/tests" -I"$a" -I"$k/AdrenoPM4" -I"$c/ArmSmmu4K" -I"$c" -Idrivers/common/include -Idrivers/common/scm -I"$a/platform/sm8750" \
     -c "$a/$s.cpp" -o "$OUT/obj/$s.o"
 done
 c++ -std=c++23 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DGPU_HOST_TEST \
-  -isystem "$OUT/host" -isystem "$a/tests" -isystem "$a" -isystem "$k/AdrenoPM4" -isystem "$k/ArmSmmu4K" -isystem "$c" -isystem drivers/common/include -isystem drivers/common/scm -isystem "$a/platform/sm8750" \
+  -isystem "$OUT/host" -isystem "$a/tests" -isystem "$a" -isystem "$k/AdrenoPM4" -isystem "$c/ArmSmmu4K" -isystem "$c" -isystem drivers/common/include -isystem drivers/common/scm -isystem "$a/platform/sm8750" \
   -c drivers/soc/gpu/tests/gmu-cold-recovery.cpp -o "$OUT/obj/gmu-cold-recovery.o"
 c++ -std=c++23 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all "$OUT/obj/"*.o -lpthread -o "$OUT/t"
 "$OUT/t"
@@ -631,31 +639,32 @@ run = 'c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fn
 
 [[test]]
 name = "gpu-a830-zap"
-paths = ["drivers/soc/gpu/", "drivers/common/scm/"]
-run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" test_a830zap'
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "drivers/common/scm/"]
+needs = ["TURNIPMETAL"]
+run = '''
+t=$(tools/build-support/turnipmetal.py "$OUT")
+python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --turnipmetal "$t" --macos --out "$OUT" test_a830zap
+'''
 
 [[test]]
 name = "gpu-a830-units"
-paths = ["drivers/soc/gpu/", "drivers/common/rpmh/", "drivers/common/scm/"]
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "drivers/common/rpmh/", "drivers/common/scm/"]
+needs = ["TURNIPMETAL"]
 run = '''
-python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --macos --out "$OUT" \
+t=$(tools/build-support/turnipmetal.py "$OUT")
+python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --turnipmetal "$t" --macos --out "$OUT" \
     test_a830cp test_a830cxgate test_a830gmu test_a830gmufw test_a830hfi test_a830irq test_a830powerstate test_a830smmu \
     test_a830votes test_hwinit test_pwrup test_sha256
 '''
 
 [[test]]
-name = "gpu-paged-boundaries"
-paths = ["drivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K/", "drivers/soc/gpu/Sm8750Gpu/board/tests/test_paged_boundaries.c"]
-run = '''
-kit=drivers/soc/gpu/Sm8750Gpu/kits/ArmSmmu4K
-cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$kit" drivers/soc/gpu/Sm8750Gpu/board/tests/test_paged_boundaries.c "$kit/ArmSmmu4KPaged.c" -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
 name = "gpu-sm8750-platform"
-paths = ["drivers/soc/gpu/", "drivers/common/scm/"]
-run = 'python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --out "$OUT" test_sm8750_aossqmp test_sm8750_scm test_sm8750_socinfo test_sm8750_tsens'
+paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "drivers/common/scm/"]
+needs = ["TURNIPMETAL"]
+run = '''
+t=$(tools/build-support/turnipmetal.py "$OUT")
+python3 drivers/soc/gpu/Sm8750Gpu/adreno830/tests/run-host-tests.py --turnipmetal "$t" --out "$OUT" test_sm8750_aossqmp test_sm8750_scm test_sm8750_socinfo test_sm8750_tsens
+'''
 
 [[test]]
 name = "power-battmgr"
@@ -1215,8 +1224,12 @@ run = "python3 tests/boot/test_boot_hook.py"
 
 [[test]]
 name = "display"
-paths = ["drivers/soc/display/", "drivers/common/include/SurfacePixels.h", "drivers/common/include/Sm8750DpuOutput.h", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
-run = "bash drivers/soc/display/tests/run-host.sh"
+paths = ["drivers/soc/display/", "pins/turnipmetal.lock.toml", "drivers/common/include/Sm8750DpuOutput.h", "drivers/soc/frametrace/", "boards/erhai/board.toml", "boards/erhai/gop.toml", "userland/gop-shot/"]
+needs = ["TURNIPMETAL"]
+run = '''
+t=$(tools/build-support/turnipmetal.py "$OUT")
+TURNIPMETAL_SOURCE="$t" bash drivers/soc/display/tests/run-host.sh
+'''
 
 [[test]]
 name = "display-swap-timeline"
@@ -1477,70 +1490,6 @@ c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
   drivers/soc/video/tests/bringup_host.cpp "$OUT/QcomMdt.o" -lcrypto -o "$OUT/t"
 "$OUT/t"
 '''
-
-# What the conformance program expects of a GPU, and how it runs its cases. Its shaders need clang; the build checks them as well.
-[[test]]
-name = "metal-conformance"
-paths = ["tests/metal/conformance/", "userland/bench/metal/"]
-run = '''
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/conformance/host/test_expect.cpp -o "$OUT/expect"
-"$OUT/expect"
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/conformance/host/test_runner.cpp tests/metal/conformance/Runner.cpp -o "$OUT/runner"
-"$OUT/runner"
-if command -v clang++ >/dev/null 2>&1; then
-  PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/conformance/host/check_shaders.py clang++
-fi
-'''
-
-[[test]]
-name = "metal-hazards"
-paths = ["userland/metal/driver/Hazards.h", "tests/metal/hazards.cpp"]
-run = '''
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/hazards.cpp -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
-name = "metal-retirement"
-paths = ["userland/metal/driver/Retirement.h", "tests/metal/retirement.cpp"]
-run = '''
-c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/retirement.cpp -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
-name = "metal-notifications"
-paths = ["userland/metal/driver/Notifications.h", "tests/metal/notifications.cpp"]
-run = '''
-c++ -std=c++20 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/notifications.cpp -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
-name = "metal-pipeline-variants"
-paths = ["userland/metal/driver/PipelineVariants.h", "tests/metal/pipeline_variants.cpp"]
-run = '''
-c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/metal/pipeline_variants.cpp -o "$OUT/t"
-"$OUT/t"
-'''
-
-[[test]]
-name = "metal-driver-contract"
-paths = ["userland/metal/driver/", "tools/build-support/metal_driver.py", "tests/metal/driver_contract.py", "tests/metal/objc_images.py"]
-needs = ["MACOS_SHARED_CACHE", "METAL_DRIVER"]
-run = 'PYTHONDONTWRITEBYTECODE=1 python3 tests/metal/driver_contract.py "$MACOS_SHARED_CACHE" "$METAL_DRIVER"'
-
-[[test]]
-name = "metal-compiler"
-paths = ["userland/metal/compiler/", "userland/metal/shader_abi.h", "userland/metal/mesa/", "tests/metal/compiler/"]
-needs = ["METAL_COMPILER_LAB"]
-run = 'PYTHONDONTWRITEBYTECODE=1 METAL_COMPILER_LAB="$METAL_COMPILER_LAB" python3 -m unittest discover -s tests/metal/compiler'
-
-[[test]]
-name = "metal-backend"
-paths = ["userland/metal/backend/", "userland/metal/mesa/", "userland/metal/shader_abi.h", "drivers/soc/gpu/Sm8750Gpu/gpu_abi.h", "tests/metal/backend/", "tools/build-support/metal_backend.py", "pins/mesa.lock.toml"]
-needs = ["METAL_MESA_SOURCE"]
-run = "python3 tests/metal/backend/run.py"
 
 # Without -Werror: the upstream Video headers and tests it includes do not build warning-free with GCC.
 [[test]]

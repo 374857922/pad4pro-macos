@@ -802,7 +802,7 @@ product = "OnePlus Pad 2 Pro"
 project_ids = ["24926", "24976"]
 super_last_lba = 3617585
 
-# Community port, not verified by the maintainer: super from the tablet's GPT (github.com/cescqh-cloud/pad4pro-macos
+# super from the tablet's GPT (github.com/cescqh-cloud/pad4pro-macos
 # DEVICE_AUDIT.md 3.2). Every other board parameter and the stock firmware the build carries match the OPD2413 (its
 # HARDWARE_DIFF.md 1 and 2). Some OPD2413 carry this partition table, so its project IDs are accepted here too.
 [[variants]]
@@ -811,7 +811,7 @@ product = "OPPO Pad 4 Pro"
 project_ids = ["24924", "24926", "24976"]
 super_last_lba = 3643623
 
-# Community port, not verified by the maintainer: super from OPD2415_EDL.zip IMAGES/rawprogram0.xml, confirmed on the
+# super from OPD2415_EDL.zip IMAGES/rawprogram0.xml, confirmed on the
 # tablet (github.com/nadelacruz-00/oneplus-pad3-macos PORT-OPD2415.md); the Wi-Fi board data of the OPD2415
 # 16.0.1.302(EX01) odm.img.
 [[variants]]

@@ -740,17 +740,19 @@ void attributes(Session *s,uint32_t codedW,uint32_t codedH) {
   s->dpbaExtRight=a.extendedPixelsRight;
   s->dpbaExtBottom=a.extendedPixelsBottom;
 }
-// dsta, or dsts for a tile session, which first tells the guest (TDsr, one way as 26C5035r's host 0x1972097c4 sends it)
-// the canvas it writes and the tiles it takes.
+// What a tile session first tells the guest (TDsr, one way as 26C5035r's host 0x1972097c4 sends it): the canvas it writes and the
+// tiles it takes.
+void tileRequirements(Session *s) {
+  auto *p=new vtwire::PlistMessage<contract::kTileStartBytes>();if(!p){failure(s,10,kNoMemory);return;}
+  Writer w(p->bytes,sizeof p->bytes);
+  if(contract::tileStart(w,s->uuid,s->config.pixelFormat(),*sm8750video::caps::findById(s->config.codec()),*p))send(s->client,w,p->bytes);
+  else failure(s,10,kNoMemory);
+  delete p;
+}
+// dsta, or dsts for a tile session.
 int start(Session *s,const Header &h,const uint8_t *m,uint32_t n,bool tiles) {
   IOLockLock(s->lock);const bool started=s->started||s->stopping;IOLockUnlock(s->lock);if(started)return kBadState;
   contract::FormatReport r;if(!descriptor(s->client,h,m,n,r,&s->config)||s->config.format()!=s->selectedCodec)return kUnsupported;
-  uint8_t requirements[contract::kTileStartBytes];Writer w(requirements,sizeof requirements);
-  if(tiles){
-    Plist *p=new Plist();if(!p)return kNoMemory;
-    const bool fits=contract::tileStart(w,s->uuid,s->config.pixelFormat(),*sm8750video::caps::findById(s->config.codec()),*p);delete p;
-    if(!fits)return kNoMemory;
-  }
   const int rc=sm8750_video_native_open(&s->native);if(rc)return rc==-16?kNotAvailableNow:kDecodeError;
   if(const int prc=sm8750_video_native_prepare(s->native,&s->config)){
     s->closeError=sm8750_video_native_close(s->native);s->native=0;return prc==-16?kNotAvailableNow:kDecodeError;
@@ -762,7 +764,7 @@ int start(Session *s,const Header &h,const uint8_t *m,uint32_t n,bool tiles) {
   s->tiles=tiles;s->started=true;s->workerRunning=true;thread_t t=nullptr;
   if(kernel_thread_start(worker,s,&t)!=KERN_SUCCESS){s->workerRunning=false;s->stopping=true;s->closeError=sm8750_video_native_close(s->native);s->native=0;return kNoMemory;}
   thread_deallocate(t);
-  if(tiles)send(s->client,w,requirements);else attributes(s,s->config.s.codedWidth,s->config.s.codedHeight);
+  if(tiles)tileRequirements(s);else attributes(s,s->config.s.codedWidth,s->config.s.codedHeight);
   IOLog("Sm8750VideoVT V11: %s native session %u %ux%u codec %08x profile %u level %u depth %u\n",tiles?"dsts tile":"dsta",
         s->native,s->config.s.width,s->config.s.height,s->config.format(),s->config.s.profile,s->config.hfiLevel(),s->config.depth);
   return 0;
@@ -819,7 +821,7 @@ int queue(Session *s,const uint8_t *m,uint32_t n,uint64_t request,contract::Inpu
   return rc;
 }
 void inventory(Client *c,const Header &h) {
-  Plist *p=new Plist();if(!p){status(c,h,kNoMemory);return;}uint8_t b[4096];int entries[sm8750video::caps::kCodecCount]={};
+  auto *p=new vtwire::PlistMessage<4096>();if(!p){status(c,h,kNoMemory);return;}int entries[sm8750video::caps::kCodecCount]={};
   const bool ready=sm8750_video_native_ready();
   unsigned n=0;
   if(h.type==cc("decs")&&ready){
@@ -829,16 +831,16 @@ void inventory(Client *c,const Header &h) {
     n=sm8750_video_vtenc_inventory(p,entries,sizeof(entries)/sizeof(entries[0]));
   }
   const int list=p->array(entries,n);
-  Writer w(b,sizeof b);w.header(h.type,FlagReply,h.uuid,h.request);w.plist(h.type==cc("decs")?cc(",dec"):cc(",enc"),*p,list);w.u32(cc(",ver"),6);send(c,w,b);delete p;
+  Writer w(p->bytes,sizeof p->bytes);w.header(h.type,FlagReply,h.uuid,h.request);w.plist(h.type==cc("decs")?cc(",dec"):cc(",enc"),*p,list);w.u32(cc(",ver"),6);send(c,w,p->bytes);delete p;
 }
 void capabilities(Client *c,const Header &h,const uint8_t *m,uint32_t n){
   int32_t codec=0,version=0;
   const sm8750video::caps::CodecCaps *ccaps = paramS32(m,n,cc(",cod"),codec) ? sm8750video::caps::findByFourcc(uint32_t(codec)) : nullptr;
   const bool supported=ccaps&&paramS32(m,n,cc(",ver"),version)&&version==6&&sm8750_video_native_ready();
   if(!supported){status(c,h,kUnsupported);return;}
-  Plist *p=new Plist();if(!p){status(c,h,kNoMemory);return;}uint8_t b[2048];
-  const int root=contract::capabilities(*p,*ccaps);Writer w(b,sizeof b);
-  w.header(h.type,FlagReply,h.uuid,h.request);w.s32(cc(",err"),0);w.u32(cc(",ver"),6);w.plist(cc(",dca"),*p,root);send(c,w,b);delete p;
+  auto *p=new vtwire::PlistMessage<2048>();if(!p){status(c,h,kNoMemory);return;}
+  const int root=contract::capabilities(*p,*ccaps);Writer w(p->bytes,sizeof p->bytes);
+  w.header(h.type,FlagReply,h.uuid,h.request);w.s32(cc(",err"),0);w.u32(cc(",ver"),6);w.plist(cc(",dca"),*p,root);send(c,w,p->bytes);delete p;
 }
 void properties(Client *c,const Header &h,bool value) {
   Plist *p=new Plist();if(!p){status(c,h,kNoMemory);return;}uint8_t b[512];int root;

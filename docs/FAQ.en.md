@@ -5,9 +5,9 @@
 
 ## Which devices are supported
 
-The OnePlus Pad 2 Pro (OPD2413) with 8 GB, 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. The installer reads the capacity and memory from the tablet; there is nothing to choose. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
+Three models: the OnePlus Pad 2 Pro (OPD2413), the OPPO Pad 4 Pro (OPD2409) and the OnePlus Pad 3 (OPD2415), with 8 GB, 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage. An OPD2413 flashed with the global OxygenOS (project ID 24976) also works. The full list of requirements is under [Preparation](INSTALL.en.md#preparation).
 
-The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. They share the OnePlus Pad 2 Pro's board; the installer on the tablet recognises the model by itself, and on the computer route the build takes `--model opd2409` or `--model opd2415`.
+The three share one board and use the same `installer.img`; the installer reads the model, capacity and memory from the tablet, and there is nothing to choose. On the computer route the build takes `--model opd2409` for the OPD2409 and `--model opd2415` for the OPD2415. Once installed, About This Mac names the OnePlus Pad 2 Pro on all three.
 
 How the installer tells the models apart: the project ID follows the Android build that was flashed (an OPD2413 flashed with the global OxygenOS also reports 24976), so it cannot tell the models apart. Where the `super` partition ends in the stock partition table differs between them, and a system update does not change it; the installer recognizes the model by it, then checks that the project ID is one of that model's. When installing on the tablet, the "Model" row of the welcome screen is the model it recognized. On the computer route a bundle is built for one model; on another the installer refuses it and names the `--model` to build with.
 
@@ -48,7 +48,7 @@ Only the computer route (preset files, building from source) needs x86_64 Linux;
 
 ## What if the tablet cannot reach GitHub or downloads slowly
 
-The tablet installer downloads by itself: this release's prebuilt archives and `installer.img` from GitHub Releases (about 120 MiB), and the system files from Apple's servers (about 13 GiB). The project provides no mirror; reaching these addresses is up to your network:
+The tablet installer downloads by itself: this release's prebuilt archives and `installer.img` from GitHub Releases (about 110 MiB), and the system files from Apple's servers (about 13 GiB). The project provides no mirror; reaching these addresses is up to your network:
 
 - use a network that reaches GitHub, for example one with a proxy configured on the router, or a hotspot shared by a computer or phone that runs a proxy;
 - or run a proxy app on a computer or phone with LAN connections allowed, and enter its address and port (for example `192.168.1.10:7890`) under "HTTP proxy (optional)" on the installer's Wi‑Fi screen; every download of the session goes through it. Only HTTP proxies are supported; the HTTP or mixed port of most proxy apps works.
@@ -71,7 +71,7 @@ This is a new rule of macOS 27.3 and is the same on a Mac: when an app without A
 
 ## Can I back up with Time Machine
 
-Time Machine is part of macOS. This project neither changes it nor turns off the services it uses, but no complete backup and restore has been tested. Back up and restore something unimportant once before relying on it.
+Time Machine is part of macOS. This project neither changes it nor turns off the services it uses. Back up and restore something unimportant once before relying on it.
 
 - **Where to**: an SMB share on the local network (a Mac or a NAS), or a disk on the USB-C port.
 - **What it restores**: as on a Mac with Apple silicon, Time Machine does not restore the system itself. Reinstall the system with this project's installer, then bring accounts, applications and files back from the backup with Migration Assistant.

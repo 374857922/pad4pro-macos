@@ -141,22 +141,15 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 
 ## 图形
 
-应用经系统的 Metal.framework 画图，它需要的设备驱动由本项目提供，叫 TurnipMetal。这里只说结构；为什么这样设计、和其他做法的比较以及实测数据，见[TurnipMetal：设计与实现](METAL.md)。驱动分四个模块：
+应用经系统的 Metal.framework 画图，它需要的设备驱动是 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，在自己的仓库里：Metal 的规则、Mesa Turnip 后端、着色器编译器，以及内核里管内存、先后和时间线的核心。结构和设计见它的[架构](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.zh-CN.md)。构建按 `pins/turnipmetal.lock.toml` 取得它，本仓只有这台平板的部分：
 
-| 模块 | 位置 | 负责 |
+| 部分 | 位置 | 负责 |
 | --- | --- | --- |
-| 驱动 | `userland/metal/driver/` | Metal 的规则：资源、编码器、屏障。对象继承 Metal.framework 自己的基类，命令缓冲的状态、函数库、反射和着色器缓存都用系统的 |
-| 后端 | `userland/metal/backend/` | 把要画的内容变成 Adreno 命令：Mesa 的 Turnip 当作库链接进来，改动在 `userland/metal/mesa/` |
-| 编译器 | `userland/metal/compiler/` | 把着色器的 AIR 翻译成 GPU 机器码。它是插件，由系统的 Metal 编译服务在自己的进程里加载 |
-| 内核 | `drivers/soc/gpu/` | 内存归谁、任务做完没有、谁先运行 |
+| 硬件驱动 | `drivers/soc/gpu/Sm8750Gpu/adreno830/` | Adreno 830 的上电、固件、调频、SMMU 和命令环，对内核核心实现 `GpuHardware.h` 里的接口 |
+| 板级 | `drivers/soc/gpu/Sm8750Gpu/board/` | IOKit 服务、从设备树和原厂分区取得的输入、睡眠与散热 |
+| 用户态 | `userland/firmware-loader/`、`userland/metal-probe/` | 开机时交给内核 GPU 固件；检查系统是否在用这个驱动 |
 
-应用用的是原来的 Metal 还是 Metal 4，只在驱动的入口不同：两套编码器和队列都交给同一层 C++ 代码录制和提交（`Recording`、`Draws`、`Dispatches`、`Transfers`、`Submissions`），Metal 4 的入口在 `userland/metal/driver/metal4/`。
-
-驱动和后端链接成 `TurnipMetal.bundle` 的可执行文件，编译器是包里的 `libAdrenoCompiler.dylib`。模块之间只通过三个头文件往来：
-
-- `userland/metal/backend/adreno.h`（驱动和后端）：画图命令直接用 Vulkan 函数，头文件只写 Vulkan 没有的部分；
-- `drivers/soc/gpu/Sm8750Gpu/gpu_abi.h`（后端和内核）：十三个方法，三种对象，即内存、时间线和队列；其中两个只给 OpenGL 的窗口用，一个按队列的顺序把内存逐页绑定到地址；
-- `userland/metal/shader_abi.h`（编译器和驱动）：哪些管线状态影响机器码，着色器怎样找到资源。两边编译的是同一份文件，它和编译器一起算出着色器缓存的标识，换了版本就不会用到旧的机器码。
+内核核心和硬件驱动编成一个内核扩展。显示驱动从 TurnipMetal 取 `SurfacePixels.h`，它写明一块表面的像素在内存里怎样排列。
 
 创建管线时，Metal.framework 先查系统的着色器缓存，没有命中才让编译服务运行编译器，结果存回缓存。
 
@@ -272,7 +265,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 | macOS 用户态与系统盘 | `userland/`、`image/` | 用户态工具、Metal 驱动、系统盘组装和项目映像 |
 | 外部输入与主机工具 | `pins/`、`tools/` | 外部输入在 `pins/` 写明 URL、版本与 SHA-256；构建、安装与检查工具在 `tools/` |
 
-驱动都是仓内直接维护的源码。从上游整树导入的目录在树根用 `ORIGIN.toml` 写明来源提交，可以用 `tools/upstream-diff` 对比上游的变化；Mesa 和 LLVM 不收进仓库，构建时按 `pins/` 取得，对 Mesa 的改动是 `userland/metal/mesa/` 下的补丁序列。硬件地址、时序与上电顺序以本机型的主线 Linux 驱动和设备树为参照。
+驱动都是仓内直接维护的源码。从上游整树导入的目录在树根用 `ORIGIN.toml` 写明来源提交，可以用 `tools/upstream-diff` 对比上游的变化；TurnipMetal 不收进仓库，构建时按 `pins/` 取得。硬件地址、时序与上电顺序以本机型的主线 Linux 驱动和设备树为参照。
 
 ## 各子系统的实现
 
@@ -280,7 +273,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 | --- | --- | --- | --- |
 | CPU、内存与温度 | macOS: XNU、`IOPlatformExpert`；Linux: `scmi-cpufreq`、`tsens-v2`、`qcom-spmi-adc5-gen3` | 八个 CPU 核心启用；可用内存按开机时算出的内存表，16 GB 机型约 15.2 GiB（见[开机时生成内存表](#开机时生成内存表)）；Sm8750Thermal 读取硬件温度并按负载调频，保留温度保护 | `kernel/`、`boot/darwin/`、`drivers/soc/thermal/` |
 | 系统根卷 | macOS: `IOBlockStorageDevice`；Linux: `ufs-qcom` | 从内部 UFS 读取 macOS 系统 | `drivers/soc/ufs/`、`drivers/common/ramblock/` |
-| 显示与图形 | macOS: Metal；Linux: `drm/msm`、Turnip | Adreno 830 GPU 渲染，见[图形](#图形)；原生四路混合 DPU 零拷贝翻转、`DMA4+DMA5` 硬件光标平面与中性色彩矩阵（PCC）；面板刷新率在系统设置里选 120、144 或 90 Hz，默认 120（实测约 119.876 Hz；`userland/panel-rate` 让新的显示器组合从 120 或原来的刷新率开始，用笔时换到 120）；画面静止时面板降到 30 Hz | `drivers/soc/gpu/`、`drivers/soc/display/`、`userland/metal/`、`userland/panel-rate/` |
+| 显示与图形 | macOS: Metal；Linux: `drm/msm`、Turnip | Adreno 830 GPU 渲染，见[图形](#图形)；原生四路混合 DPU 零拷贝翻转、`DMA4+DMA5` 硬件光标平面与中性色彩矩阵（PCC）；面板刷新率在系统设置里选 120、144 或 90 Hz，默认 120（实测约 119.876 Hz；`userland/panel-rate` 让新的显示器组合从 120 或原来的刷新率开始，用笔时换到 120）；画面静止时面板降到 30 Hz | `drivers/soc/gpu/`、`drivers/soc/display/`、`userland/panel-rate/` |
 | 应用 | macOS: XNU、AppKit | arm64 命令行程序与 AppKit 图形应用，包括 ad-hoc 签名应用 | `kernel/`、`image/` |
 | 触屏 | macOS: `IOHIDDevice`；Linux: `nt36536` | 控制器初始化、固件通信、原生多点触控 HID 输入；支持息屏与 `s2idle` 深睡双击唤醒（`IOPlatformSleepAction` 在显示下电前发送 NT36536 `0x13` 手势命令，`IOPlatformWakeAction` 在面板复位前经 SPI 读取并校验 120 字节手势帧，暗唤醒时自动重载固件；由 `erhai-wake` 与 `machdep.erhai_touch_double_tap_wake` 控制 `0`/`1`/`2` 模式）；没有实体键盘时，桌面上用屏幕键盘 `ErhaiTouchKeyboard`（面板型输入法，焦点进入文本框时升起，按键经虚拟 HID 键盘送入），接着实体键盘时只由菜单栏图标升起；登录窗口和锁屏用系统的辅助功能键盘，由 `erhai-osk` 选择 | `drivers/common/touch/`、`drivers/board/erhai/touch/`、`userland/touch/`、`userland/osk/` |
 | 主动笔 | macOS: `IOHIDEventService`；Linux: `nt36536` | 以数位板事件上报位置、压感、倾斜、橡皮擦和侧键；扫描类型；`ErhaiPen` 在登录后经蓝牙连接并激活笔；触控芯片在 144 Hz 时收不到笔，笔拿在手里时面板保持 120 Hz | `drivers/board/erhai/touch/`、`userland/stylus/` |

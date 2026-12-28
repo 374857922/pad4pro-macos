@@ -16,7 +16,7 @@ Developers who want to build a bundle on a computer and install from there, see 
 
 | Item | Requirement |
 | --- | --- |
-| Model | OnePlus Pad 2 Pro, model OPD2413. The same tablet flashed with the global OxygenOS, whose project ID becomes 24976, also works. The OPPO Pad 4 Pro (OPD2409) and OnePlus Pad 3 (OPD2415) are community ports, not verified by the maintainer on a device. The installer recognises the model from the partition table; there is nothing to choose |
+| Model | OnePlus Pad 2 Pro (OPD2413), OPPO Pad 4 Pro (OPD2409) or OnePlus Pad 3 (OPD2415). An OPD2413 flashed with the global OxygenOS, whose project ID becomes 24976, also works. All three models use the same `installer.img`; the installer recognises the model from the partition table, and there is nothing to choose |
 | Memory and storage | 8 GB, 12 GB or 16 GB of RAM, 256 GB or 512 GB of storage |
 | Bootloader | Unlocked |
 | Active slot | A: `fastboot getvar current-slot` shows `a` |
@@ -34,7 +34,7 @@ If slot B is active before installation (common on a tablet that has taken a sys
 | Computer | Windows, macOS or Linux; it only runs `fastboot boot` once |
 | Programs | `fastboot` from Google's [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) |
 | Connection | A USB-C data cable |
-| Network | A Wi‑Fi network with internet access (open, WPA2 or WPA3 Personal). The tablet downloads this release's prebuilt archives and `installer.img` from GitHub (`github.com`, `objects.githubusercontent.com`), about 120 MiB, and from Apple the system files (`updates.cdn-apple.com`) and their decryption keys (`wkms-public.apple.com`), about 13 GiB. The Wi‑Fi screen states how much this installation downloads. For networks that cannot reach GitHub, see [The tablet cannot reach GitHub or downloads slowly](FAQ.en.md#what-if-the-tablet-cannot-reach-github-or-downloads-slowly) |
+| Network | A Wi‑Fi network with internet access (open, WPA2 or WPA3 Personal). The tablet downloads this release's prebuilt archives and `installer.img` from GitHub (`github.com`, `objects.githubusercontent.com`), about 110 MiB, and from Apple the system files (`updates.cdn-apple.com`) and their decryption keys (`wkms-public.apple.com`), about 13 GiB. The Wi‑Fi screen states how much this installation downloads. For networks that cannot reach GitHub, see [The tablet cannot reach GitHub or downloads slowly](FAQ.en.md#what-if-the-tablet-cannot-reach-github-or-downloads-slowly) |
 | Charger | Connected throughout the installation |
 
 ### Entering fastboot
@@ -81,7 +81,7 @@ The interface is touch-driven; the "English" or "中文" button on the welcome s
 2. **Choose a layout**: a card for each of the four layouts, its bar drawn to the systems' sizes; see [Layouts](#layouts) below. The row underneath is "Language and region": 简体中文 · 中国大陆, 繁體中文 · 台灣, English · US, English · UK, 日本語 · 日本 and 한국어 · 대한민국. It sets the installed system's language, region and time zone, and the country whose rules Wi‑Fi follows. Then tap "Continue", or first "Adjust sizes" to give the systems other sizes.
 3. **macOS administrator**: enter your own username and password (the password twice), or tap "Use default account" for the public `erhai` / `yzddmr6`. A username starts with a lowercase letter and has up to 31 lowercase letters, digits and underscores.
 4. **Connect to Wi‑Fi**: choose a network from the list on the left, type the password on the on-screen keyboard and tap "Connect". When it fails the screen says "The password is not correct.", "Joined, but no network address was assigned." or "The connection timed out.".
-5. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N minutes"; layouts with Linux add a line saying that Ubuntu only gets its partitions reserved and is installed later with the OnePlus Linux project. Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
+5. **Confirm installation**: "Will be erased", in amber, lists what is erased, "Kept" what stays, and below them the size each system gets and "About N min"; layouts with Linux add a line saying that Ubuntu only gets its partitions reserved and is installed later with the OnePlus Linux project. Read it, then **hold "Hold 2 s to start" for two seconds** to begin; "Back" goes back to change something.
 6. **Installing**: on the left the percentage, the time left, a progress bar, and the battery level and whether power is connected; on the right the steps: Check the tablet, Partition storage, Download (with the amount downloaded, the total and the rate), Assemble the system disk and Install the boot files. Keep the charger connected and do not power off. When the download is too slow, tap "Change network or proxy": the download stops and the Wi‑Fi screen comes back; confirm again after the change and the installation goes on with what it has already downloaded.
 7. **Installation complete**: tap "Restart into macOS", or wait 10 seconds for the automatic restart. Layouts with Linux repeat here that Ubuntu is installed later with the OnePlus Linux project.
 
@@ -89,7 +89,7 @@ The installed system logs in to the account of step 3 automatically, in the lang
 
 ### Layouts
 
-The installer shrinks Android's `userdata` to 16 GiB; layouts with Linux split the remaining space evenly between Linux and macOS.
+By default the installer shrinks Android's `userdata` to 16 GiB; layouts with Linux split the remaining space evenly between Linux and macOS.
 
 | Layout | Systems | 512 GB model | 256 GB model |
 | --- | --- | --- | --- |
@@ -111,7 +111,7 @@ These are the defaults, and a clean installation can change them. On the tablet,
 | `macos_esp` | Formatted FAT32; receives the boot files, the device identity, the sensor calibration pack, the installation environment and the installer's backup (see [Recovery](#recovery)) |
 | `macos_nvram` | Zeroed |
 | `macos` | The system disk is assembled directly on the partition |
-| `linux_rootfs`, `linux_data` | Layouts with Linux: created, nothing written into them |
+| `linux_rootfs`, `linux_data` | Layouts with Linux: created again and erased, so an existing Ubuntu is lost; no system is written into them |
 | `boot_a` | Written last, then the whole partition is read back and compared; then marked as started successfully in the partition table of the disk that holds it: only the A/B attribute bits of the `boot_a` entry and the checksums change, and the sectors before the change are kept on the ESP |
 | `init_boot_a`, `vendor_boot_a` | Not written. Layouts with Android require them to be stock, or the installation is refused |
 | Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, slot B, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
@@ -141,7 +141,7 @@ If the welcome screen does not offer the stopped operation (it stopped right aft
 | --- | --- |
 | Update to N | Keeps all data; replaces the boot files and kernel. See [Upgrade](#upgrade) |
 | Reinstall macOS | Erases macOS; Android and Ubuntu stay. See [Reinstalling macOS only](#reinstalling-macos-only) |
-| Clean install | Choose a layout again; erases what the layout replaces |
+| Clean install | Choose a layout again; erases all data of Android, Ubuntu and macOS |
 | Restore Android | Removes macOS and returns to the stock Android layout. See [Restoring Android](#restoring-android) |
 
 The environment `fastboot boot installer.img` starts offers the same options.

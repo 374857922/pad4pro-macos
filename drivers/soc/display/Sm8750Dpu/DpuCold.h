@@ -326,7 +326,8 @@ bool readCcPlls(Io &io, Snapshot &s)
 template <class Io>
 bool capture(Io &io, unsigned depth, Snapshot &s, const char **why)
 {
-  s = Snapshot();
+  static constexpr Snapshot kEmpty;   // 5.7 KB: not for the stack
+  s = kEmpty;
   s.depth = depth;
   for (unsigned i = 0; i < 3; ++i) {
     s.pinCfg[i] = io.rd(pinCfg(kPins[i]));

@@ -406,11 +406,10 @@ private:
     void logThumbnail(const FrameStats &stats, uint64_t width, uint64_t height, uint32_t format, bool refresh);
     void copyLoop();
     static void copyThreadMain(void *, wait_result_t);
-    struct BandResult;
-    struct BandWork;
+    struct BandJob;
+    struct Band;
     static void copyBandThreadMain(void *, wait_result_t);
-    void composeBand(const gopcompose::RowSource &, const gopcompose::RowSource &, bool, bool, const gopcompose::Overlay &,
-                     const Rect &, const Rect &, const Job &, BandResult *, IOLock *, uint32_t *);
+    void composeBand(Band *);
     const uint8_t *surfaceBytes(IOSurface *, IOMemoryDescriptor *, bool *cached);
     void releaseSurfaceMaps();
     void stopCopies();
@@ -487,12 +486,6 @@ private:
     struct FrameStats {
         uint64_t samples, lit, raw, red, green, blue;
         uint32_t centre;
-    };
-    struct BandResult {
-        FrameStats stats = {};
-        uint64_t readNs = 0, convertNs = 0, writeNs = 0;
-        bool sample = false, thumb = false;
-        bool aborted = false;
     };
     uint64_t fLastLitPerMille, fLastMean, fLastCenter;
     // The boot-time timeline (docs/boot-time.md section 10): the uptime of WindowServer's first frame and of the first frame copied
@@ -3439,26 +3432,34 @@ bool NativeGopDisplay::openSource(IOSurface *surface, gopcompose::RowSource *sou
     return true;
 }
 
-struct NativeGopDisplay::BandWork {
+struct NativeGopDisplay::BandJob {   // what the bands of one job share: compose()'s, which outlives them
     NativeGopDisplay *owner;
-    const gopcompose::RowSource *base;
-    const gopcompose::RowSource *cursor;
-    bool haveBase, haveCursor, sample, thumb, halfFloat;
-    gopcompose::Overlay overlay;
-    Rect onPanel, rect;
-    Job job;
-    BandResult *result;
+    const gopcompose::RowSource *base, *cursor;
+    bool haveBase, haveCursor;
+    const gopcompose::Overlay *overlay;
+    const Rect *onPanel;
+    const Job *job;
     IOLock *doneLock;
-    uint32_t *pending;
+    uint32_t pending;
+};
+struct NativeGopDisplay::Band {
+    BandJob *shared;
+    Rect rect;
+    uint64_t readNs, convertNs, writeNs;
+    bool aborted;
 };
 
 // Compose one row band. Each worker has private scratch buffers and writes only
 // its own destination rows; the source mappings, conversion tables and cursor
 // description are immutable for the duration of the job.
-void NativeGopDisplay::composeBand(const gopcompose::RowSource &base, const gopcompose::RowSource &cursor, bool haveBase,
-                                   bool haveCursor, const gopcompose::Overlay &o, const Rect &onPanel, const Rect &r,
-                                   const Job &job, BandResult *result, IOLock *, uint32_t *)
+void NativeGopDisplay::composeBand(Band *band)
 {
+    const BandJob &shared = *band->shared;
+    const gopcompose::RowSource &base = *shared.base, &cursor = *shared.cursor;
+    const bool haveBase = shared.haveBase, haveCursor = shared.haveCursor;
+    const gopcompose::Overlay &o = *shared.overlay;
+    const Rect &onPanel = *shared.onPanel, &r = band->rect;
+    const Job &job = *shared.job;
     const uint64_t lineBytes = uint64_t(fVideo.v_width) * 4;
     const auto geometry = gopscale::resolve(job.geometry, base.width, base.height, uint32_t(fVideo.v_width), uint32_t(fVideo.v_height));
     const bool scaled = haveBase && !gopscale::identity(geometry, base.width, base.height, uint32_t(fVideo.v_width), uint32_t(fVideo.v_height));
@@ -3486,14 +3487,14 @@ void NativeGopDisplay::composeBand(const gopcompose::RowSource &base, const gopc
         if (line) IOFree(line, lineBytes);
         if (scratch) IOFree(scratch, scratchBytes);
         if (overlayScratch) IOFree(overlayScratch, uint64_t(fVideo.v_width) * 4);
-        result->aborted = true;
+        band->aborted = true;
         return;
     }
     uint64_t mark = mach_absolute_time();
     for (int32_t y = r.y; y < r.bottom(); y++) {
         if (r.empty()) break;
         if (job.refresh && __atomic_load_n(&fAbortSerial, __ATOMIC_ACQUIRE) == job.serial) {
-            result->aborted = true;
+            band->aborted = true;
             break;
         }
         uint32_t count = 0;
@@ -3503,7 +3504,7 @@ void NativeGopDisplay::composeBand(const gopcompose::RowSource &base, const gopc
             count = gopcompose::readBaseSpan(line, scratch, y, r.x, static_cast<int32_t>(r.right()), haveBase ? &base : nullptr);
         uint64_t now = mach_absolute_time(), ns = 0;
         absolutetime_to_nanoseconds(now - mark, &ns);
-        result->readNs += ns;
+        band->readNs += ns;
         mark = now;
         if (!scaled)
             gopcompose::convertBaseSpan(line, scratch, r.x, static_cast<int32_t>(r.right()), count, haveBase ? &base : nullptr, *fTables);
@@ -3514,12 +3515,12 @@ void NativeGopDisplay::composeBand(const gopcompose::RowSource &base, const gopc
         // counted the untouched part as black (and raced on the shared thumbnail buffers).
         now = mach_absolute_time();
         absolutetime_to_nanoseconds(now - mark, &ns);
-        result->convertNs += ns;
+        band->convertNs += ns;
         mark = now;
         memcpy(fScanout + uint64_t(y) * fVideo.v_rowBytes + uint64_t(r.x) * 4, line + r.x, static_cast<size_t>(r.w) * 4);
         now = mach_absolute_time();
         absolutetime_to_nanoseconds(now - mark, &ns);
-        result->writeNs += ns;
+        band->writeNs += ns;
         mark = now;
     }
     // Each worker drains its own WC stores before announcing completion to the copy thread.
@@ -3533,14 +3534,14 @@ void NativeGopDisplay::composeBand(const gopcompose::RowSource &base, const gopc
 
 void NativeGopDisplay::copyBandThreadMain(void *arg, wait_result_t)
 {
-    BandWork *w = static_cast<BandWork *>(arg);
-    w->owner->composeBand(*w->base, *w->cursor, w->haveBase, w->haveCursor, w->overlay, w->onPanel, w->rect, w->job,
-                          w->result, w->doneLock, w->pending);
-    IOLockLock(w->doneLock);
-    if (*w->pending)
-        --*w->pending;
-    IOLockWakeup(w->doneLock, w->pending, true);
-    IOLockUnlock(w->doneLock);
+    Band *band = static_cast<Band *>(arg);
+    BandJob &shared = *band->shared;
+    shared.owner->composeBand(band);
+    IOLockLock(shared.doneLock);
+    if (shared.pending)
+        --shared.pending;
+    IOLockWakeup(shared.doneLock, &shared.pending, true);
+    IOLockUnlock(shared.doneLock);
     thread_terminate(current_thread());
 }
 
@@ -3636,82 +3637,55 @@ bool NativeGopDisplay::compose(const gopcompose::Plan &plan, const Job &job, IOS
     }
     const bool sample = full && (!refresh || thumb);
     const uint64_t width = fVideo.v_width, height = fVideo.v_height;
-    const bool halfFloat = haveBase && baseRows.format == gopcompose::kFormatRGhA;
     bool aborted = false;
     unsigned workerCount = __atomic_load_n(&gCopyThreads, __ATOMIC_ACQUIRE);
     if (workerCount < 1 || workerCount > 6)
         workerCount = 4;
-    BandWork works[16] = {};
-    BandResult results[16] = {};
+    BandJob shared = {this, &baseRows, &cursorRows, haveBase, haveCursor, &o, &onPanel, &job, nullptr, 0};
+    Band bands[16] = {};
     unsigned bandCount = 0;
     for (unsigned i = 0; i < plan.count && bandCount < 16; i++) {
         const Rect &r = plan.rect[i];
         const unsigned count = gopcopy::sliceCount(r.y, static_cast<int32_t>(r.bottom()), workerCount);
         for (unsigned j = 0; j < count && bandCount < 16; j++) {
             const gopcopy::RowSlice slice = gopcopy::sliceAt(r.y, static_cast<int32_t>(r.bottom()), workerCount, j);
-            works[bandCount].owner = this;
-            works[bandCount].base = &baseRows;
-            works[bandCount].cursor = &cursorRows;
-            works[bandCount].haveBase = haveBase;
-            works[bandCount].haveCursor = haveCursor;
-            works[bandCount].sample = sample;
-            works[bandCount].thumb = thumb;
-            works[bandCount].halfFloat = halfFloat;
-            works[bandCount].overlay = o;
-            works[bandCount].onPanel = onPanel;
-            works[bandCount].rect = {r.x, slice.y0, r.w, slice.y1 - slice.y0};
-            works[bandCount].job = job;
-            works[bandCount].result = &results[bandCount];
+            bands[bandCount].shared = &shared;
+            bands[bandCount].rect = {r.x, slice.y0, r.w, slice.y1 - slice.y0};
             ++bandCount;
         }
     }
-    IOLock *bandLock = bandCount > 1 ? IOLockAlloc() : nullptr;
-    uint32_t pending = 0;
+    IOLock *bandLock = shared.doneLock = bandCount > 1 ? IOLockAlloc() : nullptr;
     for (unsigned i = 1; i < bandCount; i++) {
-        works[i].doneLock = bandLock;
-        works[i].pending = &pending;
         thread_t thread = nullptr;
         bool started = false;
         if (bandLock) {
             IOLockLock(bandLock);
-            ++pending;
-            started = kernel_thread_start(copyBandThreadMain, &works[i], &thread) == KERN_SUCCESS;
+            ++shared.pending;
+            started = kernel_thread_start(copyBandThreadMain, &bands[i], &thread) == KERN_SUCCESS;
             if (!started)
-                --pending;
+                --shared.pending;
             IOLockUnlock(bandLock);
         }
         if (started) {
             thread_deallocate(thread);
         } else {
-            composeBand(baseRows, cursorRows, haveBase, haveCursor, o, onPanel, works[i].rect, job, &results[i], bandLock, &pending);
+            composeBand(&bands[i]);
         }
     }
-    if (bandCount) {
-        works[0].sample = sample;
-        works[0].thumb = thumb;
-        composeBand(baseRows, cursorRows, haveBase, haveCursor, o, onPanel, works[0].rect, job, &results[0], bandLock, &pending);
-    }
+    if (bandCount)
+        composeBand(&bands[0]);
     if (bandLock) {
         IOLockLock(bandLock);
-        while (pending)
-            IOLockSleep(bandLock, &pending, THREAD_UNINT);
+        while (shared.pending)
+            IOLockSleep(bandLock, &shared.pending, THREAD_UNINT);
         IOLockUnlock(bandLock);
         IOLockFree(bandLock);
     }
     for (unsigned i = 0; i < bandCount; i++) {
-        const BandResult &result = results[i];
-        readNs += result.readNs;
-        convertNs += result.convertNs;
-        writeNs += result.writeNs;
-        stats.samples += result.stats.samples;
-        stats.lit += result.stats.lit;
-        stats.raw += result.stats.raw;
-        stats.red += result.stats.red;
-        stats.green += result.stats.green;
-        stats.blue += result.stats.blue;
-        if (result.stats.centre || (stats.centre == 0 && result.stats.samples))
-            stats.centre = result.stats.centre;
-        aborted |= result.aborted;
+        readNs += bands[i].readNs;
+        convertNs += bands[i].convertNs;
+        writeNs += bands[i].writeNs;
+        aborted |= bands[i].aborted;
     }
     if (sample && !aborted) {
         // The workers have now written every row.  Read the completed panel rows so the

@@ -734,7 +734,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 随仓提供的原厂固件在 `firmware/vendor/erhai/`：C.34 的 UEFI 配置、四个 Adreno 固件、六个 WCN7860 文件、NT36536 触控固件和 Iris VPU 视频固件。构建直接读取并核对它们。原厂分区、成员路径和 SHA-256 见[固件清单](../pins/vendor-firmware.lock.toml)。另有一些固件不打包，由驱动在平板上从原厂分区读取：ADSP 固件来自 `modem_a`（读不到时用 `modem_b`），蓝牙固件来自 `bluetooth_a`；传感器校准由安装器从 `persist` 读取后为每台平板生成。
 
-其余输入放在 `--inputs` 指定的目录，缺少的固定依赖由构建按需下载。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`；图形用的 Mesa 和 LLVM 见 `pins/mesa.lock.toml` 和 `pins/metal-compiler.lock.toml`。
+其余输入放在 `--inputs` 指定的目录，缺少的固定依赖由构建按需下载。版本、URL、文件名和 SHA-256 见 `pins/kernel-build.lock.toml`、`pins/apple.lock.toml` 和 `pins/firmware.lock.toml`；Metal 驱动 TurnipMetal 见 `pins/turnipmetal.lock.toml`，它用的 Mesa 和 LLVM 由它自己的 `pins/` 固定。
 
 | `--inputs` 里的路径 | 来源和用途 |
 | --- | --- |
@@ -746,7 +746,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 SDK 只按锁文件里 `settings_sha256` 核对 `SDKSettings.json`，不核对整个 SDK。
 
-离线构建时，把其余锁定文件按 `filename` 放进输入目录；LLVM 的三个源码包（`pins/metal-compiler.lock.toml`）按下载地址里的文件名放：`llvm-21.1.8.src.tar.xz`、`cmake-21.1.8.src.tar.xz` 和 `third-party-21.1.8.src.tar.xz`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform` 和 `mesa`；`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。辅助虚拟机的三个 Ubuntu 包（`pins/image-tools.lock.toml` 的 `guest.debs`）和 APFS 工具源码（`apfsprogs-1bd1c1c2.tar.gz`、`linux-apfs-rw-03187127.tar.gz`）也可以按原名放进输入目录。
+离线构建时，把其余锁定文件按 `filename` 放进输入目录；TurnipMetal 用的三个 LLVM 源码包按下载地址里的文件名放：`llvm-21.1.8.src.tar.xz`、`cmake-21.1.8.src.tar.xz` 和 `third-party-21.1.8.src.tar.xz`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`TurnipMetal` 和 `mesa`；`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。辅助虚拟机的三个 Ubuntu 包（`pins/image-tools.lock.toml` 的 `guest.debs`）和 APFS 工具源码（`apfsprogs-1bd1c1c2.tar.gz`、`linux-apfs-rw-03187127.tar.gz`）也可以按原名放进输入目录。
 
 ### 在 Linux 上取得 Apple SDK
 
@@ -851,13 +851,15 @@ tools/build volumes --inputs /path/to/inputs --output /path/to/build --layout li
 tools/build graphics --inputs /path/to/inputs --output /path/to/build
 ```
 
-它在构建容器里依次做三步，各步按自己的输入核对，没有变的不重做：
+它取得 `pins/turnipmetal.lock.toml` 固定的 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，放在输出目录的 `turnipmetal/source`，用它自己的 `tools/build` 编出 `TurnipMetal.bundle`，再编译固件加载程序和探针。TurnipMetal 怎么构建、改了哪里要重做什么，见它的[构建文档](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/BUILDING.zh-CN.md)；容器、SDK、下载缓存和编译缓存与本仓共用。
 
-1. **后端**：取 `pins/mesa.lock.toml` 锁定的上游 Mesa，按 `userland/metal/mesa/series` 打补丁，把 `userland/metal/backend` 放进 Turnip 的源码树，编出 `metal-backend/` 下的两个静态库：驱动用的 `driver/libadreno.a`（不含着色器编译器）和编译器用的 `compiler/libturnip.a`。Turnip 自用的内置着色器由宿主机版的同一个编译器先编好；
-2. **编译器**：用 `userland/metal/compiler`、`libturnip.a` 和 LLVM 读位码的部分（`pins/metal-compiler.lock.toml`）编出 `metal-compiler/libMetalCompiler.dylib`；
-3. **驱动**：编译 `userland/metal/driver`，链接 `libadreno.a`，和编译器一起装进 `TurnipMetal.bundle` 并签名，再编译固件加载程序和探针。
+同时改 TurnipMetal 时，用本地检出代替固定的提交，没有提交的改动也算在内：
 
-改 `userland/metal/driver` 只重做第 3 步；改 `userland/metal/compiler` 重做第 2、3 步；改 `userland/metal/backend` 重做第 1、3 步；改 Mesa 的补丁、它的提交或 `shader_abi.h`，三步都重做。编译器和驱动必须出自同一份 Mesa，因为编译好的着色器就是 Turnip 内存里的结构体；构建用同一棵打过补丁的源码树编两个库。`git/mesa` 可以作 Mesa 的本地镜像。
+```sh
+tools/build graphics --turnipmetal /path/to/TurnipMetal --inputs /path/to/inputs --output /path/to/build
+```
+
+`--turnipmetal` 可以用于每个目标：内核的 GPU 扩展和显示驱动也从那里取源码。改好以后先在 TurnipMetal 提交，再改固定的提交。
 
 `graphics`、`utilities` 和 `rotate` 都在构建容器里用 `ld64` 和 `apple-libtapi` 链接 arm64e Mach-O，用 `rcodesign` 签名。`utilities` 里的 [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) 不在这里编译：取 `pins/erhaistatus.lock.toml` 钉住的发布包，用 `rcodesign` 加上辅助功能权限重签。
 
@@ -968,16 +970,9 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ## 检查
 
-`tools/pr-check` 是改动的唯一门槛：贡献者、CI 和发版运行同一条命令（见[贡献指南](../CONTRIBUTING.md#提交前自审)）。它运行的主机测试另需 `tests/host-tests.toml` 开头列出的工具（`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu meson ninja-build bison flex python3-mako python3-yaml python3-packaging zlib1g-dev pkgconf glslang-tools`）；`pins/` 中锁定的输入由它自行取得。
+`tools/pr-check` 是改动的唯一门槛：贡献者、CI 和发版运行同一条命令（见[贡献指南](../CONTRIBUTING.md#提交前自审)）。它运行的主机测试另需 `tests/host-tests.toml` 开头列出的工具（`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu`）；`pins/` 中锁定的输入由它自行取得。
 
-改动 `userland/metal/compiler`、`userland/metal/mesa` 或 `shader_abi.h` 时，要先编出着色器编译器的测试环境，否则 `metal-compiler` 测试会跳过。另需 `llvm-21-dev` 和 `libdrm-dev`：
-
-```sh
-python3 tests/metal/compiler/build.py MESA_STORE /usr/lib/llvm-21 /path/to/lab
-METAL_COMPILER_LAB=/path/to/lab tools/pr-check
-```
-
-`MESA_STORE` 是含有 `pins/mesa.lock.toml` 所列提交的 Mesa Git 仓库。
+`gpu-*` 和 `display` 测试要用固定的 TurnipMetal 提交。它自己的测试在它的仓库里运行（`tools/test`），见它的[测试文档](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/TESTING.zh-CN.md)。`TURNIPMETAL_DIR=/path/to/TurnipMetal` 让这里的测试改用本地检出。
 
 离线回归不触碰设备：
 
