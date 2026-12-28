@@ -6,13 +6,14 @@
 """This tablet's sensor pack: its persist registry and SoC identity with the bundled stock configuration."""
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tarfile
 
 REPO = Path(__file__).resolve().parents[2]
-ROM = REPO / 'firmware/vendor/erhai/sensors'
+ROM = runpy.run_path(str(REPO / 'tools/board.py'))['FIRMWARE'] / 'sensors'
 GENERATOR = REPO / 'drivers/soc/sensors/make-erhai-sensor-pack.py'
 PACK = 'EFI/DARWIN/erhai-sensors.pack'
 

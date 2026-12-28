@@ -362,12 +362,15 @@ def bluetooth_version():
 
 
 def extra_version(name):
-    # Each extra driver counts only what it reads of board.toml: whether there is an external display for dp, [camera] for camera.
+    # Each extra driver counts only what it reads of board.toml: whether there is an external display for dp, [camera] for camera,
+    # the lamp's channels for torch.
     spec = None
     if name == 'camera':
         spec = board()['camera']
     elif name == 'dp':
         spec = 'external' in board()['display']
+    elif name == 'torch':
+        spec = board()['adt']['chosen']['erhai-torch']['u64']['channel-mask']
     return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu')
 
 
