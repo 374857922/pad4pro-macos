@@ -3,6 +3,45 @@
 
 [中文](CHANGELOG.md)
 
+## 1.0.1
+
+2026-12-29
+
+This version repairs installation, updates and stability in 1.0.0. A tablet with 8 GB of memory can start the installer from a computer, and tablets whose update stopped at "Check the tablet" can go on. The tablet no longer restarts now and then with an Apple device nearby, and devices on the local network find each other. In the graphics driver, app crashes, wrong pictures and the compilation of large shaders are fixed.
+
+**Installation and updates**
+
+- **Tablets with 8 GB of memory** reach the installer with `fastboot boot installer.img` and no longer stop at the boot logo. Thanks to @tushi-c for the report and @tzy66666 for finding the cause (#975, #1003).
+- **Stopping at "Check the tablet"**: when the installer is started from the boot menu, the bootloader of some tablets gives no board ID, and the installer said `Wrong board project ID`. It now checks the serial number and takes the model from the partition table. Fixed by @shaklow (#994, #1027).
+- **Earlier checks**: when the signature data of the stock `boot_a` is incomplete, the installer stops before it changes the partitions; a Wi‑Fi password may contain double quotes and backslashes. Fixed by @percyHu1997 (#926, #934).
+- **Restoring Android**: when Android took a system update after the backup was made, the installer says why this backup cannot restore it, and writes nothing (#970).
+
+**Stability and network**
+
+- **No more restarts because of Apple devices nearby**: some broadcasts that reached AirDrop's network interface made the system crash and restart. Fixed by @tangyang666 (#1001).
+- **Devices on the local network find each other**: AirDrop's internal interface is no longer taken for a second Wi‑Fi, and apps that find devices through Bonjour, such as KDE Connect, work again. Thanks to @sendevia for finding the cause (#1044). A tablet updated from an earlier version needs the old network service removed once, see "Upgrading" below.
+- **Wi‑Fi**: reconnecting after the router changes its group key is no longer turned off by counts from before; the hardware video encoder has one more check of its parameters. Thanks to @cyq1017 (#946, #1013).
+
+**Graphics**
+
+- **Texture buffers in heaps** can be used, and Xcode's device window with an iPhone simulator no longer crashes because of them. Fixed by @wuyi-levard (#991).
+- **Vertex data** more than 4095 bytes from the start of its buffer is drawn correctly, and a large shader with many branches no longer runs out of memory while it compiles. By @wuyi-levard.
+- Thanks to @John962-65 and @cyq1017 for repairs to the driver's tests and build checks.
+
+**Screen, keyboard and pen**
+
+- **On-screen keyboard**: without a keyboard attached, the system's on-screen keyboard on the lock screen and the login page is opened again when it did not start. By @matyle (#988).
+- **Keyboard cover**: a rare transmission error no longer leaves a key stuck or lets go of a key that is held; searching for the cover again after it was taken off is no longer cut short by the timer of the search before. Fixed by @percyHu1997 (#924, #933, #943).
+- **After the pen disconnects**, the screen goes back to adapting its refresh rate to the content; the pointer has no stray pixels at its edge at scaled sizes; changing the backlight and going to sleep no longer get in each other's way. Fixed by @percyHu1997 (#927, #931, #935).
+
+**External displays, video and power**
+
+- **4K at 120 Hz**: a display that lists this mode as a standard video format can use it too. By @percyHu1997 (#939, #995).
+- **Videos of sizes such as 852×480** are shown by the GPU directly and no longer copied frame by frame. Fixed by @owmhbry5 (#1032).
+- **Below 2% of battery**, a tablet that got a charger while asleep checks again on waking whether the charger can carry it, and no longer goes straight back to sleep. Fixed by @cyq1017 (#1014).
+
+**Upgrading**: no reinstallation is needed; data, accounts, apps and settings are kept. From `1.0.0` and `0.17.0` the tablet is enough: choose "Install and update" in the boot menu and tap "Check for update"; about 140 MiB are downloaded. For earlier versions, and for tablets that say `Wrong board project ID` at "Check the tablet", run `fastboot boot installer.img` on a computer once to start this version's installer, and choose "Update" on the welcome screen; before `0.16.0` macOS is replaced too, a download of about 13 GiB. After the update, open System Settings → Network: if there is a "Wi‑Fi 2" besides Wi‑Fi, click it and choose "Delete Service" in the "…" menu.
+
 ## 1.0.0
 
 2026-12-28
