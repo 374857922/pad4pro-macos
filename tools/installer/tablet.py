@@ -179,6 +179,16 @@ class TabletInstaller(main.Installer):
 
     # The local backend in place of the host's link and bundle.
 
+    def boot_identity(self, words):
+        """Started from the boot menu, some versions of ABL leave oplusboot.prjname out of /chosen/bootargs. The serial number
+        is still there, and the model is the GPT's."""
+        projects = [w.removeprefix('oplusboot.prjname=') for w in words if w.startswith('oplusboot.prjname=')]
+        if projects or 'androidboot.' in self.path('/proc/cmdline').read_text():
+            return super().boot_identity(words)
+        need(any(s in words for s in ('oplusboot.serialno=' + self.args.serial, 'androidboot.serialno=' + self.args.serial)),
+             'Serial port belongs to a different tablet')
+        return None
+
     def connect(self, timeout=None):
         need(self.fb.variable('current-slot') == 'a', 'Only active slot A is supported')
         # This kernel's own arguments and ABL's identity arguments, which a boot menu start has only in a copy.
