@@ -59,6 +59,7 @@ typedef struct {
     const char *library;
     UABoolGetFn isEnabled;
     UAVirtualKeyboardSetFn setEnabled;
+    UABoolGetFn isRunning;
     UABoolGetFn switchControlEnabled;
     char error[160];
 } UaBackend;
@@ -119,16 +120,18 @@ static bool loadUaBackend(void) {
         if (!handle) continue;
         UABoolGetFn isEn = (UABoolGetFn)dlsym(handle, "UAVirtualKeyboardIsEnabled");
         UAVirtualKeyboardSetFn setEn = (UAVirtualKeyboardSetFn)dlsym(handle, "UAVirtualKeyboardSetEnabled");
-        if (!isEn || !setEn) continue;
+        UABoolGetFn isRun = (UABoolGetFn)dlsym(handle, "_UniversalAccessAssistiveControlIsRunning");
+        if (!isEn || !setEn || !isRun) continue;
         gUa.ready = true;
         gUa.library = kLibs[i];
         gUa.isEnabled = isEn;
         gUa.setEnabled = setEn;
+        gUa.isRunning = isRun;
         gUa.switchControlEnabled = (UABoolGetFn)dlsym(handle, "UASwitchControlIsEnabled");
         return true;
     }
     snprintf(gUa.error, sizeof(gUa.error),
-             "UniversalAccessCore symbols UAVirtualKeyboardIsEnabled/SetEnabled unavailable");
+             "UniversalAccessCore symbols UAVirtualKeyboardIsEnabled/SetEnabled/_UniversalAccessAssistiveControlIsRunning unavailable");
     return false;
 }
 
@@ -356,10 +359,12 @@ static void reconcile(const char *trigger) {
     const ErhaiOskFacts now = facts();
     const ErhaiOskTarget target = erhai_osk_target(now);
     const bool enabled = gUa.isEnabled();
-    if (!erhai_osk_switches(&gSystemWanted, target.system, enabled)) return;
-    gUa.setEnabled(!enabled, false, true, true);
-    note("trigger=%s keyboard=%d login-or-locked=%d touch-keyboard=%d -> system keyboard %s, enabled=%d->%d", trigger, now.keyboard,
-         now.loginOrLocked, now.touchKeyboard == ERHAI_TOUCH_THERE, stateName(target.system), enabled, gUa.isEnabled());
+    const bool running = gUa.isRunning();
+    if (!erhai_osk_switches(&gSystemWanted, target.system, enabled, running)) return;
+    gUa.setEnabled(target.system == ERHAI_OSK_ON, false, true, true);
+    note("trigger=%s keyboard=%d login-or-locked=%d touch-keyboard=%d -> system keyboard %s, enabled=%d->%d running=%d->%d",
+         trigger, now.keyboard, now.loginOrLocked, now.touchKeyboard == ERHAI_TOUCH_THERE,
+         stateName(target.system), enabled, gUa.isEnabled(), running, gUa.isRunning());
 }
 
 static void coverInterestCallback(void *ctx, io_service_t service, natural_t messageType, void *argument) {
@@ -517,8 +522,9 @@ static void scanSnapshot(bool verboseProbe) {
         printf("  session: %s\n", atLoginWindow() ? "loginwindow" : "aqua");
         printf("  backend: %s\n", gUa.ready ? gUa.library : gUa.error);
         if (gUa.ready) {
-            printf("  osk: enabled=%d switch-control=%d\n",
+            printf("  osk: enabled=%d running=%d switch-control=%d\n",
                    gUa.isEnabled() ? 1 : 0,
+                   gUa.isRunning() ? 1 : 0,
                    (gUa.switchControlEnabled && gUa.switchControlEnabled()) ? 1 : 0);
         }
         printf("  cover: %s %s=%d\n", coverFound ? "found" : "absent", COVER_IN_USE_KEY, gCoverInUse ? 1 : 0);
