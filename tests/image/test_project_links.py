@@ -42,7 +42,7 @@ else:
 '''
 
 
-def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
+def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, defaults_values=None):
     """launchctl calls, the record and the accounts' override files after one boot with the image listing LISTED."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -55,7 +55,17 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None):
         (tmp / 'launchctl').write_text(LAUNCHCTL)
         (tmp / 'plistbuddy.py').write_text(PLISTBUDDY)
         (tmp / 'plistbuddy').write_text(f'#!/bin/sh\nexec {sys.executable} {tmp / "plistbuddy.py"} "$@"\n')
-        (tmp / 'defaults').write_text('#!/bin/sh\nprintf \'defaults %s\\n\' "$*" >> "$STATE/calls"\nexit 1\n')
+        (tmp / 'state/defaults').write_text(
+            ''.join(f'{domain}\t{key}\t{value}\n' for (domain, key), value in (defaults_values or {}).items()))
+        (tmp / 'defaults').write_text(
+            '#!/bin/sh\n'
+            'printf \'defaults %s\\n\' "$*" >> "$STATE/calls"\n'
+            'if [ "$1" = read ]; then\n'
+            '    while IFS="$(printf \'\\t\')" read -r d k v; do\n'
+            '        if [ "$d" = "$2" ] && [ "$k" = "$3" ]; then printf \'%s\\n\' "$v"; exit 0; fi\n'
+            '    done < "$STATE/defaults"\n'
+            'fi\n'
+            'exit 1\n')
         for tool in ('launchctl', 'plistbuddy', 'defaults'):
             (tmp / tool).chmod(0o755)
         (tmp / 'relocated').write_text('')
@@ -108,6 +118,15 @@ class DisabledJobs(unittest.TestCase):
         calls, _, _ = run([])
         self.assertIn('defaults write /Library/Preferences/com.apple.coremedia '
                       'wirelessdisplay_encoder_codec_type -string avc1', calls)
+
+    def test_music_disables_hls_streaming(self):
+        write_call = 'defaults write /Library/Preferences/com.apple.Music noHLS -bool true'
+        calls, _, _ = run([])
+        self.assertIn(write_call, calls)
+        calls, _, _ = run([], defaults_values={('/Library/Preferences/com.apple.Music', 'noHLS'): '0'})
+        self.assertIn(write_call, calls)
+        calls, _, _ = run([], defaults_values={('/Library/Preferences/com.apple.Music', 'noHLS'): '1'})
+        self.assertNotIn(write_call, calls)
 
     def test_a_job_the_list_no_longer_has_is_enabled(self):
         calls, record, _ = run(['a.job'], applied=['a.job', 'dropped.job'], overrides=['a.job', 'dropped.job'])
