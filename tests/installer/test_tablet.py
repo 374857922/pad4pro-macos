@@ -1177,6 +1177,22 @@ class TabletFlows(unittest.TestCase):
                 self.run_installer(self.installer(t, 'restore-android'))
                 self.assertEqual(t.table, before)
 
+    def test_restore_android_refuses_a_backup_from_before_an_android_update(self):
+        """The old boot images do not start the updated system, and macOS would be gone (#970)."""
+        def updated(parts):  # the active slot changed: the pair has its type GUIDs the other way round
+            parts[5], parts[6] = replace(parts[5], kind=parts[6].kind), replace(parts[6], kind=parts[5].kind)
+
+        def other(parts):
+            parts[13] = replace(parts[13], guid='00000000-0000-4000-8000-000000000000')
+        for change, reason in ((updated, 'Android was updated after this backup'), (other, 'Protected partitions differ')):
+            with self.subTest(change.__name__):
+                t, _ = self.install('android-macos', self.tablet(name=change.__name__))
+                change(t.table.parts)
+                t.events.clear()
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.run_installer(self.installer(t, 'restore-android'))
+                self.assertEqual(t.events, [])
+
     def test_restore_android_stopped_after_the_triplet_runs_again(self):
         t, _ = self.install('macos')
         app = self.installer(t, 'restore-android')
