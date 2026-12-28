@@ -54,6 +54,7 @@
 #include "SensorsFaultObserve.h"
 #include <Sm8750AdspContract.h>
 #include <Sm8750PowerContract.h>
+#include <Sm8750SensorsContract.h>
 #include "SensorsWatch.h"
 #include "SensorsColour.h"
 extern "C" {
@@ -401,6 +402,7 @@ int partitionRead(void *context, uint64_t offset, void *to, size_t length)
 
 uint8_t *gPack;
 uint32_t gPackBytes, gPackBits;
+SspPack gPackTable;
 volatile int32_t gPackState = -1;   // -1 not yet, else SL_*
 char gPackText[160] = "not read";
 
@@ -433,13 +435,12 @@ void loadPack()
     } else if (!(gPack = static_cast<uint8_t *>(IOMallocData(f.size)))) {
       rc = SL_READ;
     } else {
-      SspPack table;
       uint32_t size = 0;
-      rc = sl_load(volume, SL_PATH, gPack, f.size, &size, &table);
+      rc = sl_load(volume, SL_PATH, gPack, f.size, &size, &gPackTable);
       if (rc == SL_OK) {
         gPackBytes = size;
-        gPackBits = sl_contents(&table);
-        snprintf(gPackText, sizeof gPackText, "ok: %u entries, %u bytes;%s%s%s%s; from the ESP", table.count, gPackBytes,
+        gPackBits = sl_contents(&gPackTable);
+        snprintf(gPackText, sizeof gPackText, "ok: %u entries, %u bytes;%s%s%s%s; from the ESP", gPackTable.count, gPackBytes,
                  gPackBits & SL_HAS_REG_CONFIG ? " sns_reg_config" : " NO sns_reg_config",
                  gPackBits & SL_HAS_JSON_LIST ? " json.lst" : " NO json.lst",
                  gPackBits & SL_HAS_REGISTRY ? " registry" : " NO registry (stock defaults)",
@@ -774,6 +775,18 @@ void fileServiceStopped()
 }
 
 }  // namespace
+
+extern "C" bool sm8750_sensors_file(const char *path, const uint8_t **bytes, uint32_t *size)
+{
+  if (__atomic_load_n(&gPackState, __ATOMIC_ACQUIRE) != SL_OK) return false;
+  const int index = ssp_find(&gPackTable, path);
+  SspEntry file;
+  if (index < 0) return false;
+  ssp_entry(&gPackTable, uint32_t(index), &file);
+  *bytes = gPack + file.offset;
+  *size = uint32_t(file.size);
+  return !(file.flags & SSP_DIRECTORY);
+}
 
 OSDefineMetaClassAndStructors(Sm8750AlsService, IOHIDEventService)
 
