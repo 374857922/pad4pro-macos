@@ -10,11 +10,16 @@ lines = ['// SPDX-License-Identifier: BSD-2-Clause-Patent', '#pragma once']
 audio = board['audio']
 for key in ('tlmm', 'smmu', 'smmu_size', 'link_slots', 'sample_rate', 'slot_width'):
     lines.append(f'#define ERHAI_AUDIO_{key.upper()} {audio[key]:#x}U')
-# Only some boards have these: 0 is a TDM link, and the profile's own attenuation.
-for key in ('i2s_line', 'amp_attenuation'):
-    lines.append(f'#define ERHAI_AUDIO_{key.upper()} {audio.get(key, 0):#x}U')
+lines.append(f'#define ERHAI_AUDIO_I2S_LINE {audio.get("i2s_line", 0):#x}U')   # 0: a TDM link
+# The protection in the DSP: without it no line comes back and nothing is held down.
+protection = audio.get('protection', {'feedback_line': 0, 'resistance': [0, 0], 'hold_db': 0})
+least, most = protection['resistance']
+for key, value in (('FEEDBACK_LINE', protection['feedback_line']), ('RESISTANCE_MIN', least), ('RESISTANCE_MAX', most)):
+    lines.append(f'#define ERHAI_AUDIO_{key} {value:#x}U')
+lines.append(f'#define ERHAI_AUDIO_HOLD_Q15 {round(32768 * 10 ** (-protection["hold_db"] / 20))}')
 def array(key, values):
     lines.append(f'static const unsigned {key}[] = {{' + ', '.join(hex(v) for v in values) + '};')
+array('erhai_amp_attenuation', audio.get('amp_attenuation', [0] * sum(map(len, audio['amp_channels']))))
 array('erhai_speaker_mix', audio['speaker_mix'])
 array('erhai_speaker_route', [v for row in audio['speaker_route'] for v in row])
 array('erhai_link_pins', audio['link_pins'])

@@ -18,6 +18,7 @@ struct AmpChip {
     unsigned feedbackRegister, feedback;   // current and voltage sense on the link's data line in; 0: left off
     unsigned ready, boosted;               // kAmpStatus before and after the power stage is on, read up to `reads` times 2 ms apart
     unsigned reads;
+    unsigned voltageOffset;                // register whose low byte is the voltage sense's zero, signed, in half steps; 0: none
     bool (*preset)(unsigned n);            // the stock Music profile, powered down and muted
     bool (*configure)(unsigned n);         // the link's format, where the profile does not hold it
     bool (*started)(unsigned n);           // once the power stage is on

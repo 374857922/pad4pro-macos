@@ -42,16 +42,23 @@ extern "C" {
 #define AR_MOD_PCM_ENC 0x07001004u
 #define AR_MOD_PCM_DEC 0x07001005u
 #define AR_MOD_I2S_SINK 0x0700100Au
+#define AR_MOD_I2S_SOURCE 0x0700100Bu
 #define AR_MOD_TDM_SINK 0x0700100Eu
 #define AR_MOD_MFC 0x07001015u
 #define AR_MOD_LOG 0x0700101Au
 #define AR_MOD_CODEC_DMA_SOURCE 0x07001024u
 #define AR_MOD_DP_SINK 0x07001069u
+/* Awinic's speaker protection, built into the DSP's firmware: the tuning, the protection, and what hands it the amplifiers' current
+ * and voltage. */
+#define AR_MOD_AW_TUNING 0x10013d02u
+#define AR_MOD_AW_PROTECTION 0x10013d01u
+#define AR_MOD_AW_FEEDBACK 0x10013d00u
 
 /* piano's subgraphs and the instance ids the topology gives their modules. */
 #define AR_SG_PLAY 0x4001u
 #define AR_SG_CAPTURE 0x4003u
 #define AR_SG_SPEAKER 0x4010u
+#define AR_SG_FEEDBACK 0x4012u
 #define AR_SG_MIC 0x4009u
 #define AR_IID_PLAY_SHMEM 0x6001u
 #define AR_IID_PLAY_DEC 0x6002u
@@ -60,6 +67,10 @@ extern "C" {
 #define AR_IID_SPK_LOG 0x6100u
 #define AR_IID_SPK_MFC 0x6101u
 #define AR_IID_SPK_LINK 0x6102u
+#define AR_IID_SPK_TUNING 0x6103u
+#define AR_IID_SPK_PROTECTION 0x6104u
+#define AR_IID_SPK_FEEDBACK_LINK 0x6105u
+#define AR_IID_SPK_FEEDBACK 0x6106u
 #define AR_IID_CAP_LOG 0x6020u
 #define AR_IID_CAP_MFC 0x6021u
 #define AR_IID_CAP_CNV 0x6022u
@@ -94,6 +105,7 @@ typedef struct {
  * and which LPAIF interface it is. */
 typedef struct {
     uint32_t i2s_line;       /* AudioReach's data line, 1 for SD0; 0: TDM */
+    uint32_t feedback_line;  /* the line the amplifiers' current and voltage come back on */
     uint32_t lpaif_type;     /* 0 LPAIF */
     uint32_t intf_idx;       /* 1 secondary */
     uint16_t sync_src;       /* 1 internal (the SoC drives bit clock and frame sync) */
@@ -112,7 +124,8 @@ unsigned ar_channel_map(unsigned channels, uint8_t map[8]);
 
 /* Each builder writes one complete GPR packet into out (capacity bytes) and returns its size, or 0 when it does not fit.
  * port: the GPR port the answers come back to; token: echoed in the answer. */
-uint32_t ar_open_playback_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArPlayback *g);
+/* protection: the speaker's sink behind the tuning and the protection. */
+uint32_t ar_open_playback_device(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArPlayback *g, int protection);
 uint32_t ar_config_device_logger(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArPlayback *g);
 /* f: the device's format (the speaker's slots: 48000, 32, 4); the MFC's output channel map is the default map of f->channels. The
  * speaker's has the board's mix too. */
@@ -121,6 +134,28 @@ uint32_t ar_config_playback_mfc(uint8_t *out, uint32_t capacity, uint32_t port, 
 uint32_t ar_config_speaker_link(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArLink *t, const ArFormat *f);
 /* The DisplayPort sink on the link's one stream, its endpoint's media format (f, two channels) and frame size factor, in one packet. */
 uint32_t ar_config_display_sink(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArFormat *f);
+
+/* The feedback graph, opened after the protected speaker device: the link's data line in, and the module whose control link to the
+ * protection is made here, once. */
+uint32_t ar_open_speaker_feedback(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token);
+/* Each slot of t is 16 bits of current and 16 of voltage. */
+uint32_t ar_config_feedback_link(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArLink *t);
+/* Parameter blocks in mapped memory (address: ar_dsp_address), for what one packet does not hold. */
+uint32_t ar_config_shared(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, uint64_t address, uint32_t handle, uint32_t bytes);
+/* What the protection must know of one unit, by channel. */
+#define AR_SPEAKERS 2u
+typedef struct {
+    uint32_t resistance[AR_SPEAKERS];     /* of the voice coil at rest, milliohm */
+    uint32_t resonance[AR_SPEAKERS];      /* Hz */
+    int32_t voltage_offset[AR_SPEAKERS];  /* the amplifier's voltage sense at zero, as the DSP takes it */
+} ArSpeakerUnit;
+uint32_t ar_config_speaker_unit(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArSpeakerUnit *u);
+/* The protection's own state by channel, word 0 the resistance it measures in ohm * 4096. It refuses the question while no feedback
+ * arrives. The answer: 0, or -1 for a refusal or another packet. */
+#define AR_SPEAKER_STATE_WORDS 6u
+uint32_t ar_get_speaker_state(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token);
+int ar_speaker_state(const uint8_t *in, uint32_t length, int32_t state[AR_SPEAKERS][AR_SPEAKER_STATE_WORDS]);
+
 uint32_t ar_open_playback_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArPlayback *g);
 /* The decoder's (interleaved) and the converter's (deinterleaved unpacked) output formats. */
 uint32_t ar_config_playback_stream(uint8_t *out, uint32_t capacity, uint32_t port, uint32_t token, const ArPlayback *g, const ArFormat *f);

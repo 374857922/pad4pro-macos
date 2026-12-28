@@ -47,7 +47,7 @@ int main(void)
     GprPacket p;
 
     /* ---- the speaker device graph: LOG -> MFC -> TDM sink; subgraph TX, playback, low latency; container at the stream position. */
-    uint32_t n = ar_open_playback_device(b, sizeof b, AR_PORT_APM, 7, &ar_speaker);
+    uint32_t n = ar_open_playback_device(b, sizeof b, AR_PORT_APM, 7, &ar_speaker, 0);
     CHECK(n && gpr_decode(b, n, &p) == GprOk && p.opcode == AR_OP_GRAPH_OPEN && p.dst_port == AR_APM_IID && p.src_port == 1 && p.token == 7);
     CHECK(p.dst_domain == GPR_DOMAIN_ADSP && p.src_domain == GPR_DOMAIN_APPS);
     CHECK(blocks(b, n, iid, id, off, sz, 8) == 5);
@@ -107,6 +107,59 @@ int main(void)
     CHECK(le32(b + off[0]) == 0 && le32(b + off[0] + 4) == 1 && le16(b + off[0] + 8) == 2 && le16(b + off[0] + 10) == 1);
     CHECK(id[1] == 0x08001017 && le16(b + off[1] + 4) == 32 && le16(b + off[1] + 6) == 2 && id[2] == 0x08001018);
 
+    /* ---- the protection: its two modules before the sink, 24 bits in the same slots; the feedback graph with the control link; the
+     * library's parameters by reference, the unit's own in one packet; its state. */
+    n = ar_open_playback_device(b, sizeof b, AR_PORT_APM, 7, &ar_speaker, 1);
+    CHECK(n && blocks(b, n, iid, id, off, sz, 8) == 5 && le32(b + off[2] + 12) == 5 && le32(b + off[4]) == 4);
+    CHECK(le32(b + off[2] + 32) == 0x10013d02 && le32(b + off[2] + 36) == AR_IID_SPK_TUNING);
+    CHECK(le32(b + off[2] + 40) == 0x10013d01 && le32(b + off[2] + 44) == AR_IID_SPK_PROTECTION && le32(b + off[2] + 52) == AR_IID_SPK_LINK);
+    link_at(b, off[4], 1, AR_IID_SPK_MFC, AR_IID_SPK_TUNING);
+    link_at(b, off[4], 2, AR_IID_SPK_TUNING, AR_IID_SPK_PROTECTION);
+    link_at(b, off[4], 3, AR_IID_SPK_PROTECTION, AR_IID_SPK_LINK);
+    const ArFormat tuned = {48000, 24, 2};
+    n = ar_config_speaker_link(b, sizeof b, AR_PORT_APM, 9, &i2s, &tuned);
+    CHECK(n && blocks(b, n, iid, id, off, sz, 8) == 3 && le16(b + off[1] + 4) == 24);
+    n = ar_open_speaker_feedback(b, sizeof b, AR_PORT_APM, 7);
+    CHECK(n && blocks(b, n, iid, id, off, sz, 8) == 6 && le32(b + off[0] + 4) == AR_SG_FEEDBACK && le32(b + off[2] + 12) == 2);
+    CHECK(le32(b + off[2] + 16) == 0x0700100B && le32(b + off[2] + 24) == 0x10013d00);
+    link_at(b, off[4], 0, AR_IID_SPK_FEEDBACK_LINK, AR_IID_SPK_FEEDBACK);
+    static const uint32_t control[] = {1, AR_IID_SPK_PROTECTION, 0x80000000, AR_IID_SPK_FEEDBACK, 0x80000000, 2, 0x08001062, 8, 1, 0x08001231, 0x0800136f, 4, 1};
+    CHECK(id[5] == 0x08001061 && sz[5] == sizeof control + 4);
+    for (unsigned i = 0; i < sizeof control / 4; ++i) CHECK(le32(b + off[5] + 4 * i) == control[i]);
+    CHECK(ar_config_feedback_link(b, sizeof b, AR_PORT_APM, 9, &i2s) == 0);   /* a link nothing comes back on */
+    ArLink back = i2s; back.feedback_line = 1;
+    n = ar_config_feedback_link(b, sizeof b, AR_PORT_APM, 9, &back);
+    CHECK(n && blocks(b, n, iid, id, off, sz, 8) == 3 && iid[0] == AR_IID_SPK_FEEDBACK_LINK && le16(b + off[0] + 8) == 1 && le16(b + off[1] + 4) == 32);
+    n = ar_config_shared(b, sizeof b, AR_PORT_APM, 9, 0x140007800ull, 0x77, 23776);
+    CHECK(gpr_decode(b, n, &p) == GprOk && p.opcode == AR_OP_SET_CFG && p.payload_bytes == 16);
+    CHECK(le32(p.payload) == 0x40007800 && le32(p.payload + 4) == 1 && le32(p.payload + 8) == 0x77 && le32(p.payload + 12) == 23776);
+    const ArSpeakerUnit speakers = {{6000, 6100}, {750, 760}, {4, -6}};
+    n = ar_config_speaker_unit(b, sizeof b, AR_PORT_APM, 9, &speakers);
+    CHECK(n && blocks(b, n, iid, id, off, sz, 8) == 2 && iid[0] == AR_IID_SPK_PROTECTION && id[0] == 0x10013d4d && sz[0] == 48 && id[1] == 0x10013d37 && sz[1] == 48);
+    CHECK(!le32(b + off[0]) && le32(b + off[0] + 4) == 24576 && le32(b + off[0] + 8) == 750 << 12 && le32(b + off[0] + 24) == 1 && le32(b + off[0] + 28) == 24985);
+    uint32_t sum = 0;
+    for (unsigned i = 4; i < 48; ++i) sum += b[off[1] + i];
+    CHECK(le32(b + off[1]) == sum && le32(b + off[1] + 4) == 0x10000000 && le32(b + off[1] + 12) == 31 && le32(b + off[1] + 20) == 2);
+    CHECK(le32(b + off[1] + 40) == 4 && le32(b + off[1] + 44) == (uint32_t)-6);
+    n = ar_get_speaker_state(b, sizeof b, AR_PORT_APM, 9);
+    CHECK(n && blocks(b, n, iid, id, off, sz, 8) == 2 && id[0] == 0x10013d21 && id[1] == 0x10013d22 && sz[0] == 24 && sz[1] == 24);
+    CHECK(gpr_decode(b, n, &p) == GprOk && p.opcode == AR_OP_GET_CFG);
+    uint8_t answer[GPR_MAX_PACKET], state_payload[84] = {0};
+    int32_t state[AR_SPEAKERS][AR_SPEAKER_STATE_WORDS];
+    memcpy(state_payload + 4, p.payload + 16, 80);
+    state_payload[4 + 16] = 0x34; state_payload[4 + 40 + 16 + 20] = 0x12;
+    GprPacket reply = {.dst_domain = GPR_DOMAIN_APPS, .src_domain = GPR_DOMAIN_ADSP, .src_port = 1, .dst_port = 1, .token = 9, .opcode = AR_OP_RSP_GET_CFG};
+    n = gpr_encode(answer, sizeof answer, &reply, state_payload, sizeof state_payload);
+    CHECK(ar_speaker_state(answer, n, state) == 0 && state[0][0] == 0x34 && state[1][5] == 0x12 && !state[1][0]);
+    state_payload[4 + 40 + 12] = 1;   /* one channel refused */
+    n = gpr_encode(answer, sizeof answer, &reply, state_payload, sizeof state_payload);
+    CHECK(ar_speaker_state(answer, n, state) == -1);
+    state_payload[4 + 40 + 12] = 0; state_payload[0] = 2;   /* all of it */
+    n = gpr_encode(answer, sizeof answer, &reply, state_payload, sizeof state_payload);
+    CHECK(ar_speaker_state(answer, n, state) == -1);
+    n = gpr_encode(answer, sizeof answer, &reply, state_payload, 4);
+    CHECK(ar_speaker_state(answer, n, state) == -1);
+
     /* ---- the MFC: the slots' format and channel types, then board.toml's mix of the stream into the slots. */
     n = ar_config_playback_mfc(b, sizeof b, AR_PORT_APM, 10, &ar_speaker, &slots);
     CHECK(n && blocks(b, n, iid, id, off, sz, 8) == 2 && iid[0] == AR_IID_SPK_MFC && id[0] == 0x08001024 && sz[0] == 24);
@@ -148,7 +201,7 @@ int main(void)
     /* ---- the external display: the same graphs under other ids into the DisplayPort sink, 24 bits in the low part of 32 (Linux
      * audioreach.c, audioreach_display_port_set_media_format). */
     const ArFormat display = {48000, 24, 2};
-    n = ar_open_playback_device(b, sizeof b, AR_PORT_APM, 20, &ar_display);
+    n = ar_open_playback_device(b, sizeof b, AR_PORT_APM, 20, &ar_display, 0);
     CHECK(n && blocks(b, n, iid, id, off, sz, 8) == 5 && le32(b + off[0] + 4) == 0x4011 && le32(b + off[1] + 4) == 0x4011);
     CHECK(le32(b + off[2] + 32) == 0x07001069 && le32(b + off[2] + 36) == 0x6121);
     link_at(b, off[4], 0, 0x6120, 0x6122);

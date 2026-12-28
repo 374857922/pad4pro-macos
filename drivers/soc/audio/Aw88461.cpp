@@ -5,16 +5,17 @@
 #include "AwProfile.h"
 namespace erhai {
 namespace {
-constexpr unsigned kInterruptMask=3, kVolume=5, kAttenuation=0x3ff;
+constexpr unsigned kInterruptMask=3, kVolume=5, kAttenuation=0x3ff, kVoltageOffset=0x7a;
 constexpr unsigned kMute=1u<<15|1u<<8, kFeedback=1u<<13;
 constexpr unsigned kPllLocked=1, kClockStable=1u<<4, kBoostDone=1u<<9;
 bool preset(unsigned n) {
+    const unsigned least=erhai_amp_attenuation[erhai_amps[n].channel];
     for(auto entry:profile[erhai_amps[n].channel]) {
         unsigned value=entry.value;
         switch(entry.reg) {
         case kInterruptMask: value=0xffff; break;
         case kAmpControl: value=(value&~kFeedback)|kMute|kAmpPowerDown|kAmpStageDown; break;
-        case kVolume: if((value&kAttenuation)<ERHAI_AUDIO_AMP_ATTENUATION) value=(value&~kAttenuation)|ERHAI_AUDIO_AMP_ATTENUATION; break;
+        case kVolume: if((value&kAttenuation)<least) value=(value&~kAttenuation)|least; break;
         }
         if(!ampWrite(n,entry.reg,value)) return false;
     }
@@ -22,6 +23,6 @@ bool preset(unsigned n) {
 }
 }
 extern const AmpChip aw88461 = {
-    0x2308, kMute, 0, 0, kPllLocked|kClockStable, kPllLocked|kClockStable|kBoostDone, 50, preset, nullptr, nullptr,
+    0x2308, kMute, kAmpControl, kFeedback, kPllLocked|kClockStable, kPllLocked|kClockStable|kBoostDone, 50, kVoltageOffset, preset, nullptr, nullptr,
 };
 }

@@ -53,7 +53,7 @@ bool boost(unsigned n) {
 }
 extern const AmpChip aw88261 = {
     0x2113, 0x4100, AW88261_I2SCTRL3_REG, AW88261_I2STXEN_ENABLE_VALUE,
-    aw88261_ready, aw88261_ready, 10,   // aw88261_dev_check_sysst: 10 reads 2 ms apart
+    aw88261_ready, aw88261_ready, 10, 0,   // aw88261_dev_check_sysst: 10 reads 2 ms apart
     preset, configureTdm, boost,
 };
 }

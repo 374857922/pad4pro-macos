@@ -15,7 +15,9 @@ extern "C" {
 #endif
 
 typedef struct ArSeq ArSeq;
-/* A DSP command: writes the packet (token given) and returns its size, 0 when it cannot be built. */
+/* A DSP command: writes the packet (token given) and returns its size, 0 when it cannot be built (an undo: nothing to undo), or
+ * AR_BUILD_SKIP for a step this plan does without. */
+#define AR_BUILD_SKIP 0xffffffffu
 typedef uint32_t (*ArBuild)(const ArSeq *s, uint8_t *out, uint32_t capacity, uint32_t token);
 /* A local action: 0 done, else an error. */
 typedef int (*ArLocal)(const ArSeq *s);
@@ -51,6 +53,7 @@ struct ArSeq {
     unsigned done;           /* steps completed, forward */
     unsigned undo_next;      /* while unwinding: steps [0, undo_next) are still to undo */
     int dsp_down;            /* unwinding without the DSP: only local undos run */
+    int cleanup;             /* undoing what an earlier plan may have left */
     int timed_out_step;      /* the forward step that may have half run (no answer, a failed local action): undone too, or -1 */
     uint32_t pending_token, pending_opcode, pending_port;
     int pending_answer, pending_undo, local_pending;
@@ -91,6 +94,8 @@ typedef struct {
     uint64_t buffer_phys;    /* the period buffer: physical address (below 4 GiB, 4 KiB aligned) and size; mapped for the DSP as */
     uint32_t buffer_bytes;   /* ar_dsp_address(buffer_phys, stream_id) */
     uint32_t stream_id;      /* the DSP's SMMU stream for PCM buffers: 0x1001 */
+    const ArSpeakerUnit *protection;   /* the speaker's graph carries the protection, told these; null: without it */
+    uint32_t parameters_at, parameters_bytes;   /* its parameter blocks in the period buffer's mapping */
     void *owner;
     int (*sink_on)(void *owner);    /* the amplifiers or the link's sound; 0, an error or ArLocalPending */
     int (*sink_off)(void *owner);   /* must not fail silently: its error is counted, never stops the unwinding */
