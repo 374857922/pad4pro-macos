@@ -795,9 +795,26 @@ inline void withdrawClockVotes(UartState &u, const Hw &hw)
 }
 }  // namespace detail
 
+// portStopRx takes two FIFO snapshots. SE_HW_PARAM_1 has at most eight depth bits
+// (Linux geni-se.h, RX_FIFO_DEPTH_MSK_256_BYTES), and each word carries four bytes.
+constexpr size_t kSleepRxTail = 2 * UINT8_MAX * sizeof(uint32_t);
+
+inline void portReleaseRfr(Port &p)
+{
+  if (p.rawHave <= p.rawCap) detail::seWr(p, kUartManualRfr, 0, "RFR by the engine");
+}
+
+inline void portConsumeRaw(Port &p, size_t n)
+{
+  const bool held = p.rawHave > p.rawCap;
+  p.rawHave -= n;
+  if (held) portReleaseRfr(p);
+}
+
 // Parks QUP2 SE6 for system sleep while keeping WCN7860 powered (BT_EN high, rails held, b.up and
 // p.raw/p.baud intact; Linux qcom_geni_serial_suspend/deactivate, sm8750-erhai.dts default pins).
-inline int uartSuspend(Bringup &b, const Hw &hw)
+// rawBytes is the full size of the backing array, including kSleepRxTail, or zero for the decoder.
+inline int uartSuspend(Bringup &b, const Hw &hw, size_t rawBytes)
 {
   if (!hwUsable(hw)) return kBtArgument;
   UartState &u = b.uart;
@@ -807,7 +824,11 @@ inline int uartSuspend(Bringup &b, const Hw &hw)
     p.hw = &hw;
     detail::seWr(p, kUartManualRfr, kRfrManual | kRfrNotReady, "RFR held not ready");
     (void)portDrain(p, 100);  // 100 ms TX drain matching portSetBaud/portSetFlow and Linux qcom_geni_serial.c
-    portStopTx(p); portStopRx(p);
+    portStopTx(p);
+    const size_t limit = p.rawCap;
+    p.rawCap = rawBytes;
+    portStopRx(p);
+    p.rawCap = limit;
     hw.write(hw.ctx, kWinSe, kMIrqClear, hw.read(hw.ctx, kWinSe, kMIrqStatus), "clear the main sequencer's status");
     hw.write(hw.ctx, kWinSe, kSIrqClear, hw.read(hw.ctx, kWinSe, kSIrqStatus), "clear the secondary sequencer's status");
     hw.write(hw.ctx, kWinSe, kSeIrqEn, 0, "interrupt outputs off (polled)");
@@ -898,7 +919,8 @@ inline int uartResume(Bringup &b, const Hw &hw, const Options &o)
   }
   u.engineUp = true; p.baud = plan.clock.baud; p.flow = true;
   portStartRx(p);
-  detail::seWr(p, kUartManualRfr, 0, "RFR by the engine");
+  // Keep room for another park even if the reader has not consumed the previous tail.
+  portReleaseRfr(p);
   u.ios = hw.read(hw.ctx, kWinSe, kGeniIos);
   return u.error = kBtOk;
 }

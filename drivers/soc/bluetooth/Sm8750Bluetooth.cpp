@@ -1012,7 +1012,7 @@ int Sm8750Bluetooth::transportPower(void *context, bool enabled)
 namespace {
 // The owner retains bytes the tty cannot take. portPoll refuses to pop a FIFO
 // snapshot unless it fits here, including when portSend polls RX while waiting.
-uint8_t gStream[QBT_TTY_FIFO_BYTES];
+uint8_t gStream[QBT_TTY_FIFO_BYTES + kSleepRxTail];
 }
 
 void Sm8750Bluetooth::transportResult()
@@ -1020,7 +1020,7 @@ void Sm8750Bluetooth::transportResult()
   if (!fBootError) {
     const bool freshBringup = (gB.port.raw != gStream);
     gB.port.raw = gStream;
-    gB.port.rawCap = sizeof gStream;
+    gB.port.rawCap = QBT_TTY_FIFO_BYTES;
     // Reset shim/stream state only on a fresh bring-up so a repeated healthy power query keeps live LE handles intact.
     if (freshBringup) {
       gB.port.rawHave = 0;
@@ -1131,7 +1131,7 @@ void Sm8750Bluetooth::pump()
       });
       if (!taken) break;
       memmove(gStream, gStream + taken, p.rawHave - taken);
-      p.rawHave -= taken;
+      portConsumeRaw(p, taken);
       fObserved -= taken;
       drainShimRx();
     }
@@ -1458,7 +1458,7 @@ IOReturn Sm8750Bluetooth::setPowerState(unsigned long state, IOService *)
     }
     if (sleepMode(fTransport && !fBootError, gB.up, gB.power.high, gB.power.railsHeld, gB.port.baud) == SleepMode::kParkUart) {
       fUartIrq.mask(true);
-      const int rc = uartSuspend(gB, gHw);
+      const int rc = uartSuspend(gB, gHw, sizeof gStream);
       if (rc == kBtOk) {
         fSuspended = true;
         fUartSuspended = true;
