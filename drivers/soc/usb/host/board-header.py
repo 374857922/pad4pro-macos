@@ -22,6 +22,9 @@ def main():
         "RTC offset": (board.get("rtc", {}).get("sdam_offset"), 4),
         "restart reason": (board["boot"]["menu"]["reboot_reason_offset"], 1),
     }
+    force_gen1 = host.get("force_gen1", False)
+    if not isinstance(force_gen1, bool):
+        raise SystemExit(f"force_gen1 must be a boolean, got {force_gen1!r}")
     if trace and not 0x45 <= trace <= 0x7f - 3:
         raise SystemExit(f"trace_sdam_offset {trace:#x}: 4 bytes inside SDAM2 0x45..0x7f")
     for name, (first, count) in taken.items():
@@ -38,6 +41,7 @@ def main():
         f"constexpr uint16_t traceSdamPpid = {stage0['sdam_ppid']:#x};",
         f"constexpr uint8_t traceSdamOffset = {trace:#x};",
         f"constexpr uint16_t ponLogPpids[] = {{{', '.join(f'{v:#x}' for v in host['pon_log_ppids'])}}};",
+        f"constexpr bool forceGen1 = {'true' if force_gen1 else 'false'};",
         "}", "",
     ]))
 

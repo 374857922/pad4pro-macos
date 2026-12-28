@@ -118,7 +118,17 @@ class BoardDirectory(unittest.TestCase):
     def test_generated_headers_leave_the_sdam_alone(self):
         out = self.root / 'header.h'
         subprocess.run([sys.executable, REPO / 'drivers/soc/usb/host/board-header.py', self.board / 'board.toml', out], check=True)
-        self.assertIn('traceSdamOffset = 0x0;', out.read_text())
+        text = out.read_text()
+        self.assertIn('traceSdamOffset = 0x0;', text)
+        self.assertIn('forceGen1 = true;', text)
+        omitted = self.root / 'omitted-board.toml'
+        omitted.write_text(re.sub(r'(?m)^force_gen1\s*=.*\n', '', self.board.joinpath('board.toml').read_text()))
+        subprocess.run([sys.executable, REPO / 'drivers/soc/usb/host/board-header.py', omitted, out], check=True)
+        self.assertIn('forceGen1 = false;', out.read_text())
+        bad = self.root / 'bad-board.toml'
+        bad.write_text(re.sub(r'(?m)^force_gen1\s*=.*$', 'force_gen1 = "false"', self.board.joinpath('board.toml').read_text()))
+        r = subprocess.run([sys.executable, REPO / 'drivers/soc/usb/host/board-header.py', bad, out], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
 
     def test_the_desktop_is_the_board_s(self):
         toml = self.board / 'board.toml'

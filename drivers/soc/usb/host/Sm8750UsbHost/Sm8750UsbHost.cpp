@@ -193,7 +193,7 @@ bool KernelHal::voteRail(const char *name, uint32_t mv)
 
 bool hostSwitchLogged(SwitchResult &sw, bool usb3)
 {
-  sw = hostSwitch(gHal, usb3);
+  sw = hostSwitch(gHal, usb3, erhaiusb::forceGen1);
   const CoreWords &f = sw.found, &n = sw.now;
   note("host switch: GSNPSID %08x GVERSION %08x; found GCTL %08x (PRTCAPDIR %u) DCTL %08x (run/stop %u, halted %u in %u us) GEVNTSIZ "
        "%08x, override %u of 3, PIPE clock from %s; DCTL.CSFTRST %s in %u us, GCTL soft reset %s",
@@ -208,6 +208,9 @@ bool hostSwitchLogged(SwitchResult &sw, bool usb3)
   note("host switch: as Linux's host: GCTL clock gating %s%s, GUCTL1 %08x (RESUME_OPMODE_HS_HOST %u), GUSB2PHYCFG SUSPHY %u ENBLSLPM %u",
        (n.gctl & kGctlDsblClkGtng) ? "off" : "ON", sw.clockGatingOff ? " (turned off here)" : "", n.guctl1,
        (n.guctl1 & kGuctl1ResumeOpmodeHsHost) != 0, (n.gusb2 & kGusb2PhySusphy) != 0, (n.gusb2 & kGusb2PhyEnblslpm) != 0);
+  if (needsForceGen1(sw.gsnpsid, erhaiusb::forceGen1))
+    note("host switch: LLUCTL %08x->%08x (FORCE_GEN1 %u, %s)", f.lluctl, n.lluctl, (n.lluctl & kLluCtlForceGen1) != 0,
+         sw.forceGen1 ? "set here" : "already set");
   return sw.ok;
 }
 
@@ -219,6 +222,7 @@ void deviceRole(const SwitchResult &sw)
        "override restored %u; %u stores: %s",
        b.now.gctl, b.now.gusb2, b.now.gusb3, b.now.guctl1, b.now.qsHs, b.now.qsSs, b.gctlReset, b.overrideRestored,
        b.stores, b.ok ? "device role (Sm8750Dwc3's takeover programs the rest)" : b.why);
+  if (sw.forceGen1) note("back: LLUCTL %08x (FORCE_GEN1 cleared)", b.now.lluctl);
 }
 
 }  // namespace

@@ -83,6 +83,11 @@ trace_sdam_offset = 0x72
 # pmk8550 SDAM5 and SDAM6 (0x7400, 0x7500): the PMIC's PON log FIFO, read only (OnePlus sun-pmic-overlay.dtsi and
 # drivers/soc/qcom/pmic-pon-log.c; Gen3 PON has no reason registers, qpnp-power-on.c).
 pon_log_ppids = [0x074, 0x075]
+# Stock DT on OnePlus Pad 2 Pro (OPD2413 / erhai running OPD2415_17.0.0.103(EX01) firmware; same erhai platform)
+# sets /proc/device-tree/soc/ssusb@a600000/dwc3@a600000/maximum-speed = "super-speed" (ColorOS dmesg:
+# "Turn on host: FORCE_GEN1_MASK = 1"); linux-sm8750 @ e87020348141 drivers/usb/dwc3/core.c:1599-1609.
+# Upstream sm8750-erhai.dts:2402-2405 omits maximum-speed, so keep this scoped to board.toml.
+force_gen1 = true
 
 [display.panel]
 model = "CSOT XN242"
