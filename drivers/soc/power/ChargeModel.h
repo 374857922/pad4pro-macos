@@ -140,6 +140,7 @@ struct ChargeModel {
         const Write w = levers.pending;
         levers.inFlight = false;
         last = w; lastResult = result;
+        if (levers.pumped) { levers.pumped = false; return; }
         if (!result) {
             levers.applied[w.lever] = {true, w.value};
             if (w.lever == Aicl) supply.aiclDone = true;
@@ -267,6 +268,16 @@ struct ChargeModel {
             pendingOffline = !online;
         }
         planned = p;
+        return w;
+    }
+
+    // A pump session in the charger firmware writes through the same channel, when a decision left it free. The session
+    // keeps its own account of the answers.
+    Write take(const Write &w) {
+        if (!w.valid || levers.inFlight || levers.script.active()) return {};
+        levers.inFlight = levers.pumped = true;
+        levers.pending = w;
+        levers.scripted = pendingOffline = false;
         return w;
     }
 
