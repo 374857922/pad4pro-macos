@@ -7,7 +7,6 @@
 #include <stdint.h>
 #include "HidReports.h"
 #include "Sm8750Irq.h"
-#include "TouchRotation.h"
 #include <ErhaiInputBoard.h>
 
 namespace erhaibuttons {
@@ -37,31 +36,26 @@ inline uint8_t decodeKeys(uint8_t pon, uint8_t gpio)
   return uint8_t(power | volUp | volDown);
 }
 
-// The board's volume-up key is above volume-down with the panel's left edge up. In TouchRotation.h's
-// clockwise coordinates that puts it on the left at 0 degrees and below at 270.
+// The RESIN key is left at 0 degrees, then top, right and bottom as the panel turns clockwise (TouchRotation.h).
 struct VolumeKeys {
   static constexpr uint8_t both = kKeyVolumeUp | kKeyVolumeDown;
   bool swapped = false;
-  uint8_t releasePending = 0;
 
-  uint8_t usages(uint8_t volume) const
-  {
-    return swapped && volume && volume != both ? uint8_t(volume ^ both) : volume;
-  }
-
-  // Overlapping holds share one mapping. A turn must not release a held key and press its opposite.
   template <class Rotation>
-  uint8_t map(uint8_t down, uint8_t previous, uint8_t sent, Rotation rotation)
+  void latch(uint8_t down, uint8_t previous, Rotation rotation)
   {
     const uint8_t volume = down & both;
+    // Overlapping holds share the mapping so that a turn cannot reverse a held key.
     if (volume && !(volume & previous)) {
-      const uint64_t degrees = rotation();
-      if (degrees != UINT64_MAX) swapped = degrees == 0 || degrees == 270;
+      const uint32_t degrees = rotation();
+      swapped = degrees == 0 || degrees == 270;
     }
-    // After a turn or a failed key-up, a new press can reuse a usage still down in the last successful
-    // report. Lift just that usage until sent confirms its release, leaving the other key alone.
-    releasePending = uint8_t((releasePending | usages(volume & ~previous)) & sent);
-    return uint8_t((down & ~both) | (usages(volume) & ~releasePending));
+  }
+
+  uint8_t map(uint8_t down) const
+  {
+    const uint8_t volume = down & both;
+    return swapped && volume && volume != both ? uint8_t(down ^ both) : down;
   }
 };
 
