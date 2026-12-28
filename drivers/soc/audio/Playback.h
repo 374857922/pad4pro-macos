@@ -258,7 +258,7 @@ private:
             ar_seq_stop(&seq);
             setStreaming(false);
         }
-        uint32_t n=allowCommand?ar_seq_next(&seq,message,sizeof message):0;
+        uint32_t n=ar_seq_next(&seq,allowCommand?message:nullptr,sizeof message);
         if(n) {
             if(Env::send(message,n)) ar_seq_timeout(&seq);
             deadline=now+answerMs;

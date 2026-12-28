@@ -61,6 +61,7 @@ uint32_t ar_seq_next(ArSeq *s, uint8_t *out, uint32_t capacity)
                 s->done++;
                 continue;
             }
+            if (!out) return 0;
             const uint32_t token = s->token_base + s->done;
             const uint32_t n = st->build(s, out, capacity, token);
             if (!n) {fail(s, ArSeqErrBuild); continue;}
@@ -68,8 +69,11 @@ uint32_t ar_seq_next(ArSeq *s, uint8_t *out, uint32_t capacity)
         }
         if (s->state == ArSeqUnwinding) {
             if (!s->undo_next) {s->state = s->error ? ArSeqFailed : ArSeqDown; return 0;}
-            const unsigned i = --s->undo_next;
+            const unsigned i = s->undo_next - 1;
             const ArStep *st = &s->steps[i];
+            const int command = !st->undo_local && st->undo && !s->dsp_down;
+            if (command && !out) return 0;
+            s->undo_next = i;
             if (st->undo_local) {
                 int result = st->undo_local(s);
                 if (result == ArLocalPending) {s->undo_next++; return 0;}
@@ -77,7 +81,7 @@ uint32_t ar_seq_next(ArSeq *s, uint8_t *out, uint32_t capacity)
                 if (result) s->undo_errors++;
                 continue;
             }
-            if (!st->undo || s->dsp_down) continue;
+            if (!command) continue;
             const uint32_t token = s->token_base + UNDO_TOKEN + i;
             const uint32_t n = st->undo(s, out, capacity, token);
             if (!n) continue;   /* nothing to undo (e.g. no handle was ever returned) */

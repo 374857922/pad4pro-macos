@@ -479,9 +479,32 @@ static void testCaptureValidation(void)
     }
 }
 
+// The DSP owes another sequence an answer: nothing is sent, and what is not a command happens all the same.
+static void testHeld(void)
+{
+    ArSeq s;
+    setup(&s);
+    struct Dsp d = healthy();
+    CHECK(!ar_seq_next(&s, 0, 0) && s.state == ArSeqIdle && !s.done && !lines);
+    drive(&s, &d);
+    CHECK(s.state == ArSeqUp && lines == kSteps);
+    ar_seq_stop(&s);
+    for (int i = 0; i < 2; ++i) CHECK(!ar_seq_next(&s, 0, 0) && s.state == ArSeqUnwinding && owner.amps_off_calls == 1 && lines == kSteps + 1);
+    drive(&s, &d);
+    CHECK(s.state == ArSeqDown);
+    expect_unwind(kSteps, kSteps, 1);
+
+    setup(&s);
+    d = healthy();
+    drive(&s, &d);
+    ar_seq_abort(&s, ArSeqErrDspDown, 1);
+    CHECK(!ar_seq_next(&s, 0, 0) && s.state == ArSeqFailed && owner.amps_off_calls == 1);   // a dead DSP has no commands to wait for
+}
+
 int main(void)
 {
     testUpAndStop();
+    testHeld();
     testErrorAtEveryStep();
     testTimeoutAtEveryStep();
     testAmplifiersFail();

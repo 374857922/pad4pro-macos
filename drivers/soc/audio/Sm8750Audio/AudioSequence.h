@@ -61,7 +61,8 @@ struct ArSeq {
 
 void ar_seq_init(ArSeq *s, const ArStep *steps, unsigned count, uint32_t port, uint32_t prm_port, uint32_t token_base, void *context);
 /* Runs local steps inline and returns the next packet to send (the sequence then waits for its answer), or 0: waiting, up, down or
- * failed. Call again after every receive/timeout/abort/stop. */
+ * failed. Call again after every receive/timeout/abort/stop. Without a buffer, while the DSP still owes another sequence an answer,
+ * it stops before the next packet: the hardware never waits for the DSP. */
 uint32_t ar_seq_next(ArSeq *s, uint8_t *out, uint32_t capacity);
 /* A packet from the channel: ArSeqIgnored (not the awaited answer), ArSeqAdvanced, or ArSeqError (the sequence now unwinds). */
 int ar_seq_receive(ArSeq *s, const uint8_t *in, uint32_t length);

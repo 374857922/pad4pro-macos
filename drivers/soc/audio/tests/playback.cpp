@@ -24,6 +24,7 @@ static struct Dsp {
     unsigned inFlight = 0, handle = 0x70;
     uint32_t refuse = 0, refuseTokens = 0;               // this opcode of that playback, once
     uint32_t badWrite = 0;                               // the next WRITE_DONE to this port reports an error
+    bool stuck = false;                                  // nothing gets an answer
 
     static bool isDisplay(uint32_t token) { return token >= kDisplayTokens; }
     void reply(const GprPacket &q, uint32_t opcode, const void *payload, uint32_t bytes) {
@@ -39,6 +40,7 @@ static struct Dsp {
     void send(const uint8_t *bytes, unsigned size) {
         GprPacket q;
         CHECK(gpr_decode(bytes, size, &q) == GprOk);
+        if (stuck) return;
         if (q.opcode == AR_OP_WRITE) {
             const bool display = q.src_port == AR_PORT_DATA + 2;
             CHECK(isDisplay(q.token) == display && (le32(bytes + GPR_HEADER_BYTES) - 0x40000000) / (64 * 1024) == (display ? 2 : 0));
@@ -62,6 +64,11 @@ static struct Dsp {
             writes.pop_front();
             payloads[port].pop_front();
         }
+    }
+    void hang() {
+        queued.clear();
+        payloads.clear();
+        stuck = true;
     }
 } dsp;
 
@@ -100,7 +107,9 @@ struct Speaker : Route {
     static constexpr const char *kName = "speaker", *kTag = "", *kProperties = "Playback";
     static constexpr uint32_t kTokens = 0, kPort = AR_PORT_DATA;
     static constexpr unsigned kOffset = 0;
-    void plan(ArPlaybackPlan &p) { ar_speaker_defaults(&p); p.sink_on = p.sink_off = done; }
+    unsigned offs = 0;
+    static int off(void *self) { ++static_cast<Speaker *>(self)->offs; return 0; }
+    void plan(ArPlaybackPlan &p) { ar_speaker_defaults(&p); p.sink_on = done; p.sink_off = off; p.owner = this; }
     // The clock is held: no PRM command, which the model does not know.
     const ArStep *steps(bool, unsigned *n) { return ar_speaker_steps_held(1, 1, n); }
 };
@@ -288,6 +297,17 @@ static void testCleanupSilent() {
     CHECK(r.displayDevice.ready == 2);
 }
 
+// The DSP hangs with a command of the display: the speaker's amplifiers do not wait for that answer.
+static void testHangs() {
+    Rig r;
+    r.speaker.requestLocked(true);
+    r.turns(20);
+    dsp.hang();
+    r.display.requestLocked(true);
+    r.turns(51);
+    CHECK(r.display.commandPending() && r.speaker.route.offs == 1);
+}
+
 // The DSP restarted under both.
 static void testLost() {
     Rig r;
@@ -312,6 +332,7 @@ int main() {
     testPeriodError();
     testSilent();
     testCleanupSilent();
+    testHangs();
     testLost();
     puts("PASS playback");
 }
