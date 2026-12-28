@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb
-// Native dual SmartSens camera service and UserClient for SM8750.
+// Native camera service and UserClient for SM8750.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -14,6 +14,7 @@
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <Sm8750PowerContract.h>
+#include <Sm8750SensorsContract.h>
 #include "CameraPower.h"
 #include "CameraStream.h"
 #include "CameraRpmh.h"
@@ -500,10 +501,9 @@ void reportControllers(const Survey &s)
     note("mclk-cc: pll0 mode %08x op %x L %#x user %08x (%s); sleep branch %08x", m.pllMode, m.pllOpmode, m.pllL, m.pllUser,
          pllRunning(m.pllMode, m.pllOpmode) ? "RUNNING" : pllLocked(m.pllMode) ? "locked" : "off", m.sleep);
     for (unsigned i = 0; i < kMclkCount; ++i)
-      note("mclk%u: rcg %08x/%08x m %02x n %02x d %02x (source %u%s, %llu Hz from the XO) branch %08x (%s)%s", i, m.rcg[i].cmd,
+      note("mclk%u: rcg %08x/%08x m %02x n %02x d %02x (source %u%s, %llu Hz from the XO) branch %08x (%s)", i, m.rcg[i].cmd,
            m.rcg[i].cfg, m.rcg[i].m & 0xff, m.rcg[i].n & 0xff, m.rcg[i].d & 0xff, rcgSource(m.rcg[i].cfg),
-           m.rcg[i].rootOff ? ", root off" : "", (unsigned long long)m.rcg[i].hz, m.branch[i], branchWord(m.branch[i]),
-           i == 1 ? " <- rear (24 MHz in Linux)" : i == 4 ? " <- front (19.2 MHz)" : "");
+           m.rcg[i].rootOff ? ", root off" : "", (unsigned long long)m.rcg[i].hz, m.branch[i], branchWord(m.branch[i]));
   }
   for (unsigned i = 0; i < kBlockCount; ++i) {
     const BlockState &b = s.blocks[i];
@@ -528,9 +528,9 @@ class Ops {
     bool held;
     explicit SmmuGuard(Ops &) : guard(kTag), held(guard.held) {}
   };
-  bool rearReset(bool high) {
+  bool pmicReset(unsigned ppid, bool high) {
     if (!mapSpmi()) return false;
-    auto a = sm8750spmi::spmiFindApid(gIo, gArbiter, ERHAI_CAMERA_REAR_RESET_PPID);
+    auto a = sm8750spmi::spmiFindApid(gIo, gArbiter, ppid);
     if (a.apid < 0 || a.owner != 0) return false;
     Region channel = {};
     if (!mapRegion(channel, 0x0c500000ull + uint64_t(a.apid)*0x1000, 0x20)) return false;
@@ -571,7 +571,7 @@ class Ops {
       if (cmds[i].reg==kVrmEnable && !cmds[i].value) return -1;
     const uint32_t base = survey ? survey->rails[rail].address : 0;
     if (!base || !mapRsc()) {
-      note("rsc: %s: no RPMh address (or no DRV-2 mapping), nothing sent", kRails[rail].cmdDb);
+      note("rsc: %s: no RPMh address (or no DRV-2 mapping), nothing sent", kRails[rail].name);
       return -19;
     }
     VrmResult res;
@@ -587,7 +587,7 @@ class Ops {
       }
       at += size_t(written);
     }
-    note("rsc: %s (%#x): %s through TCS %d %s after %u ms", kRails[rail].cmdDb, base, line, res.tcs,
+    note("rsc: %s (%#x): %s through TCS %d %s after %u ms", kRails[rail].name, base, line, res.tcs,
          res.done ? "completed" : rc == -16 ? "NOT sent (no idle TCS)" : "NOT completed (left in flight, not used again)", res.waited);
     return rc;
   }
@@ -605,7 +605,7 @@ class Ops {
     r.mode = me[0];
     r.en = me[1];
     r.read = true;
-    note("rail %s (%s): status %02x %u mV mode %02x en %02x", kRails[rail].supply, kRails[rail].cmdDb, r.status, r.mv, r.mode, r.en);
+    note("rail %s: status %02x %u mV mode %02x en %02x", kRails[rail].name, r.status, r.mv, r.mode, r.en);
     return 0;
   }
   bool gccLock(bool take)
@@ -836,6 +836,13 @@ class Ops {
     gLiveMissed += missing;
     IOLockUnlock(gServeLock);
   }
+  // Lying flat, the device keeps the direction it had.
+  uint32_t liveTurn(const Sensor &s)
+  {
+    const int now = sm8750_sensors_edge();
+    if (now >= 0) edge = unsigned(now);
+    return uprightTurn(s, edge);
+  }
   void liveFrame(const uint8_t *buf, const StreamResult &r, uint64_t sequence, uint64_t sof, uint64_t missing)
   {
     const uint32_t bytes = r.frameBytes;
@@ -862,14 +869,14 @@ class Ops {
     if (gLiveStop) {
       gSlotState[slot] = slotFree;
     } else {
-      gSlots[slot] = describeLiveFrame(gLiveSensor, slot, r.width, r.height, bytes,
-          r.exposure, r.gain, sequence, sof, gLiveStatus.dropped);
+      gSlots[slot] = describeLiveFrame(*r.which, slot, r.width, r.height, bytes,
+          r.exposure, r.gain, sequence, sof, gLiveStatus.dropped, liveTurn(*r.which));
       // Unlock publishes both the metadata and completed payload. Wait acquires
       // the same lock before granting a lease.
       gSlotState[slot] = slotReady;
       gLiveStatus.state = kSm8750CameraStreaming;
       if (++gLiveStatus.produced == 1)
-        ::note("abi2 first RAW sensor=%u seq=%llu sof=%llu bytes=%u", gLiveSensor, (unsigned long long)sequence,
+        ::note("live: first RAW sensor=%u seq=%llu sof=%llu bytes=%u", gLiveSensor, (unsigned long long)sequence,
                (unsigned long long)sof, bytes);
       IOLockWakeup(gServeLock, &gLiveStatus, false);
     }
@@ -877,6 +884,7 @@ class Ops {
   }
   const Survey *survey = nullptr;
   bool gccHeld = false;
+  unsigned edge = 0;
 };
 
 IOLock *gSequenceLock;   // held while a sequence runs: a power transition waits for its power-down
@@ -942,7 +950,7 @@ IOService *Sm8750Camera::probe(IOService *provider, SInt32 *score)
 bool Sm8750Camera::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
-  note("start: Sm8750CameraUserClient live ABI 2");
+  note("start: Sm8750CameraUserClient live ABI 3");
   if (gCsidLine.attach(sm8750irq::intid(kCsidLite0Spi), true, csidInterrupt, nullptr) != kIOReturnSuccess) {
     note("no interrupt from the receiver (%#x); no camera", gCsidLine.result);
     return false;
@@ -982,7 +990,7 @@ void Sm8750Camera::run()
   serve();
 }
 
-// One live stream (ABI 2): power the sensor, stream into the two targets, hand frames to the client ring, power down.
+// One live stream: power the sensor, stream into the two targets, hand frames to the client ring, power down.
 void Sm8750Camera::serveLive(uint32_t sensor, uint32_t antiBandingHz)
 {
   IOLockLock(gSequenceLock);
@@ -992,18 +1000,19 @@ void Sm8750Camera::serveLive(uint32_t sensor, uint32_t antiBandingHz)
   IOLockUnlock(gServeLock);
   const StreamResult *result = nullptr;
   if (!cancelled) {
-    note("abi2 worker start sensor=%u antiBandingHz=%u", sensor, antiBandingHz);
+    note("live: worker start sensor=%u antiBandingHz=%u", sensor, antiBandingHz);
     renew(k.po);
     renew(k.o);
     k.o.live = true;
     k.o.antiBandingHz = validAntiBandingHz(antiBandingHz) ? antiBandingHz : 0u;
     k.ops.survey = &k.survey;
-    const Sensor which = sensor == kSm8750CameraRear ? Sensor::rear : Sensor::front;
     Session<Ops> &session = k.session.make(k.ops, k.po);
     Stream<Ops> &stream = k.stream.make(k.ops, session, k.o);
-    result = &stream.run(which, gLoader, gPmic, k.so, k.survey);
+    sm8750_sensors_want_edge(true);
+    result = &stream.run(*sensorAt(sensor), gLoader, gPmic, k.so, k.survey);
+    sm8750_sensors_want_edge(false);
   } else {
-    note("abi2 worker cancelled before hardware sensor=%u", sensor);
+    note("live: worker cancelled before hardware sensor=%u", sensor);
   }
   IOLockLock(gServeLock);
   gLiveStatus.cleanOff = !result || result->cleanOff;
@@ -1013,7 +1022,7 @@ void Sm8750Camera::serveLive(uint32_t sensor, uint32_t antiBandingHz)
   gLiveStatus.aeSamples = result ? result->aeCount : 0;
   gLiveStatus.state = !result || result->ok ? kSm8750CameraStopped : kSm8750CameraFailed;
   if (!gLiveStatus.cleanOff || gLiveStatus.guardFault || gLiveStatus.smmuFault) gHardwareUnsafe = true;
-  note("abi2 live stopped sensor=%u state=%u clean=%u guard=%u smmu=%#x frames=%llu drops=%llu paced=%llu ae=%u failedStep=%d "
+  note("live: stopped sensor=%u state=%u clean=%u guard=%u smmu=%#x frames=%llu drops=%llu paced=%llu ae=%u failedStep=%d "
        "sof=%u bufdone=%u missed=%llu slotfull=%llu drained=%u targets=%u passes=%u",
        sensor, gLiveStatus.state, gLiveStatus.cleanOff, gLiveStatus.guardFault, gLiveStatus.smmuFault,
        (unsigned long long)gLiveStatus.produced, (unsigned long long)gLiveStatus.dropped,
@@ -1097,7 +1106,7 @@ bool Sm8750CameraUserClient::initWithTask(task_t owningTask, void *securityToken
       return false;
     }
   }
-  if (!admin_) note("abi2 entitled role user client");
+  if (!admin_) note("live: entitled role user client");
 
   const bool initialized = IOUserClient::initWithTask(owningTask, securityToken, type, properties);
   if (initialized) owningTask_ = owningTask;
@@ -1168,17 +1177,18 @@ bool Sm8750CameraUserClient::waitForWake()
 
 IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args)
 {
-  if (args.version != kSm8750CameraLiveVersion || (args.sensor != kSm8750CameraRear && args.sensor != kSm8750CameraFront)) {
-    note("abi2 start failed sensor=%u step=arguments version=%u result=%#x", args.sensor, args.version, kIOReturnBadArgument);
+  if (args.version != kSm8750CameraLiveVersion) {
+    note("live: start failed sensor=%u step=arguments version=%u result=%#x", args.sensor, args.version, kIOReturnBadArgument);
     return kIOReturnBadArgument;
   }
+  if (!sensorAt(args.sensor)) return kIOReturnNoDevice;
   IOLockLock(gServeLock);
   if (!waitForWake()) {
     IOLockUnlock(gServeLock);
     return kIOReturnAborted;
   }
   if (token_ || gLiveActive || !gServing || gHardwareUnsafe) {
-    note("abi2 start failed sensor=%u step=arbitration token=%llu active=%u serving=%u unsafe=%u result=%#x",
+    note("live: start failed sensor=%u step=arbitration token=%llu active=%u serving=%u unsafe=%u result=%#x",
          args.sensor, (unsigned long long)token_, gLiveActive, gServing, gHardwareUnsafe, kIOReturnBusy);
     IOLockUnlock(gServeLock);
     return kIOReturnBusy;
@@ -1193,7 +1203,7 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
   auto *ring = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, options,
                                                           ringBytes, 1);
   if (!ring || !ring->getBytesNoCopy()) {
-    note("abi2 start failed sensor=%u step=%s bytes=%llu result=%#x", args.sensor, ring ? "ring-cpu-view" : "ring-alloc",
+    note("live: start failed sensor=%u step=%s bytes=%llu result=%#x", args.sensor, ring ? "ring-cpu-view" : "ring-alloc",
          (unsigned long long)ringBytes, kIOReturnNoMemory);
     if (ring) ring->release();
     return kIOReturnNoMemory;
@@ -1207,7 +1217,7 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
     return kIOReturnAborted;
   }
   if (token_ || gLiveActive || gHardwareUnsafe) {
-    note("abi2 start failed sensor=%u step=publish-arbitration token=%llu active=%u unsafe=%u result=%#x",
+    note("live: start failed sensor=%u step=publish-arbitration token=%llu active=%u unsafe=%u result=%#x",
          args.sensor, (unsigned long long)token_, gLiveActive, gHardwareUnsafe, kIOReturnBusy);
     IOLockUnlock(gServeLock);
     ring->release();
@@ -1230,7 +1240,7 @@ IOReturn Sm8750CameraUserClient::startLive(const Sm8750CameraLiveStartArgs &args
   for (auto &state : gSlotState) state = slotFree;
   gLiveStop = false;
   gLiveActive = true;
-  note("abi2 ring ready sensor=%u bytes=%llu alignment=runtime-page token=%llu", args.sensor, (unsigned long long)ringBytes,
+  note("live: ring ready sensor=%u bytes=%llu alignment=runtime-page token=%llu", args.sensor, (unsigned long long)ringBytes,
        (unsigned long long)token_);
   IOLockWakeup(gServeLock, &gLiveActive, false);
   IOLockUnlock(gServeLock);
@@ -1244,7 +1254,7 @@ IOReturn Sm8750CameraUserClient::liveLens(const Sm8750CameraLiveLensArgs &args, 
   IOLockLock(gServeLock);
   IOReturn rc = kIOReturnSuccess;
   if (closed_ || !token_ || token_ != gLiveToken || !gLiveActive || gLiveStop) rc = kIOReturnNotOpen;
-  else if (gLiveSensor != kSm8750CameraRear) rc = kIOReturnUnsupported;
+  else if (!sensorAt(gLiveSensor)->lens.address) rc = kIOReturnUnsupported;
   const bool move = !rc && args.position != kSm8750CameraLensKeep;
   if (move) gLensWanted = args.position;
   if (!rc) memcpy(out, &gLens, sizeof gLens);
@@ -1257,7 +1267,7 @@ IOReturn Sm8750CameraUserClient::liveMethod(uint32_t selector, IOExternalMethodA
 {
   if (selector == kSm8750CameraLiveStart) {
     if (!a->structureInput || a->structureInputSize != sizeof(Sm8750CameraLiveStartArgs) || a->structureOutputSize) {
-      note("abi2 start failed step=method-layout input=%u output=%u result=%#x", a->structureInputSize, a->structureOutputSize,
+      note("live: start failed step=method-layout input=%u output=%u result=%#x", a->structureInputSize, a->structureOutputSize,
            kIOReturnBadArgument);
       return kIOReturnBadArgument;
     }

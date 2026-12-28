@@ -8,7 +8,7 @@
  *          lid is open. Each sample (event 1025) carries calibrated lux as a float, rounded to integer lux via sfx_lux(bits, 1000):
  *          "ambient_light" in data[0]; "rgb" in data[9], with the colour temperature the hub computed in data[0].
  *   accel  the default "accel" sensor streaming at 10 Hz (request 513 {sample_rate}), wanted while the rotation agent reads the edge,
- *          the display is on and the keyboard cover is detached. Each sample (event 1025, data[0..2] = m/s^2) goes through
+ *          the display is on and the keyboard cover is detached, or while a camera streams. Each sample (event 1025, data[0..2] = m/s^2) goes through
  *          ps_accel_sample (SensorsFixed's axis map, SensorsOrient's state machine) into the output edge (ps_edge_of).
  *   Both are switched off with message 10 (disable, no payload). The stream's request goes to its sensor's SUID (the level-3 list,
  *   SensorsClient.h, found it); every request goes out only with the guard's token (SensorsGuard.h's sg_may_request) and every
@@ -89,7 +89,7 @@ typedef struct {
     int display;                         /* NativeGopDisplay's sm8750-display-power: 1 on, 0 off, -1 unknown (counts as on) */
     int lid;                             /* ErhaiKeyboard's erhai-keyboard-hall: 1 open, 0 closed, -1 unknown (counts as open) */
     int attached;                        /* ErhaiKeyboard's erhai-keyboard-attached: 1 attached, anything else detached */
-    int accel_with_cover;                /* explicit bench acquisition only; the glue requires a forced consumer */
+    int accel_always;                    /* a consumer of the edge whatever the display and the cover do: a streaming camera, the bench */
 } SsConditions;
 
 typedef struct {
@@ -161,7 +161,7 @@ int ss_lux_valid(uint32_t bits);
 /* The level-4 ambient light gate: consumer, display on, and lid not closed. */
 int ss_light_wanted(const SsConditions *c);
 const char *ss_light_blocker(const SsConditions *c);
-/* The level-4 accelerometer gate: consumer, display on, and MCU cover detached (or explicit bench acquisition). */
+/* The level-4 accelerometer gate: the rotation agent while the display is on and the cover detached, or accel_always. */
 int ss_accel_wanted(const SsConditions *c);
 /* The actual condition holding acquisition, or null when wanted. Sleep/guard are applied separately. */
 const char *ss_accel_blocker(const SsConditions *c);

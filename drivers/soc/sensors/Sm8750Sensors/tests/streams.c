@@ -367,12 +367,10 @@ static void test_accel_gate_contract(void)
     CHECK(ss_accel_wanted(&c));
     c.attached = 1; CHECK(!ss_accel_wanted(&c));
     CHECK(!strcmp(ss_accel_blocker(&c), "cover attached"));
-    c.accel_with_cover = 1; CHECK(ss_accel_wanted(&c));
     c.display = 0; CHECK(!ss_accel_wanted(&c) && !strcmp(ss_accel_blocker(&c), "display off"));
-    c.display = 1; c.accel_consumer = 0;
-    CHECK(!ss_accel_wanted(&c) && !strcmp(ss_accel_blocker(&c), "no consumer"));
-    c.accel_consumer = 1; c.accel_with_cover = 0;
-    c.attached = 0; c.display = 0; CHECK(!ss_accel_wanted(&c));
+    c.accel_consumer = 0; CHECK(!ss_accel_wanted(&c) && !strcmp(ss_accel_blocker(&c), "no consumer"));
+    c.accel_always = 1; CHECK(ss_accel_wanted(&c) && !ss_accel_blocker(&c));
+    c.accel_always = 0; c.accel_consumer = 1; c.attached = 0; CHECK(!ss_accel_wanted(&c));
     c.display = 1; c.accel_consumer = 0; CHECK(!ss_accel_wanted(&c));
     CHECK(!ss_accel_wanted(NULL));
 }
@@ -688,7 +686,7 @@ static void test_accel(void)
 }
 
 // ---------------------------------------------------------------- the guard
-static void test_accel_cover_acquisition(void)
+static void test_accel_always(void)
 {
     SsConfig cfg;
     ss_defaults(&cfg);
@@ -697,11 +695,11 @@ static void test_accel_cover_acquisition(void)
     conditions(0, 1, 1, 1, 1);
     run(600);
     CHECK(hub[SS_ACCEL].requests == 0);         // production cover gate remains the default
-    cond.accel_with_cover = 1;
+    cond.accel_always = 1;                      // a camera streams
     ss_conditions(&eng, &cond);
     allow = 0;
     run(600);
-    CHECK(hub[SS_ACCEL].requests == 0);         // diagnostic acquisition still requires a guard token
+    CHECK(hub[SS_ACCEL].requests == 0);         // it still requires a guard token
     allow = 1;
     hold_pose(0, 9.81f, 0, 600);
     CHECK(cond.attached == 1 && eng.cond.attached == 1 && eng.ch[SS_ACCEL].samples > 0);
@@ -712,27 +710,19 @@ static void test_accel_cover_acquisition(void)
     ss_sleep(&eng, 0);
     run(600);
     CHECK(hub[SS_ACCEL].enabled && out.edge == PS_EDGE_LEFT);
-    cond.display = 0;
+    cond.display = 0; cond.accel_consumer = 0;
+    ss_conditions(&eng, &cond);
+    hold_pose(9.81f, 0, 0, 1500);
+    CHECK(hub[SS_ACCEL].enabled && out.edge != PS_EDGE_LEFT && out.edge != PS_EDGE_NONE);   // turned with the display off
+    cond.display = 1; cond.accel_consumer = 1; cond.accel_always = 0;
     ss_conditions(&eng, &cond);
     run(200);
     CHECK(!hub[SS_ACCEL].enabled && out.edge == PS_EDGE_NONE);
-    cond.display = 1; cond.accel_consumer = 0;
-    ss_conditions(&eng, &cond);
-    run(600);
-    CHECK(!hub[SS_ACCEL].enabled);
-    cond.accel_consumer = 1;
-    ss_conditions(&eng, &cond);
-    run(600);
-    CHECK(hub[SS_ACCEL].enabled);
-    cond.accel_with_cover = 0;
-    ss_conditions(&eng, &cond);
-    run(200);
-    CHECK(!hub[SS_ACCEL].enabled && out.edge == PS_EDGE_NONE);
-    cond.accel_with_cover = 1;
+    cond.accel_always = 1;
     ss_conditions(&eng, &cond);
     run(600);
     CHECK(clean() == 0 && results_bad == 0 && hub[SS_LIGHT].requests == 0);
-    printf("PASS attached-cover bench acquisition: real cover retained, 513/1025/edge, default cover gate, guard, sleep, display and consumer\n");
+    printf("PASS a consumer that always needs the edge: cover and display do not stop it, the guard and sleep do\n");
 }
 
 static void test_guard(void)
@@ -1058,7 +1048,7 @@ int main(int argc, char **argv)
     test_light_cycles();
     test_accel_gate_contract();
     test_accel();
-    test_accel_cover_acquisition();
+    test_accel_always();
     test_guard();
     test_sleep();
     test_service();

@@ -507,7 +507,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.panel] active edit')
 
         # 4. Changing [camera] affects camera, not graphics/torch/dp.
-        board_path.write_text(original.replace('rear_link_hz = 600000000', 'rear_link_hz = 500000000'))
+        board_path.write_text(original.replace('mclk_gpio = 90', 'mclk_gpio = 91'))
         s = snap()
         self.assertNotEqual(s['camera'], base['camera'])
         for k in ('graphics', 'torch', 'dp', 'thermal'):
@@ -874,6 +874,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'userland/abi-probe/erhai-abi-probe.c',
             'userland/video-service/build.py',
             'drivers/soc/camera/Sm8750CameraABI.h',
+            'drivers/board/erhai/camera/CameraOptics.h',
             'drivers/soc/video/vt/Sm8750VideoCaps.h',
             'drivers/soc/video/vt/Sm8750VideoVTContract.h',
         ):

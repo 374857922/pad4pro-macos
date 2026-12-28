@@ -356,7 +356,7 @@ def extra_driver(name):
     camera = DRIVERS / 'soc/camera'
     stage_common_headers()
     run(sys.executable, camera / 'board-header.py', BOARD['TOML'], INCLUDE / 'ErhaiCameraBoard.h')
-    compile_driver('Sm8750Camera', [camera / 'Sm8750Camera.cpp'], [camera, INCLUDE],
+    compile_driver('Sm8750Camera', [camera / 'Sm8750Camera.cpp'], [camera, BOARD['DRIVERS'] / 'camera', INCLUDE],
                    ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=camera / 'Sm8750Camera.json')
 
 
