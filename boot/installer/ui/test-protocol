@@ -60,7 +60,7 @@ def main():
         dict(welcome_installed, installed=dict(welcome_installed['installed'], boot=boot)),
         {'tap': '默认系统'}, {'tap': '点选即保存'}, {'tap': 'macOS'}, {'tap': 'Ubuntu'}, {'tap': 'Android'},
         dict(welcome_installed, installed=dict(welcome_installed['installed'], boot=dict(boot, default='android', saved=True))),
-        {'tap': '已保存'}, {'tap': '立即重启'},
+        {'tap': '已保存'}, {'tap': '立即重启'}, {'tap': '正在重启…'},
         welcome_installed, {'tap': '检查新版本'},
         *(step for m, label in zip(checks, ('正在检查新版本…', '当前已是最新版本 (0.14.0)',
                                             '无法检查更新：<urlopen error [Errno 101] Network unreachable>'))
@@ -98,14 +98,14 @@ def main():
         {'screen': 'progress', 'percent': 10, 'eta_s': None, 'steps': [
             {'id': 'download', 'state': 'active', 'done_bytes': 1, 'total_bytes': 2, 'rate_bps': None}]},
         {'tap': '更换网络或代理'},
-        {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'wait': 2500},
-        {'screen': 'done', 'reboot_in': 2}, {'wait': 2500},
+        {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'tap': '正在重启…'}, {'wait': 2500},
+        {'screen': 'done', 'reboot_in': 2}, {'wait': 1500}, {'tap': '1 秒后自动重启'}, {'wait': 1000}, {'tap': '正在重启…'},
         *(step for m, versions in zip(changes, ['27.3 (26C62) → 27.3.1 (26C91)', '27.3.1 (26C91)'])
           for step in (m, {'tap': f'macOS {versions}，需要两段各 24 GiB 的空闲空间'})),
         *restore,
         *(step for m, label in zip(environment, ('更新安装环境到 0.15.0', '正在更新', '安装环境已更新'))
           for step in (m, {'tap': label})), {'tap': '重启'},
-        errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
+        errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'}, {'tap': '正在关机…'},
         host_busy, {'tap': '电脑正在操作这台平板'}, {'tap': '请在电脑上查看进度，完成前不要关机。'},
         *({'screen': s} for s in ('welcome', 'layouts', 'wifi', 'confirm', 'progress', 'done', 'error', 'bogus')),
         {'screen': 7}, 'not json', '[1,2]',
@@ -142,6 +142,14 @@ def main():
                                capture_output=True)
         if check.returncode != 3:
             sys.exit(f'{label} on the host_busy screen: exit {check.returncode}\n{check.stderr}')
+    for steps, gone in (
+        ([{'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'tap': '2 秒后自动重启'}], '2 秒后自动重启'),
+        ([{'screen': 'done', 'reboot_in': 2}, {'wait': 2500}, {'tap': '1 秒后自动重启'}], '1 秒后自动重启'),
+    ):
+        check = subprocess.run(command, input='\n'.join(json.dumps(s, ensure_ascii=False) for s in steps) + '\n',
+                               text=True, capture_output=True)
+        if check.returncode != 3:
+            sys.exit(f'{gone} still shown after reboot started: exit {check.returncode}\n{check.stderr}')
     print(f'{len(feed)} lines, {len(got)} actions as expected')
 
 

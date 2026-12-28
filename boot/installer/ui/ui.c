@@ -43,8 +43,9 @@ enum {
     S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
     S_CHANGE_NETWORK, S_STOPPING_DOWNLOAD,
     S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
-    S_REBOOT_MENU, S_REBOOT_IN, S_UNMARKED, S_CHECK_UPDATE, S_CHECKING, S_UP_TO_DATE, S_CHECK_ERR, S_ERR_TITLE, S_ERR_STEP,
-    S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_HOST_BUSY_TITLE, S_HOST_BUSY_NOTE, S_COUNT
+    S_REBOOT_MENU, S_REBOOT_IN, S_REBOOTING, S_UNMARKED, S_CHECK_UPDATE, S_CHECKING, S_UP_TO_DATE, S_CHECK_ERR,
+    S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_POWERING_OFF, S_HOST_BUSY_TITLE,
+    S_HOST_BUSY_NOTE, S_COUNT
 };
 
 static const char *const STR[S_COUNT][2] = {
@@ -140,6 +141,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_REBOOT_ANDROID] = { "重启进入 Android", "Restart into Android" },
     [S_REBOOT_MENU] = { "重启", "Restart" },
     [S_REBOOT_IN] = { "%d 秒后自动重启", "Restarting in %d s" },
+    [S_REBOOTING] = { "正在重启…", "Restarting…" },
     [S_CHECK_UPDATE] = { "检查新版本", "Check for update" },
     [S_CHECKING] = { "正在检查新版本…", "Checking for a new version…" },
     [S_UP_TO_DATE] = { "当前已是最新版本 (%s)", "Already on the latest version (%s)" },
@@ -156,6 +158,7 @@ static const char *const STR[S_COUNT][2] = {
                      "Please open an issue at " REPO_URL "/issues with the reason above." },
     [S_RETRY] = { "重试", "Try again" },
     [S_POWEROFF] = { "关机", "Power off" },
+    [S_POWERING_OFF] = { "正在关机…", "Powering off…" },
     [S_HOST_BUSY_TITLE] = { "电脑正在操作这台平板", "A computer is working on this tablet" },
     [S_HOST_BUSY_NOTE] = { "请在电脑上查看进度，完成前不要关机。",
                            "Follow progress on the computer. Do not power off until it finishes." },
@@ -357,6 +360,7 @@ static lv_obj_t *ta, *proxy_ta, *kb, *focused_field;
 static lv_obj_t *username, *password, *repeat_password;
 static int countdown;
 static lv_timer_t *done_timer;
+static lv_obj_t *done_reboot, *done_countdown;
 static uint32_t hold_start;
 static int hold_fired;
 static lv_obj_t *hold_fill, *hold_label;
@@ -431,11 +435,25 @@ static const char *change_text(const cJSON *m, char *out, size_t size)
     return out;
 }
 
+static void mark_busy(lv_obj_t *b, int label)
+{
+    lv_obj_set_clickable(b, false);
+    lv_label_set_text(lv_obj_get_child(b, 0), T(label));
+}
+
 static void on_reboot(lv_event_t *e)
 {
-    (void)e;
     countdown = 0;
+    if (done_countdown)
+        lv_label_set_text(done_countdown, "");
+    mark_busy(lv_event_get_target(e), S_REBOOTING);
     send_action("reboot", NULL, NULL, NULL, NULL);
+}
+
+static void on_poweroff(lv_event_t *e)
+{
+    mark_busy(lv_event_get_target(e), S_POWERING_OFF);
+    send_action("poweroff", NULL, NULL, NULL, NULL);
 }
 
 static void battery_text(const cJSON *m, char *out, size_t size)
@@ -1333,8 +1351,7 @@ static lv_obj_t *pg_pct, *pg_eta, *pg_bar, *pg_steps, *pg_battery, *pg_network;
 static void on_change_network(lv_event_t *e)
 {
     (void)e;
-    lv_obj_set_clickable(pg_network, false);
-    lv_label_set_text(lv_obj_get_child(pg_network, 0), T(S_STOPPING_DOWNLOAD));
+    mark_busy(pg_network, S_STOPPING_DOWNLOAD);
     send_action("change_network", NULL, NULL, NULL, NULL);
 }
 
@@ -1447,9 +1464,16 @@ static void done_tick(lv_timer_t *t)
     (void)t;
     if (strcmp(cur_screen, "done") || countdown <= 0)
         return;
-    if (--countdown == 0)
+    if (--countdown == 0) {
+        if (done_countdown)
+            lv_label_set_text(done_countdown, "");
+        if (done_reboot)
+            mark_busy(done_reboot, S_REBOOTING);
         send_action("reboot", NULL, NULL, NULL, NULL);
-    redraw();
+        return;
+    }
+    if (done_countdown)
+        lv_label_set_text_fmt(done_countdown, T(S_REBOOT_IN), countdown);
 }
 
 static void build_done(const cJSON *m)
@@ -1470,7 +1494,7 @@ static void build_done(const cJSON *m)
     }
     if (countdown > 0) {
         snprintf(a, sizeof a, T(S_REBOOT_IN), countdown);
-        text(col, a, F52, C_MUTED, 0);
+        done_countdown = text(col, a, F52, C_MUTED, 0);
     }
     if (reserves_linux(m)) {
         lv_obj_t *l = text(col, T(S_LINUX_LATER), F44, C_MUTED, 2400);
@@ -1481,7 +1505,8 @@ static void build_done(const cJSON *m)
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     box(col, 0, 0, 1, 60, -1, -1, 0, 0);
-    button(col, 720, 150, T(restored ? S_REBOOT_ANDROID : installer ? S_REBOOT_MENU : S_REBOOT), 1, on_reboot, NULL);
+    done_reboot = button(col, 720, 150, T(restored ? S_REBOOT_ANDROID : installer ? S_REBOOT_MENU : S_REBOOT),
+                         1, on_reboot, NULL);
 }
 
 /* ---- error ---- */
@@ -1512,7 +1537,7 @@ static void build_error(const cJSON *m)
     box(card, 0, 0, 1, 40, -1, -1, 0, 0);
     lv_obj_t *row = stack(card, LV_FLEX_FLOW_ROW, 40);
     button(row, 480, 150, T(S_RETRY), 1, on_action, "back");
-    button(row, 400, 150, T(S_POWEROFF), 0, on_action, "poweroff");
+    button(row, 400, 150, T(S_POWEROFF), 0, on_poweroff, NULL);
 }
 
 /* ---- host busy ---- */
@@ -1542,6 +1567,7 @@ static void draw(const cJSON *m, int entering)
     lv_obj_clean(root);
     pg_steps = NULL;
     hold_fill = NULL;
+    done_reboot = done_countdown = NULL;
     ta = proxy_ta = kb = NULL;
     frame();
     if (!strcmp(s, "welcome"))
