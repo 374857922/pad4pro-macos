@@ -521,7 +521,7 @@ class UpdateStagingCleanup(unittest.TestCase):
             p.write_bytes(b'project')
             return p
 
-        def fake_boot_files(_build, _output, _anchor, _inv, _seed, _trust, _project, _layout, work):
+        def fake_boot_files(_build, _output, _anchor, _inv, _seed, _trust, _project, _layout, work, _product):
             payload = work / 'BOOT.BIN'
             payload.write_bytes(b'bootbin')
             return payload, work / 'boot.img'

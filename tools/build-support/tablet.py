@@ -440,7 +440,7 @@ def base_collection(kernelcache, output):
                    check=True, stdout=subprocess.DEVNULL)
 
 
-def boot_files(build, output, anchor, inventory, seed, trust, project, layout, destination):
+def boot_files(build, output, anchor, inventory, seed, trust, project, layout, destination, product=None):
     """BOOT.BIN and the boot_a image of the ESP route (tools/build pack_boot --esp, the parts from the prebuilt archives)."""
     names = runpy.run_path(str(REPO / 'tools/boot-build-kc.py'))
     abl = output / 'boot-inputs/erhai-abl.dtb'
@@ -454,6 +454,7 @@ def boot_files(build, output, anchor, inventory, seed, trust, project, layout, d
                     '--root-image', anchor, '--trust-inventory', inventory, '--root-volume-uuid', system['uuid'],
                     '--data-seed', seed, '--trust-cache', trust, '--project-image', project,
                     '--boot-args', build['boot_arguments'](output, True, reset_after=0),
+                    *(['--product', product] if product else []),
                     '--output', destination / 'boot.img', '--esp-bundle', destination / 'BOOT.BIN'],
                    check=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'), stdout=subprocess.DEVNULL)
     return destination / 'BOOT.BIN', destination / 'boot.img'
@@ -484,7 +485,7 @@ def boot_a(output, boot, out):
     return {'uefi_esp': out / 'uefi-esp.img', 'stage0': out / 'stage0.bin'}
 
 
-def esp_tree(esp, layout_name, output, payload, version, scan):
+def esp_tree(esp, layout_name, output, payload, version, scan, product=None):
     """The files the ESP holds (tools/installer-pack esp.fat), and SCAN {name: path} under EFI/DARWIN/scan."""
     menu = runpy.run_path(str(REPO / 'boot/menu/config.py'))
     systems = menu['LAYOUTS'][layout_name]
@@ -492,7 +493,7 @@ def esp_tree(esp, layout_name, output, payload, version, scan):
         (esp / directory).mkdir(parents=True, exist_ok=True)
     shutil.copyfile(payload, esp / 'EFI/DARWIN/BOOT.BIN')
     (esp / 'EFI/DARWIN/VERSION').write_text(json.dumps(version, sort_keys=True) + '\n')
-    (esp / 'EFI/UniXNU/unixnu.toml').write_text(menu['generate_unixnu_toml'](systems), encoding='utf-8')
+    (esp / 'EFI/UniXNU/unixnu.toml').write_text(menu['generate_unixnu_toml'](systems, title=product), encoding='utf-8')
     for name in ('UniXNU.efi', *(('Ext4Dxe.efi',) if 'linux' in systems else ())):
         shutil.copyfile(output / name, esp / 'EFI/UniXNU' / name)
     for name, path in scan.items():
@@ -535,7 +536,7 @@ def scratch_filesystem(partition, offset, size, directory, key):
         detach(device)
 
 
-def make_system(disk, size, grown, logical, layout, recipe, downloads, progress, out, stats, *, model=None,
+def make_system(disk, size, grown, logical, layout, recipe, downloads, progress, out, stats, *, model=None, product=None,
                 prebuilt_source=None, sums=SUMS, apple_mirror=None, module=MODULE, programs=PROGRAMS):
     """Download into DOWNLOADS (the scratch filesystem) and make the system disk of SIZE bytes on the block device DISK (GROWN:
     build_volumes.system's), then the files that go with it on the ESP and in boot_a for a tablet whose system disk has LOGICAL
@@ -613,13 +614,13 @@ def make_system(disk, size, grown, logical, layout, recipe, downloads, progress,
     # The kernel collection and BOOT.BIN.
     base_collection(images['KernelCache'], output)
     collection(output)
-    payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
+    payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work, product)
     steps.add(stage)
     roots = json.loads((work / 'root-inventory.json').read_text())['records']
-    record = macos_release.version_record(version, roots, logical, project.read_bytes())
+    record = macos_release.version_record(version, roots, logical, project.read_bytes(), product)
     scan = {'root-inventory.json': work / 'root-inventory.json', 'apple.trustcache': work / 'apple.trustcache',
             'disk.json': anchor, 'recipe.toml': desktop['region_recipe'](profile, work / 'region.toml')}
-    esp_tree(out / 'esp', layout, output, payload, record, scan)
+    esp_tree(out / 'esp', layout, output, payload, record, scan, product)
     files = boot_a(output, boot, out)
     stats['assemble_s'] = round(time.monotonic() - assembling)
     return layout_record, out / 'esp', files, record, steps
@@ -729,7 +730,7 @@ def update_bytes():
     return PREBUILT_BYTES + members['KernelCache']['compressed']
 
 
-def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebuilt_source=None, sums=SUMS,
+def update(esp, layout, downloads, progress=None, *, out=None, model=None, product=None, prebuilt_source=None, sums=SUMS,
            apple_mirror=None, module=MODULE, programs=PROGRAMS):
     """An update that keeps macOS: only the kernel collection member and the prebuilt archives are downloaded, into DOWNLOADS
     (memory); the trust cache is the installed system's scan (ESP's EFI/DARWIN/scan, with the installation's recipe) with the
@@ -771,9 +772,9 @@ def update(esp, layout, downloads, progress=None, *, out=None, model=None, prebu
         base_collection(archive, output)
         archive.unlink()
         collection(output)
-        payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work)
+        payload, boot = boot_files(build, output, anchor, work / 'inventory.json', seed, trust, project, layout_record, work, product)
         roots = json.loads((work / 'root-inventory.json').read_text())['records']
-        record = macos_release.version_record(version, roots, installed['disk_bytes'], project.read_bytes())
+        record = macos_release.version_record(version, roots, installed['disk_bytes'], project.read_bytes(), product)
         files = boot_a(output, boot, out)
         shutil.copyfile(payload, out / 'BOOT.BIN')
         (out / 'VERSION').write_text(json.dumps(record, sort_keys=True) + '\n')

@@ -53,6 +53,7 @@ from layout import (  # noqa: E402
     names,
     parse,
     plan,
+    product,
     protected,
     validate,
 )
@@ -3007,16 +3008,21 @@ class Acceptance(unittest.TestCase):
 
 
     def test_model_from_gpt_checked_against_project_id_and_bundle(self):
-        for model, pid in (('opd2413', '24926'), ('opd2413', '24976'),
-                           ('opd2409', '24924'), ('opd2409', '24926'), ('opd2409', '24976'),
-                           ('opd2415', '24976'), ('opd2415', '24926')):
+        for model, pid, sold_as in (('opd2413', '24926', 'opd2413'), ('opd2413', '24976', 'opd2413'),
+                                    ('opd2409', '24924', 'opd2409'), ('opd2409', '24926', 'opd2413'),
+                                    ('opd2409', '24976', 'opd2413'), ('opd2409', None, None),
+                                    ('opd2415', '24976', 'opd2415'), ('opd2415', None, 'opd2415')):
+            with self.subTest('product', model=model, project_id=pid):
+                self.assertEqual(product(VARIANTS[model], pid and [pid]), sold_as and VARIANTS[sold_as]['product'])
+            if not pid:
+                continue
             with self.subTest(model=model, project_id=pid):
                 self.log = io.StringIO()
                 bundle, _ = self.make_bundle('macos', self.root / f'bundle-{model}', model=model)
                 app = self.app(action='install', table=model_stock_table(MODEL_SUPER_LAST[model]), bundle=bundle)
                 app.channel.project_id = pid
                 self.run_app(app)
-                self.assertIn(f'Model: {VARIANTS[model]["product"]} ({model.upper()}), project ID {pid}',
+                self.assertIn(f'Model: {VARIANTS[sold_as]["product"]} ({model.upper()}), project ID {pid}',
                               self.log.getvalue())
                 self.assertEqual(app.table.part('userdata').first, MODEL_SUPER_LAST[model] + 1)
                 self.assertFalse(self.writes(app))

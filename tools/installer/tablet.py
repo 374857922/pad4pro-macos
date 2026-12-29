@@ -722,7 +722,7 @@ class TabletInstaller(main.Installer):
             self.assembled = self.assembly()['assemble'](
                 device=CFG['disk'] + str(table.part(MACOS_NAME).number), layout=self.args.layout, recipe=recipe_path,
                 downloads=self.downloads(), progress=self.transferred, out=self.work / 'out',
-                model=self.model['name'], prebuilt_source=assets())
+                model=self.model['name'], product=self.product or self.model['product'], prebuilt_source=assets())
         finally:
             recipe_path.unlink(missing_ok=True)
         print('Assembly: ' + json.dumps(self.assembled.get('stats')), flush=True)
@@ -870,6 +870,11 @@ class TabletInstaller(main.Installer):
         path.mkdir(exist_ok=True)
         return path
 
+    def product_from(self, esp):
+        """The tablet's name; what the installation recorded where this boot does not tell."""
+        record = json.loads((esp / 'EFI/DARWIN/VERSION').read_text())
+        return self.product or record.get('product') or self.model['product']
+
     def boot_components(self):
         """This version's files for the installed macOS."""
         cache = self.path(UPDATE_DOWNLOADS)
@@ -877,12 +882,13 @@ class TabletInstaller(main.Installer):
         with self.esp() as root:
             return self.assembly()['update'](
                 esp=root, layout=self.args.layout, downloads=cache, progress=self.transferred,
-                out=self.work / 'out', model=self.model['name'], prebuilt_source=assets())['files']
+                out=self.work / 'out', model=self.model['name'], product=self.product_from(root), prebuilt_source=assets())['files']
 
     def assemble_beside(self, place):
         """This version's macOS assembled in PLACE, for the region the installation has, and the files that go with it."""
         region = self.work / 'recipe.toml'
         with self.esp() as root:
+            product = self.product_from(root)
             installed = root / main.SCAN / 'recipe.toml'
             if installed.is_file():
                 shutil.copyfile(installed, region)
@@ -890,7 +896,7 @@ class TabletInstaller(main.Installer):
         result = assembly['assemble_beside'](
             device=self.macos_device(), place=place, layout=self.args.layout, recipe=region if region.is_file() else None,
             downloads=self.downloads(), progress=self.transferred, out=self.work / 'out',
-            model=self.model['name'], prebuilt_source=assets())
+            model=self.model['name'], product=product, prebuilt_source=assets())
         print('Assembly: ' + json.dumps(result['stats']), flush=True)
         self.beside = result['layout'], place['disk']
         return dict(result['files'], **{role: result['esp'] / rel for role, rel, _ in main.ESP_FILES

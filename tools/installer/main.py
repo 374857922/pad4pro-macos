@@ -43,6 +43,7 @@ from layout import (
     need,
     parse,
     plan,
+    product,
     show,
     stock,
     validate,
@@ -221,8 +222,8 @@ class Installer:
     def read_tablet(self, raw):
         model = re.search(r'^MODEL=(.*)$', raw, re.M)
         cmdline = re.search(r'^CMDLINE=(.*)$', raw, re.M)
-        product, codename = BOARD['CONFIG']['variants'][0]['product'], BOARD['DTS'].stem
-        need(model and (model[1] == product or f',{codename}-' in model[1]), 'Wrong tablet model')
+        default, codename = BOARD['CONFIG']['variants'][0]['product'], BOARD['DTS'].stem
+        need(model and (model[1] == default or f',{codename}-' in model[1]), 'Wrong tablet model')
         need(cmdline is not None, 'Missing bootloader identity')
         words = cmdline[1].split()
         projects = self.boot_identity(words)
@@ -241,7 +242,9 @@ class Installer:
             need(any(pid in tablet['project_ids'] for pid in projects),
                  f'Project ID {", ".join(projects)} is not one of the {tablet["product"]}\'s '
                  f'({", ".join(tablet["project_ids"])}), the model its GPT is from; nothing was written')
-        print(f'Model: {tablet["product"]} ({tablet["name"].upper()}), project ID {", ".join(projects or ["from the GPT"])}')
+        self.product = product(tablet, projects)
+        print(f'Model: {self.product or tablet["product"]} ({tablet["name"].upper()}), '
+              f'project ID {", ".join(projects or ["from the GPT"])}')
         if self.manifest is not None:
             built = VARIANTS.get(self.manifest.get('model'), {}).get('product', 'another model')
             need(self.manifest.get('model') == tablet['name'],

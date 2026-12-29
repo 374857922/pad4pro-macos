@@ -1038,6 +1038,10 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             kc_mod['write_identity_with_tail'](board_file, id_out, None, persistent=True)
         id_cfg = tomllib.loads(id_out.read_text())
         self.assertEqual(id_cfg['adt']['chosen']['erhai-boot']['u32'], {'installed-os': 0})
+        with patch.dict(os.environ, {'PROJECT_REVISION': '000000000000'}):
+            kc_mod['write_identity_with_tail'](board_file, id_out, None, product='OPPO Pad 4 Pro')
+        self.assertEqual(tomllib.loads(id_out.read_text())['adt']['product']['string'],
+                         tomllib.loads(orig_board)['adt']['product']['string'] | {'product-name': 'OPPO Pad 4 Pro'})
         self.assertEqual(id_cfg['adt']['chosen']['erhai-boot']['u64'],
                          {'sdam-ppid': 0x71, 'sdam-offset': 0x50, 'sdam-stage-offset': 0x70})
 

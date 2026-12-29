@@ -95,6 +95,14 @@ def identify(table):
                      'nothing was written')
 
 
+def product(tablet, projects):
+    """The name TABLET, the GPT's model, is sold under; None where that takes a project ID and this boot gave none."""
+    named = tablet.get('products', {})
+    if named and not projects:
+        return None
+    return next((named[p] for p in projects or () if p in named), tablet['product'])
+
+
 @dataclass(frozen=True)
 class Partition:
     number: int

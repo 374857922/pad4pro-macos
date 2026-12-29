@@ -3970,10 +3970,13 @@ bool NativeGopDisplay::createDisplayAttributes()
                 break;
         } else {
             const uint64_t productID = fBuiltin ? sm8750dpu::kBuiltinProductId : sm8750dpu::kProductId;
+            OSSharedPtr<IORegistryEntry> tablet(IORegistryEntry::fromPath("/product", gIODTPlane), OSNoRetain);
+            OSSharedPtr<OSObject> named(tablet ? tablet->copyProperty("product-name") : nullptr, OSNoRetain);
+            const OSData *name = OSDynamicCast(OSData, named.get());   // a string with its NUL
             if (!(appendString(product, "ManufacturerID", "OPL") && appendNumber(product, "LegacyManufacturerID", 0x3e0c) &&
                   appendNumber(product, "ProductID", productID, fBuiltin ? 64 : 32) &&
                   appendNumber(product, "SerialNumber", width << 16 | height) &&
-                  appendString(product, "ProductName", sm8750dpu::kProductName) &&
+                  appendString(product, "ProductName", name && name->getLength() ? static_cast<const char *>(name->getBytesNoCopy()) : "") &&
                   appendNumber(product, "WeekOfManufacture", 1) && appendNumber(product, "YearOfManufacture", 2025)))
                 break;
         }

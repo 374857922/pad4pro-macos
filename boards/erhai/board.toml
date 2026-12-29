@@ -805,10 +805,11 @@ super_last_lba = 3617585
 
 # super from the tablet's GPT (github.com/cescqh-cloud/pad4pro-macos
 # DEVICE_AUDIT.md 3.2). Every other board parameter and the stock firmware the build carries match the OPD2413 (its
-# HARDWARE_DIFF.md 1 and 2). Some OPD2413 carry this partition table, so its project IDs are accepted here too.
+# HARDWARE_DIFF.md 1 and 2). Some OPD2413 carry this partition table: with its project IDs the product is an OPD2413.
 [[variants]]
 name = "opd2409"
 product = "OPPO Pad 4 Pro"
+products = { 24926 = "OnePlus Pad 2 Pro", 24976 = "OnePlus Pad 2 Pro" }
 project_ids = ["24924", "24926", "24976"]
 super_last_lba = 3643623
 

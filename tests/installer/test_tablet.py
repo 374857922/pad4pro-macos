@@ -406,8 +406,8 @@ class FakeAssembly:
         self.tablet.events.append(('download', 'installer.img'))
         return destination
 
-    def assemble(self, device, layout, recipe, downloads, progress, model, prebuilt_source=None, out=None):
-        assert model == 'opd2413', model
+    def assemble(self, device, layout, recipe, downloads, progress, model, product, prebuilt_source=None, out=None):
+        assert (model, product) == ('opd2413', 'OnePlus Pad 2 Pro'), (model, product)
         assert recipe.stat().st_mode & 0o777 == 0o600
         self.recipes.append(Path(recipe).read_text())
         progress('download', 1 << 20, 2 << 20)
@@ -423,7 +423,7 @@ class FakeAssembly:
         out, esp = self.outputs(layout)
         return dict(esp=esp, files=dict(stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img'))
 
-    def assemble_beside(self, device, place, layout, recipe, downloads, progress, model, prebuilt_source=None, out=None):
+    def assemble_beside(self, device, place, layout, recipe, downloads, progress, model, product, prebuilt_source=None, out=None):
         assert model == 'opd2413' and self.tablet.name(device) == MACOS_NAME
         assert place['checkpoint'] == FakeSystem.xid and place['disk'][1] == place['scratch'][1] == 24 << 30, place
         self.recipes.append(recipe and Path(recipe).read_text())
@@ -434,8 +434,8 @@ class FakeAssembly:
         return dict(esp=esp, files=dict(stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img'), stats={},
                     layout=json.loads((esp / main.SCAN / 'disk.json').read_text()))
 
-    def update(self, esp, layout, downloads, progress, model, prebuilt_source=None, out=None):
-        assert model == 'opd2413', model
+    def update(self, esp, layout, downloads, progress, model, product, prebuilt_source=None, out=None):
+        assert (model, product) == ('opd2413', 'OnePlus Pad 2 Pro'), (model, product)
         progress('download', 1 << 20, 1 << 20)
         inventory = json.loads((esp / main.SCAN / 'root-inventory.json').read_text())['records']
         out, tree = self.outputs(layout, 'test-update', MACOS if inventory == RECORDS else NEXT)
@@ -1885,7 +1885,7 @@ class Protocol(unittest.TestCase):
         seen = []
         real_update = t.assembly.update
 
-        def fail_update(esp, layout, downloads, progress, model, prebuilt_source=None, out=None):
+        def fail_update(esp, layout, downloads, progress, model, product, prebuilt_source=None, out=None):
             seen.append((Path(downloads), out and Path(out)))
             (Path(downloads) / 'prebuilt').mkdir(parents=True, exist_ok=True)
             (Path(downloads) / 'prebuilt/archive.tar.gz').write_bytes(b'cached')
@@ -1904,11 +1904,11 @@ class Protocol(unittest.TestCase):
         self.assertTrue((cache / 'kc.part').is_file())
 
         # 3) Retry reuses the exact same download cache and clears both self.work and the cache on success.
-        def succeed_update(esp, layout, downloads, progress, model, prebuilt_source=None, out=None):
+        def succeed_update(esp, layout, downloads, progress, model, product, prebuilt_source=None, out=None):
             seen.append((Path(downloads), out and Path(out)))
             self.assertEqual(Path(downloads), cache)
             self.assertEqual((Path(downloads) / 'prebuilt/archive.tar.gz').read_bytes(), b'cached')
-            return real_update(esp, layout, downloads, progress, model, prebuilt_source=prebuilt_source, out=out)
+            return real_update(esp, layout, downloads, progress, model, product, prebuilt_source=prebuilt_source, out=out)
 
         t.assembly.update = succeed_update
         second = tablet.TabletInstaller('update', **common)
