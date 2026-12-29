@@ -185,3 +185,4 @@ local/vm-write-the-cache-back-when-many-pages-stop-being-cacheable.patch
 local/pmrd-external-power-ends-the-low-battery-condition.patch
 local/arm64-invalidate-TLB-ranges-with-one-instruction.patch
 local/vm-log-a-compressed-page-that-does-not-decode.patch
+local/mac-the-Darwin-26-service-port-derive-check.patch
