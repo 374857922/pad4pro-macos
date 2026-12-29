@@ -49,7 +49,7 @@ This release improves reliability and everyday use. The desktop, the lock screen
 
 - **With AirDrop open to everyone**, Wi-Fi on 5 GHz no longer stops periodically (#906); a connected tablet no longer scans every two minutes.
 - **802.1X enterprise networks** leave enough time to confirm the certificate (#607).
-- **Bluetooth** uses less CPU during a search and loses no data under heavy traffic; fixes by @John962-65, @percyHu1997 and @lester2pastm.
+- **Bluetooth**: its thread sleeps while it waits for an answer during a search or a transfer, and no data is lost under heavy traffic; fixes by @John962-65, @percyHu1997 and @lester2pastm.
 - **The microphone gain** follows the system's setting, by @percyHu1997.
 
 **Installation and updates**
