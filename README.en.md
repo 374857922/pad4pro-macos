@@ -15,7 +15,7 @@
 >
 > Use `erhai-wake` or `sysctl machdep.erhai_touch_double_tap_wake` for screen-off and deep sleep gestures. Closing the lid disables gesture wake. Test both cable orientations, hotplug, sleep, audio and powered docks.
 >
-> Before running the separate TurnipMetal backend tests, use `git apply` in the pinned checkout with the [test-only shader stage fix](tests/turnipmetal/retain-stages.patch).
+> This branch now includes upstream `v1.0.1` (`c19de4b`). TurnipMetal `20f51840` already fixes shader stage tracking. The [old test patch](tests/turnipmetal/retain-stages.patch) is only for reproducing 1.0.0 tests.
 
 > **Release & Data Warning**: A clean install repartitions storage and **erases all user data** (Android, Linux, macOS). To upgrade while keeping your data, follow [On-Tablet Upgrade](#recommended-on-tablet-upgrade-to-v100-no-build-required) below (~140 MiB download from `v0.16.0`). Back up important files and stock partitions first (see [RECOVERY_PLAN.md](RECOVERY_PLAN.md)).
 

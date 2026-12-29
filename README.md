@@ -15,7 +15,7 @@
 >
 > 用 `erhai-wake` 或 `sysctl machdep.erhai_touch_double_tap_wake` 管理息屏和深度睡眠双击唤醒，合盖时自动禁用。安装器支持本仓库的 GitHub 和局域网更新。升级前请备份数据并保留原安装包。外接屏建议先测正反插，再测热插拔、睡眠恢复、音频和供电扩展坞。
 >
-> TurnipMetal 已独立维护。运行其后端测试前，在该仓库的锁定版本上用 `git apply` 应用[着色器阶段修复](tests/turnipmetal/retain-stages.patch)。此补丁只影响测试。
+> 本分支已同步原项目 `v1.0.1`（`c19de4b`）。当前锁定的 TurnipMetal `20f51840` 已内置着色器阶段修复。[旧测试补丁](tests/turnipmetal/retain-stages.patch) 仅供复测 1.0.0 使用。
 
 > **正式版与数据警示**：全新安装会重新分区并**清除平板上的全部用户数据**（Android、Linux、macOS）；从 `v0.16.0` 或更早版本升级请走下方[平板端快速保留数据升级](#推荐平板端免构建保留数据升级到-v100)（从 `v0.16.0` 升级仅下载约 140 MiB 启动部分，macOS `27.3.1` 保持不变）。操作前请做好重要数据与原厂关键分区冷备份（详见 [RECOVERY_PLAN.md](RECOVERY_PLAN.md)），并阅读文末[免责声明](#免责声明)。
 
