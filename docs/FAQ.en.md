@@ -211,6 +211,14 @@ Log in and attach the cover. A few seconds later macOS shows "Connection Request
 
 If the request does not show up, or you clicked Cancel, take the cover off and attach it again. To stop using it this way, forget the device in System Settings › Bluetooth.
 
+## How do I type and take a screenshot without a keyboard
+
+Tap a text field and the on-screen keyboard rises; on the lock screen and at the login window it is always there, at the top of the screen. A click with a mouse does not raise it, and the keyboard icon in the menu bar opens or hides it at any time. In landscape, hold the hide key at the bottom right to split the keyboard into two halves, and hold it again to join them.
+
+Press the power key and the volume key beside it together, briefly, for a picture of the whole screen, as ⇧⌘3 does.
+
+If the keyboard of the lock screen or the login window does not show or does not respond, press the same two keys to get the system's own Accessibility Keyboard instead, and once more to go back.
+
 ## What if the stylus does not write
 
 A stylus sends nothing to the screen until it gets a command from the tablet over Bluetooth. ErhaiPen, an application that runs once you log in, does this:

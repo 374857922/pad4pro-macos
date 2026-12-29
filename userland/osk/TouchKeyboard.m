@@ -12,6 +12,7 @@
 #include <mach/mach_time.h>
 #include <notify.h>
 #include "OskPolicy.h"
+#import "ScreenshotKeys.h"
 #include "TouchKeys.h"
 
 // From one field to the next the focus leaves and enters, up to 0.26 s apart on this tablet: the keyboard waits that long to lower.
@@ -292,6 +293,7 @@ static Keyboard *keyboard;
         if (event.subtype == NSEventSubtypeTabletPoint) [self touchedElsewhere];
         else if (!self->looks) erhai_osk_pressed(&self->rise, true);
     }];
+    if (desktop) watchScreenshotKeys(^{ [self takeScreenshot]; });
     notify_register_check([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String, &seenToken);
     notify_register_dispatch([NSString stringWithFormat:@ERHAI_OSK_MODE_FORMAT, getuid()].UTF8String, &modeToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
@@ -388,6 +390,17 @@ static Keyboard *keyboard;
     const uint8_t before = state.now.modifiers;
     [self send:touch_up(&state, key, tapped)];
     [self redraw:key from:before];
+}
+
+// As a real keyboard would: what the shortcut does stays the user's to set.
+- (void)takeScreenshot {
+    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    if (!session || [session[@"CGSSessionScreenIsLocked"] boolValue]) return;  // there they are erhai-osk's
+    [self letGo];
+    TouchReport reports[4];
+    touch_shortcut(0x0a, 0x20, reports);  // left Shift and Command, and 3
+    for (unsigned i = 0; i < 4; ++i)
+        IOHIDUserDeviceHandleReportWithTimeStamp(device, mach_absolute_time(), (const uint8_t *)&reports[i], sizeof(TouchReport));
 }
 
 - (void)letGo {

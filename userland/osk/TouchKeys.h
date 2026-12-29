@@ -209,6 +209,13 @@ static inline TouchReports touch_up(TouchState *s, unsigned key, bool tapped) {
     return out;
 }
 
+// A shortcut: the modifiers down, the key down and up, the modifiers up.
+static inline void touch_shortcut(uint8_t modifiers, uint8_t usage, TouchReport out[4]) {
+    memset(out, 0, 4 * sizeof(out[0]));
+    out[0].modifiers = out[1].modifiers = out[2].modifiers = modifiers;
+    out[1].keys[usage / 8] = (uint8_t)(1u << usage % 8);
+}
+
 // Every key up, whatever still touches them.
 static inline TouchReports touch_release(TouchState *s) {
     TouchReports out = {{{0, 0, {0}}}, 0};

@@ -76,11 +76,12 @@ static void testLetters() {
 
 static void testRules() {
     // Every row of the rules, with each of the facts a row does not look at both ways.
-    for (unsigned bits = 0; bits < 128; ++bits) {
+    for (unsigned bits = 0; bits < 256; ++bits) {
         const ErhaiOskFacts now = {bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8), bool(bits & 16), bool(bits & 32),
-                                   bool(bits & 64)};
+                                   bool(bits & 64), bool(bits & 128)};
         ErhaiOskTarget want = {now.loginOrLocked ? ERHAI_OSK_ALWAYS : ERHAI_OSK_AUTO, ERHAI_OSK_ON};
         if (now.switchControl) want = {ERHAI_OSK_MANUAL, ERHAI_OSK_LEAVE};
+        else if (now.systemAsked && now.loginOrLocked) want = {ERHAI_OSK_MANUAL, ERHAI_OSK_ON};
         else if (now.keyboard) want = {ERHAI_OSK_MANUAL, ERHAI_OSK_OFF};
         else if (now.coverUnknown) want = {ERHAI_OSK_MANUAL, ERHAI_OSK_LEAVE};
         else if (now.waiting) want.system = ERHAI_OSK_OFF;

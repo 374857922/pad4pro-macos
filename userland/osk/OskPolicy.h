@@ -93,6 +93,7 @@ typedef struct {
     bool touchDevice;    // ErhaiTouchKeyboard's HID device is there
     bool touchSeen;      // it answered the present mode
     bool waiting;        // it still has time to
+    bool systemAsked;    // the screenshot keys were pressed where there is nothing to take a picture of, at the login or lock screen
 } ErhaiOskFacts;
 
 typedef struct {
@@ -103,6 +104,10 @@ typedef struct {
 static inline ErhaiOskTarget erhai_osk_target(ErhaiOskFacts now) {
     ErhaiOskTarget target = {ERHAI_OSK_MANUAL, ERHAI_OSK_LEAVE};
     if (now.switchControl) return target;
+    if (now.systemAsked && now.loginOrLocked) {
+        target.system = ERHAI_OSK_ON;
+        return target;
+    }
     if (now.keyboard) {
         target.system = ERHAI_OSK_OFF;
     } else if (!now.coverUnknown) {

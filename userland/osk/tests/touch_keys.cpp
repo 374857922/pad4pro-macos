@@ -230,6 +230,19 @@ static void testRelease() {
     assert(touch_up(&h.state, keyOf(kA), true).count == 0 && touch_up(&h.state, keyOf(kShift), true).count == 0 && h.idle());
 }
 
+static void testShortcut() {
+    TouchReport out[4];
+    touch_shortcut(0x0a, 0x20, out);   // Shift, Command and 3
+    Hands h;
+    for (const TouchReport &report : out) {
+        h.state.now = report;
+        h.take({{report}, 1});
+        assert(h.has(0x20) == (&report == &out[1]));
+        assert((h.has(kShift) && h.has(kCommand)) == (&report != &out[3]));
+    }
+    assert(h.idle());
+}
+
 int main() {
     testLayout();
     testHalves();
@@ -238,6 +251,7 @@ int main() {
     testTappedModifiers();
     testHeldModifiers();
     testRelease();
+    testShortcut();
     std::puts("touch keys PASS");
     return 0;
 }

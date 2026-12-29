@@ -8,6 +8,8 @@
 //   - ErhaiTouchKeyboard's word that its window shows
 //   - Universal Access's Assistive Control settings change, also posted when the user closes the keyboard
 //   - The screen locking and unlocking
+//   - Power and the volume key beside it: at the login window and on the lock screen they ask for the system's keyboard, and once
+//     more for ErhaiTouchKeyboard, whatever the rules say
 //
 // Diagnostics:
 //   erhai-osk --probe | --stderr
@@ -30,6 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "OskPolicy.h"
+#import "ScreenshotKeys.h"
 #include "Sm8750BoardServices.h"
 
 _Static_assert(ERHAI_OSK_HID_PAGE_GENERIC_DESKTOP == kHIDPage_GenericDesktop &&
@@ -92,7 +95,7 @@ static unsigned gExternalCount = 0;
 static uint64_t gTouchDevice = 0;  // registry ID of ErhaiTouchKeyboard's HID device
 static int gModeToken = NOTIFY_TOKEN_INVALID, gSeenToken = NOTIFY_TOKEN_INVALID;
 static uint64_t gMode = 0, gSeen = 0;  // the states of the two
-static bool gWaiting = false;
+static bool gWaiting = false, gSystemAsked = false;
 static bool gLocked = false;
 
 static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -299,6 +302,7 @@ static ErhaiOskFacts facts(void) {
         .touchDevice = gTouchDevice != 0,
         .touchSeen = gMode && gSeen == gMode,
         .waiting = gWaiting,
+        .systemAsked = gSystemAsked,
     };
 }
 
@@ -403,6 +407,7 @@ static void lockCallback(CFNotificationCenterRef center, void *observer, CFNotif
     (void)object;
     (void)userInfo;
     gLocked = CFEqual(name, SCREEN_LOCKED);
+    gSystemAsked = false;
     reconcile(gLocked ? "locked" : "unlocked");
 }
 
@@ -604,6 +609,11 @@ int main(int argc, char **argv) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, lockCallback, SCREEN_UNLOCKED,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
         readLocked();
+
+        watchScreenshotKeys(^{
+            gSystemAsked = facts().loginOrLocked && !gSystemAsked;
+            reconcile("screenshot-keys");
+        });
 
         gRunning = true;
         note("started (session=%s cover=%s ext=%u touch-keyboard=%d locked=%d system-keyboard=%d)",

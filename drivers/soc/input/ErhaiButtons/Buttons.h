@@ -59,9 +59,9 @@ struct VolumeKeys {
   }
 };
 
-// A key changes state after its new state has been read for kDebounceMs. A sample that could not be read counts as all keys up,
-// so a bus fault longer than the debounce releases everything instead of leaving a key stuck down. A key down in the first
-// stable state (held at start, or a level that reads as held when it is not) is reported only after it has been up once.
+// A key changes state after its new state has been read for kDebounceMs. A sample that could not be read says nothing and changes
+// nothing: a released power key would put the tablet to sleep. A key down in the first stable state (held at start, or a level
+// that reads as held when it is not) is reported only after it has been up once.
 struct Debounce {
   uint8_t candidate = 0, stable = 0, armed = 0;
   bool primed = false, settled = false;   // settled: `stable` holds a debounced state
@@ -70,7 +70,8 @@ struct Debounce {
   // Returns the keys to report as down after the sample taken at `ms` (milliseconds, any origin).
   uint8_t update(bool valid, uint8_t keys, uint64_t ms)
   {
-    keys = valid ? uint8_t(keys & kKeysAll) : 0;
+    if (!valid) return uint8_t(stable & armed);
+    keys &= kKeysAll;
     if (!primed || keys != candidate || ms < since) {
       candidate = keys;
       since = ms;
