@@ -10,9 +10,12 @@
 #include <Sm8750DpClient.h>
 #include <Sm8750MmVotes.h>
 #include <Sm8750UsbcPort.h>
+#include <sys/sysctl.h>
 #include "DpBoard.h"
 #include "DpOutput.h"
 #include "Sm8750RpmhVote.h"
+
+SYSCTL_DECL(_machdep);
 
 extern "C" {   // Sm8750Gpu
 extern volatile uint32_t sm8750_mm_votes_owner;
@@ -205,11 +208,14 @@ private:
     // Under host.lock.
     DpDemand demand;
     bool clientFresh, soundClientFresh;
+    Sm8750PortDisplay testPort = {.lanes = 2, .hpd = true};   // the port of the test
 
     static bool dpuPublished(void *self, void *, IOService *dpu, IONotifier *);
     static void withdrawn(IOService *self);
     static void pass(void *self, const Sm8750PortDisplay *port);
     void publish();
+    static int testPlug(struct sysctl_oid *oid, void *self, int, struct sysctl_req *req);
+    void registerTestPlug();
 };
 OSDefineMetaClassAndStructors(Sm8750Dp, IOService)
 
@@ -239,7 +245,8 @@ void Sm8750Dp::pass(void *context, const Sm8750PortDisplay *port)
     auto *self = static_cast<Sm8750Dp *>(context);
     IOLockLock(self->host.lock);
     DpDemand demand = self->demand;
-    demand.port = *port;
+    demand.port = self->output->test ? self->testPort : *port;
+    demand.port.awake = port->awake;
     demand.client = self->host.client.plugged;
     const bool fresh = self->clientFresh, soundFresh = self->soundClientFresh;
     self->clientFresh = self->soundClientFresh = false;
@@ -314,6 +321,35 @@ IOReturn Sm8750Dp::callPlatformFunction(const OSSymbol *function, bool wait, voi
     return result;
 }
 
+int Sm8750Dp::testPlug(struct sysctl_oid *oid, void *context, int, struct sysctl_req *req)
+{
+    auto *self = static_cast<Sm8750Dp *>(context);
+    int in = self->testPort.hpd;
+    const int error = sysctl_handle_int(oid, &in, 0, req);
+    if (error || !req->newptr) return error;
+    IOLockLock(self->host.lock);
+    self->testPort.plugs += in && !self->testPort.hpd;
+    self->testPort.hpd = in;
+    IOLockUnlock(self->host.lock);
+    sm8750_port_kick();
+    return 0;
+}
+
+void Sm8750Dp::registerTestPlug()
+{
+    static struct sysctl_oid oid;   // filled in here: its parent and handler are signed pointers
+    oid.oid_parent = &sysctl__machdep_children;
+    oid.oid_number = OID_AUTO;
+    oid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    oid.oid_arg1 = this;
+    oid.oid_name = "sm8750_dp_test_plug";
+    oid.oid_handler = testPlug;
+    oid.oid_fmt = "I";
+    oid.oid_descr = "Test only (sm8750-dp=2): 0 pulls the made-up display, 1 plugs it in";
+    oid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&oid);
+}
+
 bool Sm8750Dp::start(IOService *provider)
 {
     if (!IOService::start(provider)) return false;
@@ -326,8 +362,8 @@ bool Sm8750Dp::start(IOService *provider)
         output = IONewZero(DpOutput<DpHost>, 1);
         if (!output) return false;
         new (output) DpOutput<DpHost>(host);
-        if (mode == kSm8750DpTest1440p60) output->test = &kTest1440p60;
-        if (mode == kSm8750DpTest2160p60) output->test = &kTest2160p60;
+        output->test = mode == kSm8750DpTest;
+        if (output->test) registerTestPlug();
         retain();   // the port's passes have no end
         sm8750_port_display(pass, this);
         if (OSDictionary *dpu = serviceMatching("Sm8750Dpu")) {

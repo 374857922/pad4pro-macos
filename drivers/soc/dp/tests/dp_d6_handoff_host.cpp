@@ -30,8 +30,8 @@ void testPlug()
 
   const Sm8750DpDisplay &s = r.m.shown;
   CHECK(std::string(s.vendor) == "TST" && std::string(s.name) == "UHD 60" && s.serial == 7 && s.widthMm == 600 && s.heightMm == 340);
-  CHECK(s.count == 3 && !s.current && s.modes[0].timing == dpuTiming(kTest2160p60) && s.modes[0].refresh == kTest2160p60.refresh16_16);
-  CHECK(s.modes[1].timing == dpuTiming(kTest1440p60) && s.modes[1].refresh == kTest1440p60.refresh16_16 && s.modes[2].timing.width == 1920);
+  CHECK(s.count == 3 && !s.current && s.modes[0].timing == dpuTiming(kRb2160p60) && s.modes[0].refresh == kRb2160p60.refresh16_16);
+  CHECK(s.modes[1].timing == dpuTiming(kRb1440p60) && s.modes[1].refresh == kRb1440p60.refresh16_16 && s.modes[2].timing.width == 1920);
   CHECK(s.modes[0].id == 1000 && s.modes[2].id == 1002);
 
   CHECK(r.run().empty());
@@ -812,20 +812,30 @@ void testSound()
   CHECK(r.run() == Log{"sound ready"});
 }
 
+// The test display: DpTestSink.h's answers, and not one AUX transfer.
 void testOpenLink()
 {
-  for (const DpExternalTiming *timing : {&kTest1440p60, &kTest2160p60}) {
-    Rig r;
-    r.out.test = timing;
-    CHECK((r.run() == Log{"hold", "power", "start " + std::to_string(timing->horizontal.active), "plugged", "sound ready"}));
-    CHECK(!r.m.transfers && r.m.scanned == dpuTiming(*timing) && r.m.shown.count == 1 && r.out.status() == Hotplug::Active);
-    CHECK(r.run().empty());
-    r.d.on = false;
-    CHECK((r.run() == Log{"sound silent", "stop", "power off", "release"}));
-    r.m.off();
-    r.d.on = true;
-    CHECK(r.run().size() == 5);
-  }
+  const Log up{"hold", "power", "start 3840", "plugged", "sound ready"};
+  Rig r;
+  r.out.test = true;
+  r.port(true);
+  CHECK(r.run() == up && r.m.scanned == dpuTiming(kRb2160p60) && r.out.status() == Hotplug::Active);
+  const Sm8750DpDisplay &s = r.m.shown;
+  CHECK(std::string(s.vendor) == "TST" && std::string(s.name) == "DisplayPort" && s.audio && s.count == 2 && !s.current);
+  CHECK(s.modes[1].timing == dpuTiming(kRb1440p60));
+  r.d.mode = s.modes[1].timing;
+  CHECK((r.run() == Log{"sound silent", "stop", "start 2560", "plugged", "sound ready"}) && s.current == 1);
+  r.d.on = false;
+  CHECK((r.run() == Log{"sound silent", "stop", "power off", "release"}));
+  r.m.off();
+  r.d.on = true;
+  CHECK((r.run() == Log{"hold", "power", "start 2560", "plugged", "sound ready"}));
+  r.port(false);
+  CHECK(r.run() == Log{"sound none"} + kDown);
+  r.m.off();
+  r.d.mode = {};
+  r.port(true);
+  CHECK(r.run() == up && !r.m.transfers);
 }
 
 }  // namespace

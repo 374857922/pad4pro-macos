@@ -98,6 +98,9 @@ inline std::vector<uint8_t> uhdMonitor(uint8_t serial = 7)
   return edid;
 }
 
+constexpr DpExternalTiming kRb2160p60{{4000, 3840, 32, 80, 48, true}, {2222, 2160, 5, 54, 3, false}, 533250000, 3931939};
+constexpr DpExternalTiming kRb1440p60{{2720, 2560, 32, 80, 48, true}, {1481, 1440, 5, 33, 3, false}, 241500000, 3928919};
+
 struct Model {
   // ---- the display
   std::vector<uint8_t> edid = uhdMonitor();
