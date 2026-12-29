@@ -95,6 +95,7 @@ struct Session {
     int touchpadState,touchpadAtSync;
     unsigned touchpadChanges,touchpadReports,heartbeatLength;
     bool touchpadOnSent;
+    erhaiwire::CoverBattery battery;
     erhaiwire::AttachState attach;
     erhaiwire::KeyGate keyGate;
     erhaiwire::TouchpadPolicy touchpadPolicy;
@@ -467,6 +468,19 @@ void publishKeyboardInUse(bool inUse) {
     session.owner->setProperty("erhai-keyboard-in-use",inUse?kOSBooleanTrue:kOSBooleanFalse);
     session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("erhai-keyboard-in-use"));
 }
+// Only the attached cover reports it here; over Bluetooth macOS reads the battery service itself.
+void publishBattery(erhaiwire::CoverBattery battery) {
+    if (!(battery != session.battery)) return;
+    session.battery=battery;
+    if (battery.percent < 0) {
+        session.owner->removeProperty("CoverBatteryPercent");
+        session.owner->removeProperty("CoverBatteryCharge");
+    } else {
+        session.owner->setProperty("CoverBatteryPercent",uint64_t(battery.percent),32);
+        session.owner->setProperty("CoverBatteryCharge",uint64_t(battery.charge),32);
+    }
+    session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("CoverBatteryPercent"));
+}
 void publishCoverAttached(bool attached) {
     session.owner->setProperty("CoverConnected",attached?kOSBooleanTrue:kOSBooleanFalse);
     session.owner->setProperty("erhai-keyboard-attached",attached?kOSBooleanTrue:kOSBooleanFalse);
@@ -474,6 +488,7 @@ void publishCoverAttached(bool attached) {
     publishKeyboardInUse(attached);
 }
 void setCoverAttached(bool attached) {
+    if(!attached) publishBattery({});
     if(session.attach.setHardware(attached)) publishCoverAttached(session.attach.published);
 }
 void syncAttachSim() {
@@ -797,6 +812,7 @@ void frame(const uint8_t *f) {
             ++session.generalFrames;
             const int v=erhaiwire::touchpadStatus(d,n);
             if(v>=0){++session.touchpadReports;session.touchpadPolicy.onUserToggle(v);touchpad(v);}
+            if(erhaiwire::CoverBattery b;erhaiwire::batteryStatus(d,n,b))publishBattery(b);
         }
         const bool lcdState=cmd==0x3b && n==4 && d[0]==2 && d[1]==2;
         if(lcdState && d[2]==0 && d[3]==1)++session.awakeFrames;

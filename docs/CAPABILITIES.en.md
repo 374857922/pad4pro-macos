@@ -143,7 +143,7 @@ Video is 4:2:0 and progressive in both directions. The chip has no VP9 or AV1 en
 | --- | --- |
 | Touchscreen | Up to 8 fingers; scrolling, zooming and gestures |
 | Stylus | 16,384 steps of pressure, tilt up to 60°, hover, eraser and side button |
-| Keyboard cover | Attached or over Bluetooth; Mac layout, media keys, Caps Lock light |
+| Keyboard cover | Attached or over Bluetooth; Mac layout, media keys, Caps Lock light; battery level while attached |
 | Trackpad | Up to 5 fingers; gestures with two, three and four fingers, inertial scrolling and zoom |
 
 ## Connections

@@ -42,6 +42,12 @@ int main() {
     // General report 3b 03 0c 01 state, and the unrelated battery report 0x0e.
     uint8_t status[]={0x0c,1,1}, battery[]={0x0e,2,80,0};
     assert(erhaiwire::touchpadStatus(status,3)==1 && erhaiwire::touchpadStatus(battery,4)==-1);
+    erhaiwire::CoverBattery level;
+    assert(level.percent==-1 && !erhaiwire::batteryStatus(status,3,level) && !erhaiwire::batteryStatus(battery,3,level));
+    assert(erhaiwire::batteryStatus(battery,4,level) && level.percent==80 && level.charge==0);
+    uint8_t charging[]={0x0e,2,100,0x1f}, absurd[]={0x0e,2,101,0};
+    assert(erhaiwire::batteryStatus(charging,4,level) && level.percent==100 && level.charge==1);
+    assert(!erhaiwire::batteryStatus(absurd,4,level) && level.percent==100);
     // The host command is the vendor's 3a 03 11 01 00 in the standard frame.
     uint8_t tx[32];uint16_t crc;
     const unsigned size=erhaiwire::emit(tx,0x3a,erhaiwire::touchpadOn,sizeof(erhaiwire::touchpadOn),crc);
