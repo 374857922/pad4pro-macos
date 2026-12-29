@@ -693,6 +693,8 @@ HTML_ATTR = re.compile(r'<(img|a)\b[^>]*?\b(src|href)\s*=\s*"([^"]*)"', re.I)
 HTML_ID = re.compile(r'<a\b[^>]*?\b(?:id|name)\s*=\s*"([^"]*)"', re.I)
 REVIEW_MARKER = re.compile(r'^\s*(?:核对|Check:)|^\s*/?[A-Za-z]+-?\d+\s*$')
 TABLE_RULE = re.compile(r'^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$')
+# A path in NOTICE; its first three names tell this tree's drivers from the upstream ones NOTICE also cites.
+NOTICE_PATH = re.compile(r'(?<![\w/.-])([\w.-]+/[\w.-]+/[\w.-]+)(?:/[\w.+-]*\w)*')
 PINNED_RELEASE = re.compile(r'(?<![A-Za-z0-9])v0\.\d+\.\d+(?![0-9])')
 NUMBERED_RULES = {'CONTRIBUTING.en.md': ('Purpose and method', 'Before writing code', 'Design rules',
                                          'Regression and performance', 'Self-review before opening a pull request',
@@ -781,13 +783,16 @@ def numbered(text, title):
 def doc_findings(head):
     """(errors, pending) of the Markdown at head, each a (where, what): every relative link and anchor resolves; each
     X.md and X.en.md have the same heading levels, link targets, images and table rows; CONTRIBUTING's numbered rules
-    agree in both languages. Markdown in a tree imported from upstream (ORIGIN.toml at its root) stays as upstream
+    agree in both languages; what NOTICE names in this tree exists. Markdown in a tree imported from upstream (ORIGIN.toml at its root) stays as upstream
     wrote it. Pending are review markers, missing images and pinned release tags, which only a release cannot have."""
     paths = set(git('ls-tree', '-r', '-t', '-z', '--name-only', head).split('\0')) - {''} | {'.'}
     origins = {posixpath.dirname(p) for p in paths if posixpath.basename(p) == 'ORIGIN.toml'}
     docs = {p: Doc(p, git('show', f'{head}:{p}')) for p in sorted(paths)
             if p.endswith('.md') and not any(p.startswith(o + '/') for o in origins)}
     errors, pending = [], []
+    for number, line in enumerate(show(head, 'NOTICE'), 1):
+        errors += [(f'NOTICE:{number}', f'names {m[0]}, which is not in the tree')
+                   for m in NOTICE_PATH.finditer(line) if m[1] in paths and m[0] not in paths]
     for doc in docs.values():
         for line, image, target in doc.links:
             place = resolve(doc.rel, target)

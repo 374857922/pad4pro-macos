@@ -672,6 +672,9 @@ class PrCheckTests(unittest.TestCase):
             run_git(repo, 'checkout', '-q', '-b', 'feat')
             spdx = '<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->\n'
             (repo / 'docs/guide.md').write_text(spdx + '# 指南\n\n## 步骤\n\n[构建](BUILD.md)\n[别处](https://example.org/a.zh-CN.md)\n![图](a.jpg)\n', encoding='utf-8')
+            (repo / 'NOTICE').write_text('Linux: drivers/soc/qcom/a.c, kept in docs/guide.md and docs/a/old/x.c.\n', encoding='utf-8')
+            (repo / 'docs/a/old').mkdir(parents=True)
+            (repo / 'docs/a/old/y.c').write_text('// SPDX-License-Identifier: BSD-2-Clause-Patent\n', encoding='utf-8')
             (repo / 'docs/guide.en.md').write_text(spdx + '# Guide\n\n[Build](BUILD.md)\n<!-- Check: the step -->\n'
                                                    'See v0.1.0.\n[Elsewhere](https://example.org/a.md)\n![Picture](a.en.jpg)\n', encoding='utf-8')
             run_git(repo, 'add', '.')
@@ -679,6 +682,8 @@ class PrCheckTests(unittest.TestCase):
             res = self.run_check(repo, '--base', 'main', '--no-tests')
             self.assertIn('FAIL docs docs/guide.md:6: missing link target BUILD.md', res.stdout)
             self.assertIn('FAIL docs docs/guide.md / docs/guide.en.md: heading levels differ', res.stdout)
+            self.assertIn('FAIL docs NOTICE:1: names docs/a/old/x.c, which is not in the tree', res.stdout)
+            self.assertNotIn('names drivers/soc/qcom', res.stdout)
             self.assertNotIn('link targets differ', res.stdout)
             self.assertNotIn('images differ', res.stdout)
             # What the base already had (CONTRIBUTING's links into files the fixture lacks) is not this range's.
