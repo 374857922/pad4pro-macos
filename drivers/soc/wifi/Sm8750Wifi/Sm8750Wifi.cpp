@@ -5269,7 +5269,7 @@ __attribute__((noinline)) void awdlDrainInbox()
   }
   while (gAwdlInbox->actionCount > 0) {
     const AwdlActionItem &a = gAwdlInbox->actionQ[gAwdlInbox->actionHead];
-    if (!gAwdlBridge->enqueueAction(a.frame, a.length, a.freqMhz)) break;
+    if (!gAwdlBridge->enqueueAction(a.frame, a.length)) break;
     gAwdlInbox->actionHead = (gAwdlInbox->actionHead + 1) % kAwdlActionQueueCap;
     --gAwdlInbox->actionCount;
   }
@@ -5318,6 +5318,7 @@ __attribute__((noinline)) void awdlTurn(IOService *owner, uint64_t now)
 {
   if (!gAwdlBridge || !gAwdlInbox || !gAwdlTxLock) return;
   awdlDrainInbox();
+  gAwdlBridge->setStationFreq(!stationLinkLive() || !gSta.vdevUp ? 0 : gSta.choice.freq ? gSta.choice.freq : gSta.choice.net.freq);
   // AWDL's DMA comes out of this radio pass's window only once awdl0 asks for the radio: a pass without AirDrop takes none.
   if (gAwdlBridge->desiredEnabled && !gAwdlBridge->dmaReady && !gAwdlDmaFailed && !gAwdlBridge->initDma(gArena)) {
     gAwdlDmaFailed = true;
@@ -5543,7 +5544,7 @@ extern "C" int sm8750_wifi_awdl_add_peer(const uint8_t mac[6], uint32_t flags)
   return 0;
 }
 
-extern "C" int sm8750_wifi_awdl_send_action(const uint8_t *frame, uint32_t length, uint32_t freq_mhz)
+extern "C" int sm8750_wifi_awdl_send_action(const uint8_t *frame, uint32_t length)
 {
   if (!gAwdlTxLock || !gAwdlInbox || !frame || length < 24 || length > SM8750_WIFI_AWDL_MAX_ACTION) return EINVAL;
   IOLockLock(gAwdlTxLock);
@@ -5552,7 +5553,6 @@ extern "C" int sm8750_wifi_awdl_send_action(const uint8_t *frame, uint32_t lengt
     return ENOBUFS;
   }
   AwdlActionItem &a = gAwdlInbox->actionQ[(gAwdlInbox->actionHead + gAwdlInbox->actionCount) % kAwdlActionQueueCap];
-  a.freqMhz = freq_mhz;
   a.length = uint16_t(length);
   __builtin_memcpy(a.frame, frame, length);
   ++gAwdlInbox->actionCount;
