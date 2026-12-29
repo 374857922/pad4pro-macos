@@ -1406,29 +1406,14 @@ void NativeGopDisplay::vblFired(OSObject *owner, IOTimerEventSource *)
     display->swap_begin_gated();
 }
 
-// AppleParavirtDisplay::clean_queue_gated: whether a queued swap is ready to be programmed.
+// AppleParavirtDisplay::clean_queue_gated: whether a queued swap is ready to be programmed. The family's passes for obsolete, no-op and
+// dummy swaps are left out: they compare with the last completed swap, and up to 16 are ahead of it.
 bool NativeGopDisplay::clean_queue_gated()
 {
     if (at<IOMFBSwapIORequest *>(this, kCurrentSwap) || !at<IOMFBSwapIORequest *>(this, kSwapQueueFirst))
         return false;
-    uint32_t queued[32];
-    unsigned count = 0;
-    for (IOMFBSwapIORequest *it = at<IOMFBSwapIORequest *>(this, kSwapQueueFirst); it && count < 32; it = at<IOMFBSwapIORequest *>(it, kSwapNext))
-        queued[count++] = at<uint32_t>(it, kSwapID);
-    const bool obsolete = dropObsoleteSwaps_gated();
-    if (!obsolete) {
-        dropNoOpSwaps_gated();
-        dropAbortedSwaps_gated(false);
-        dropDummySwaps_gated();
-    }
-    for (unsigned i = 0; i < count; i++) {   // what the family dropped from its queue finished
-        bool kept = false;
-        for (IOMFBSwapIORequest *it = at<IOMFBSwapIORequest *>(this, kSwapQueueFirst); it && !kept; it = at<IOMFBSwapIORequest *>(it, kSwapNext))
-            kept = at<uint32_t>(it, kSwapID) == queued[i];
-        if (!kept)
-            finishSwap(queued[i]);
-    }
-    return !obsolete && at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr;
+    dropAbortedSwaps_gated(false);
+    return at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr;
 }
 
 // AppleParavirtDisplay::swap_begin_gated: the family calls it when a swap is submitted, the VBL timer every refresh.
@@ -1867,7 +1852,7 @@ void NativeGopDisplay::reconcileIdle_gated()
     IOLockUnlock(lock);
 }
 
-// The family completed or dropped swapID (notify_swap_done_gated, clean_queue_gated) or aborted it (abort_swap_gated).
+// The family completed swapID (notify_swap_done_gated) or aborted it (abort_swap_gated).
 void NativeGopDisplay::finishSwap(uint32_t swapID)
 {
     IOLock *const lock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE);

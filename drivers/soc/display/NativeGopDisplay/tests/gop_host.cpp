@@ -1128,7 +1128,7 @@ struct Config {
   int dirty = 0;
   bool damageMode = false;
   int64_t fullPeriod = 400000;
-  unsigned dropOneIn = 0;    // the family drops a queued frame swap that a newer frame swap follows, one in N (0: never)
+  unsigned dropOneIn = 0;    // the family aborts a queued frame swap that a newer frame swap follows, one in N (0: never)
   bool gapGuard = true;      // the driver makes a frame whole after a swap-number gap (SwapSequence)
   int64_t shotEvery = 0, shotCopy = 12000;   // a screenshot of the flipped surface this often (0: none), and how long it reads
   bool shotHolds = true;                     // no swap completes while one reads (InFlight::readers)
@@ -1432,8 +1432,7 @@ private:
   {
     const FamilySwap swap{l, ++nextId};
     result.swaps++;
-    // dropObsoleteSwaps_gated, as far as it matters here: a frame that a newer frame replaces before the driver takes it is never
-    // shown, and its number never reaches the driver
+    // A frame aborted while a newer one is queued behind it is never shown, and its number never reaches the driver.
     if (cfg.dropOneIn && l.mask == 1) {
       if (held) {
         held = false;
@@ -1990,7 +1989,7 @@ static void testSimulation()
       std::printf("sim damage, a region that leaves changes out: the audit tripped after %u damage copies; %u idle mismatches before\n",
                   r.damageCopies, r.idleMismatches);
   }
-  // The family drops queued frames (dropObsoleteSwaps_gated): the next frame's region does not name the dropped one's change. With
+  // The family drops aborted frames from its queue: the next frame's region does not name the dropped one's change. With
   // the swap numbers' gap rule the frame after a drop is whole and nothing is missed; without it the audit has to catch it.
   for (unsigned seed = 1; seed <= 6; seed++) {
     Config c;
