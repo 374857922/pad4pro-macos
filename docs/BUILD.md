@@ -336,7 +336,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 | `installer-device android-archive` | 平板已装 Ubuntu（有 `linux_rootfs`），取 Ubuntu 切换器存的原厂分区 |
 | `copy original host Android triplet` | 用 `--android-backup` 指定的文件 |
 
-平板上已经装过本项目时，一律加 `--android-backup`，指向上次安装时 `--work` 里的 `backup/android/`，例如 `--android-backup ~/erhai-macos/install-1/backup/android`。没有 Linux 的布局不加就会被拒；含 Linux 的布局不加时会去 Linux 分区里找 Ubuntu 切换器存的原厂分区，找不到要到执行时的备份一步才失败。这些文件必须是这台平板原厂的完整分区镜像，改过的 boot 不能当原厂备份。
+平板上已经装过本项目时，一律加 `--android-backup`，指向上次安装时 `--work` 里的 `backup/android/`，例如 `--android-backup ~/erhai-macos/install-1/backup/android`。没有 Linux 的布局不加就会被拒；含 Linux 的布局不加时会去 Linux 分区里找 Ubuntu 切换器存的原厂分区，找不到要到执行时的备份一步才失败。这些文件必须是这台平板原厂的完整分区镜像，改过的 boot 不能当原厂备份。装过本项目之后又重新装过 Android 的（完整包写过 A 槽的启动分区），不要加，安装器直接备份平板上现在的。
 
 上次安装的 `--work` 已经丢失时，可以从与平板上 Android 同一版本的完整更新包里提取 `boot.img`、`init_boot.img`、`vendor_boot.img`，改名为 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img` 放进一个目录，作为 `--android-backup`；安装器会核对每个文件的大小和分区相同。
 
@@ -522,6 +522,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 | `backup/gpt.bin`、`backup/table.txt`、`backup/backup.json` | 安装前的分区表和它的记录 | 恢复 Android 时还原分区表 |
 | `backup/current/` | 安装前 A 槽的 `boot_a.img`、`init_boot_a.img`、`vendor_boot_a.img` | 分区表还没改时回到原来的系统 |
 | `backup/android/` | 原厂 Android 的这三个启动分区 | 恢复 Android；以后在没有 Linux 的布局上重装时作 `--android-backup` |
+| `backup/bootloader/` | 这台平板自己的 `abl_a`、`abl_b`、`engineering_cdt_a`、`engineering_cdt_b` | 只留存，安装器不写这几个分区 |
 | `install-state.json` | 安装做到了哪一步 | 安装中断后 `resume` |
 | `identity/IDENTITY.BIN` | 安装时为这台平板生成的身份 | 记录 |
 | `update-backup/<时间>/` | 每次升级前的 ESP 文件；换过 `boot_a` 的，还有原来的 `boot_a.img` 和它的记录 `backup.json` | 升级中断后接着做；升级后出问题时回退 |

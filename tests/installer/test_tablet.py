@@ -477,12 +477,7 @@ class TabletFlows(unittest.TestCase):
         cls.fx = host.Acceptance
         cls.aux = (host.sealed_boot(b'init_boot_a', host.AUX_BYTES), host.sealed_boot(b'vendor_boot_a', host.AUX_BYTES))
         # The stock boot_a carries the boot version ABL checks, which the written boot_a keeps.
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'android.img'
-            HOOK['seal_boot_image'](host.make_v4_android_raw(cls.fx.android_kernel), host.BOOT_BYTES,
-                                    dict(rollback_index=3, rollback_index_location=0, flags=0, props=VERSION_PROPS),
-                                    host.AVBTOOL, path)
-            cls.android_boot = path.read_bytes()
+        cls.android_boot = host.sealed_android(cls.fx.android_kernel, VERSION_PROPS)
 
     @classmethod
     def tearDownClass(cls):
@@ -543,7 +538,7 @@ class TabletFlows(unittest.TestCase):
         self.assertIn(f'args_file = "/{OWN_DIR}/cmdline"', menu)
         self.assertEqual(len(tomllib.loads(menu)['entry']), len(LAYOUT_SYSTEMS[layout]) + 4)
         self.assertIn(json.loads(files[tablet.BACKUP + '/backup.json'])['android_source'],
-                      ('current-stock-layout', 'host-archive'))
+                      ('current-stock-layout', 'earlier-backup'))
         self.assertEqual(files[tablet.BACKUP + '/android/boot_a.img'], self.android_boot)
         boot = self.boot_a(t)
         hooked = HOOK['inspect_hooked_boot'](boot)
@@ -904,29 +899,70 @@ class TabletFlows(unittest.TestCase):
         return {name: host.sha(data) for name, data in self.esp_files(t).items() if name.startswith(tablet.BACKUP)}
 
     def test_the_bootloader_partitions_are_kept_with_the_backup(self):
-        """abl and engineering_cdt, which the installer never writes, are copied as they are and listed in the record."""
-        for with_b in (True, False):
-            with self.subTest(bootloader_b_present=with_b):
-                t = self.tablet(name=f'bootloader-{with_b}')
-                own = {}
-                for name in main.BOOTLOADER:
-                    if not with_b and name.endswith('_b'):
-                        continue
-                    own[name] = f'bootloader {name}'.encode()
-                    (t.root / 'dev/disk/by-partlabel' / name).write_bytes(own[name])
+        """abl and engineering_cdt, which the installer never writes, as they are; a backup made without them gets those the
+        tablet has, and stays as it was otherwise."""
+        bootloader = {name: f'bootloader {name}'.encode() for name in main.BOOTLOADER if name != 'engineering_cdt_b'}
+        added = {f'{tablet.BACKUP}/bootloader/{name}.img': host.sha(data) for name, data in bootloader.items()}
+        for mode in ('install', 'update', 'reinstall-macos'):
+            with self.subTest(mode=mode):
+                t = self.tablet(name=mode)
+                before = {}
+                if mode != 'install':
+                    self.install('android-macos', t)
+                    before = self.backup(t)
+                for name, data in bootloader.items():
+                    (t.root / 'dev/disk/by-partlabel' / name).write_bytes(data)
+                self.run_installer(self.installer(t, mode, 'android-macos', run=1))
+                after = self.backup(t)
+                self.assertEqual({name: after[name] for name in after if '/bootloader/' in name}, added)
+                self.assertLessEqual({**before, **added}.items(), after.items())
+
+    def test_a_backup_cut_short_is_made_again(self):
+        first, _ = self.install('android-macos', self.tablet(name='whole'))
+        whole = self.backup(first)
+        for stop in range(len(whole)):
+            with self.subTest(files=stop):
+                t = self.tablet(name=f'cut-{stop}')
                 app = self.installer(t, 'install', 'android-macos')
-                self.stop_after(app, 'flash:macos_nvram')
-                self.run_installer(self.installer(t, 'install', 'android-macos', run=1))
+                put, left = app.put, [stop]
+
+                def cut(root, rel, source, put=put, left=left):
+                    if not left[0]:
+                        raise Stop
+                    left[0] -= 1
+                    put(root, rel, source)
+                app.put = cut
+                with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
+                    app.run()
+                app = self.installer(t, 'install', 'android-macos', run=1)
+                with contextlib.redirect_stdout(self.log):
+                    app.connect()
+                self.assertFalse(app.read_esp().get('backup'))
+                app.events = tablet.Events()
+                self.stop_after(app, 'format:macos_esp')
+                again = self.backup(t)
+                self.assertEqual(again.keys(), whole.keys())   # the table is the one the run before wrote
+                self.assertLessEqual({name: data for name, data in whole.items() if '/android/' in name}.items(), again.items())
+
+    def test_android_installed_again_gets_a_new_backup(self):
+        """Its full package also writes the boot partitions of the slot it goes to, over the hooked boot_a (#970)."""
+        again = dict(boot_a=host.sealed_android(self.fx.android_kernel, VERSION_PROPS | {
+            'com.android.build.boot.security_patch': '2026-11-05'}),
+                     init_boot_a=host.sealed_boot(b'newer init_boot_a'), vendor_boot_a=host.sealed_boot(b'newer vendor_boot_a'))
+        for mode, layout in (('install', 'android-macos'), ('install', 'macos'), ('reinstall-macos', None)):
+            with self.subTest(mode=mode, layout=layout):
+                t, _ = self.install('android-macos' if layout else 'macos', self.tablet(name=f'{mode}-{layout}'))
+                for name, data in again.items():
+                    (t.root / 'dev/disk/by-partlabel' / name).write_bytes(data)
+                t.slots = host.slots_line(again['vendor_boot_a'])
+                self.run_installer(self.installer(t, mode, layout, run=1))
                 files = self.esp_files(t)
                 record = json.loads(files[tablet.BACKUP + '/backup.json'])
-                for name, data in own.items():
-                    self.assertEqual(files[f'{tablet.BACKUP}/bootloader/{name}.img'], data)
-                    self.assertEqual(record['bootloader'][name], {'bytes': len(data), 'sha256': host.sha(data)})
-                for name in main.BOOTLOADER:
-                    if name not in own:
-                        self.assertNotIn(f'{tablet.BACKUP}/bootloader/{name}.img', files)
-                        self.assertIsNone(record['bootloader'][name])
-                self.assertEqual(set(record['current']), set(main.TRIPLET))
+                for name, data in again.items():
+                    self.assertEqual(files[f'{tablet.BACKUP}/android/{name}.img'], data)
+                    self.assertEqual(record['android'][name], dict(bytes=len(data), sha256=host.sha(data)))
+                self.assertEqual(HOOK['parse_avb_footer'](self.boot_a(t))['props']['com.android.build.boot.security_patch'],
+                                 '2026-11-05')
 
     def test_a_later_installation_keeps_the_first_backup(self):
         first, _ = self.install('android-macos', self.tablet(name='first'))
@@ -937,26 +973,6 @@ class TabletFlows(unittest.TestCase):
                 self.stop_after(app, stop) if stop else self.run_installer(app)
                 self.run_installer(self.installer(t, 'install', 'macos', run=1))
                 self.assertEqual(self.backup(t), self.backup(first))
-
-    def test_a_backup_made_before_the_bootloader_was_kept_gets_it_on_reinstall(self):
-        """The first backup stays as it was; the bootloader partitions this run reads are added beside it."""
-        t, _ = self.install('android-macos', self.tablet(name='older'))
-        store = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}'
-        kept = {name: data for name, data in self.esp_files(t).items() if name.startswith(tablet.BACKUP)}
-        for name in main.BOOTLOADER:
-            (t.root / 'dev/disk/by-partlabel' / name).write_bytes(f'bootloader {name}'.encode())
-        self.run_installer(self.installer(t, 'reinstall-macos', 'android-macos', run=1))
-        files = self.esp_files(t)
-        record = json.loads(files[tablet.BACKUP + '/backup.json'])
-        for name, data in kept.items():
-            if name != tablet.BACKUP + '/backup.json':
-                self.assertEqual(files[name], data)
-        for name in main.BOOTLOADER:
-            data = f'bootloader {name}'.encode()
-            self.assertEqual(files[f'{tablet.BACKUP}/bootloader/{name}.img'], data)
-            self.assertEqual(record['bootloader'][name], {'bytes': len(data), 'sha256': host.sha(data)})
-        for key in ('serial', 'disk_guid', 'table_sha256', 'gpt_sha256', 'current', 'android', 'android_source'):
-            self.assertEqual(record[key], json.loads(kept[tablet.BACKUP + '/backup.json'])[key])
 
     def test_a_full_install_keeps_the_tablets_debug_channel(self):
         t, _ = self.install('android-linux-macos')
@@ -1057,28 +1073,6 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual(self.boot_a(t), boot)
         self.assertEqual([e for e in t.events if e[0] in ('flash', 'erase', 'assemble', 'format', 'table')], [])
         self.assertIn(('mark-boot', 'macos_esp'), t.events)
-
-    def test_an_update_adds_the_bootloader_to_a_backup_made_before_it_was_kept(self):
-        """The first backup stays as it was; the bootloader partitions are added beside it, and nothing else changes."""
-        t, _ = self.install('android-macos', self.tablet(name='older'))
-        kept = {name: data for name, data in self.esp_files(t).items() if name.startswith(tablet.BACKUP)}
-        # The backup the tablet came with: no bootloader directory and no record of one.
-        self.assertNotIn(tablet.BACKUP + '/bootloader/abl_a.img', kept)
-        for name in main.BOOTLOADER:
-            (t.root / 'dev/disk/by-partlabel' / name).write_bytes(f'bootloader {name}'.encode())
-        self.run_installer(self.installer(t, 'update'))
-        files = self.esp_files(t)
-        record = json.loads(files[tablet.BACKUP + '/backup.json'])
-        for name, data in kept.items():
-            if name != tablet.BACKUP + '/backup.json':
-                self.assertEqual(files[name], data)
-        for name in main.BOOTLOADER:
-            data = f'bootloader {name}'.encode()
-            self.assertEqual(files[f'{tablet.BACKUP}/bootloader/{name}.img'], data)
-            self.assertEqual(record['bootloader'][name], {'bytes': len(data), 'sha256': host.sha(data)})
-        before = json.loads(kept[tablet.BACKUP + '/backup.json'])
-        for key in ('serial', 'disk_guid', 'table_sha256', 'gpt_sha256', 'current', 'android', 'android_source'):
-            self.assertEqual(record[key], before[key])
 
     def test_the_fat_is_repaired_once_before_the_first_write(self):
         t, _ = self.install('android-macos')

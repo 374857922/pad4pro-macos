@@ -24,11 +24,9 @@ import re
 import runpy
 import shlex
 import shutil
-import struct
 import tempfile
 import urllib.request
 import uuid
-import zlib
 
 import isc_volumes
 import main
@@ -42,6 +40,7 @@ REPO = main.REPO
 DIR = 'EFI/erhai-installer'
 STATE = DIR + '/state.json'
 BACKUP = DIR + '/backup'
+RECORD = 'backup.json'
 SAVED = DIR + '/work'
 LOG = DIR + '/install.log'
 # Not the /run/esp a host's tools/install mounts through installer-server in the same session.
@@ -168,6 +167,7 @@ class TabletInstaller(main.Installer):
         self.env_bytes = 0
         self.resumed = False
         self.esp_checked = False
+        self.backup_source = None   # the directory a backup comes to a fresh ESP from
         self.beside = None   # the system disk assembled beside the installed one: its layout and its place on the partition
         serial = fastboot.variable('serialno')
         self._own_work = work is None
@@ -313,7 +313,7 @@ class TabletInstaller(main.Installer):
         try:
             with self.esp() as root:
                 found = {}
-                for key, rel in (('state', STATE), ('backup', BACKUP + '/backup.json'), ('version', 'EFI/DARWIN/VERSION')):
+                for key, rel in (('state', STATE), ('backup', f'{BACKUP}/{RECORD}'), ('version', 'EFI/DARWIN/VERSION')):
                     if (root / rel).is_file():
                         try:
                             found[key] = json.loads((root / rel).read_text())
@@ -364,15 +364,6 @@ class TabletInstaller(main.Installer):
         finally:
             self.esp_checked = False
             self.channel.run('blockdev --setro ' + CFG['disk'])
-
-    @staticmethod
-    def inspect_boot(path):
-        """(whole, hooked): whether the boot_a image at PATH is one, not what a power cut left of its replacement, and what
-        inspect_hooked_boot finds in it."""
-        try:
-            return True, runpy.run_path(str(main.HOOK_TOOL))['inspect_hooked_boot'](Path(path).read_bytes())
-        except (ValueError, struct.error, zlib.error):
-            return False, None
 
     def installed_layout(self):
         """The layout installed now, from the GPT and boot_a, or None when macOS is not installed."""
@@ -437,49 +428,38 @@ class TabletInstaller(main.Installer):
                 self.put_bytes(root, STATE, json.dumps(self.state, indent=2).encode() + b'\n')
 
     def esp_backup(self, root):
-        """Keep the first backup an installation made on this tablet: the one restore-android goes back to. A fresh ESP gets
-        back the one it held."""
-        if (root / BACKUP / 'backup.json').is_file():
-            # A backup from before the bootloader partitions were kept gets them, and nothing else of it changes.
-            if not (root / BACKUP / 'bootloader').is_dir():
-                self.put_bootloader(root)
-            return
-        first = self.work / 'esp-backup'
-        source = first if first.is_dir() else self.work / 'backup'
-        for path in sorted(p for p in source.rglob('*') if p.is_file()):
-            rel = path.relative_to(source).as_posix()
-            if rel.startswith('current/') and (source / 'android' / path.name).is_file() and \
-                    main.digest(path) == main.digest(source / 'android' / path.name):
-                continue
-            self.put(root, f'{BACKUP}/{rel}', path)
+        """Keep the first backup an installation made on this tablet, the one restore-android goes back to, until Android itself
+        is installed again. backup.json is its last file: a directory without it is no backup."""
+        source, kept = self.backup_source, root / BACKUP
+        if source and not ((kept / RECORD).is_file() and (kept / RECORD).read_bytes() == (source / RECORD).read_bytes()):
+            (kept / RECORD).unlink(missing_ok=True)
+            self.channel.run('sync')
+            shutil.rmtree(kept, ignore_errors=True)
+            for path in sorted(p for p in source.rglob('*') if p.is_file() and p.name != RECORD):
+                if path.parent.name != 'current' or not (source / 'android' / path.name).is_file() or \
+                        main.digest(path) != main.digest(source / 'android' / path.name):
+                    self.put(root, f'{BACKUP}/{path.relative_to(source).as_posix()}', path)
+            self.channel.run('sync')
+            self.put(root, f'{BACKUP}/{RECORD}', source / RECORD)
+        self.keep_bootloader(root)
 
-    def put_bootloader(self, root):
-        """The bootloader partitions this run read, beside a backup that was made without them."""
-        record = json.loads((root / BACKUP / 'backup.json').read_text())
-        kept = {}
-        for name, identity in self.boot_info().items():
-            if name not in main.BOOTLOADER:
-                continue
-            staged = self.work / 'staged-bootloader' / (name + '.img')
-            staged.parent.mkdir(exist_ok=True)
-            self.channel.download('/dev/disk/by-partlabel/' + name, staged)
-            need(staged.stat().st_size == identity['bytes'] and main.digest(staged) == identity['sha256'],
-                 f'Incomplete {name} backup; refusing writes')
-            self.put(root, f'{BACKUP}/bootloader/{name}.img', staged)
-            kept[name] = identity
-        for name in main.BOOTLOADER:
-            kept.setdefault(name, None)
-        record['bootloader'] = kept
-        self.put_bytes(root, f'{BACKUP}/backup.json', json.dumps(record, indent=2).encode() + b'\n')
+    def keep_bootloader(self, root):
+        """Add the bootloader's partitions to a backup made without them."""
+        kept, info = root / BACKUP, self.boot_info()
+        names = [n for n in main.BOOTLOADER if n in info and not (kept / 'bootloader' / (n + '.img')).is_file()]
+        if names and (kept / RECORD).is_file():
+            self.save(names, info, self.work / 'bootloader')
+            for name in names:
+                self.put(root, f'{BACKUP}/bootloader/{name}.img', self.work / 'bootloader' / (name + '.img'))
 
     def load_backup(self):
         """The ESP's backup, copied into work/esp-backup: (directory, record)."""
         target = self.work / 'esp-backup'
         shutil.rmtree(target, ignore_errors=True)
         with self.esp() as root:
-            need((root / BACKUP / 'backup.json').is_file(), 'The ESP holds no backup of the original Android')
+            need((root / BACKUP / RECORD).is_file(), 'The ESP holds no backup of the original Android')
             shutil.copytree(root / BACKUP, target)
-        record = json.loads((target / 'backup.json').read_text())
+        record = json.loads((target / RECORD).read_text())
         for name in main.TRIPLET:
             # A stock tablet's current triplet is its original one, kept once.
             current = target / 'current' / (name + '.img')
@@ -587,27 +567,21 @@ class TabletInstaller(main.Installer):
             LAYOUT_SYSTEMS[self.args.layout], board_config=self.board_toml), self.state.get('debug_channel', False))
         self.put_bytes(root, main.MENU, main.menu_config.set_installer(text, self.environment).encode())
 
-    # The backup, as the host makes it, from the ESP when an earlier installation left one there.
-
-    def no_android_backup(self, current, android):
+    def no_android_backup(self, refusal):
+        if refusal:
+            raise refusal
         print('WARNING No original Android boot is on this tablet; restore-android stays unavailable', flush=True)
-        return None
 
     def prepare_backup(self, esp):
-        """The host's backup, from the ESP's when an earlier installation left one, or from boot_a while it is not
-        hooked: nothing writes boot_a before the end, so an unhooked one is still the one the tablet came with."""
+        """The host's backup. The ESP's from an earlier installation stays the one to keep, unless Android was installed again."""
+        kept = None
         if esp.get('android'):
-            target, _ = self.load_backup()
-            self.args.android_backup = target / 'android'
-        elif self.existing != 'stock':
-            raw = self.work / 'unhooked/boot_a.img'
-            raw.parent.mkdir(exist_ok=True)
-            for name in main.TRIPLET:
-                self.channel.download('/dev/disk/by-partlabel/' + name, raw.with_name(name + '.img'))
-            if self.inspect_boot(raw) == (True, None):
-                self.check_original_boot(raw.read_bytes())
-                self.args.android_backup = raw.parent
-        return self.backup(self.boot_info())
+            self.earlier_backup, kept = self.load_backup()
+        made = self.backup(self.boot_info())
+        record = json.loads((made / RECORD).read_text())
+        renewed = record['android_source'] == 'current-stock-layout' and kept and record['android'] != kept['android']
+        self.backup_source = self.earlier_backup if kept and not renewed else made
+        return record
 
     # The transactions.
 
@@ -680,11 +654,7 @@ class TabletInstaller(main.Installer):
                 self.keep_installed_files(self.work / 'kept')
             self.sensor_pack()
             self.identity_file()
-            backup_dir = self.prepare_backup(esp)
-            record = json.loads((backup_dir / 'backup.json').read_text())
-            if record['android_source'] == 'current-stock-layout':
-                # Both copies are the same. Even without Android, write_boot needs the original boot version.
-                runpy.run_path(str(main.HOOK_TOOL))['parse_avb_footer']((backup_dir / 'android/boot_a.img').read_bytes())
+            record = self.prepare_backup(esp)
             if 'android' in LAYOUT_SYSTEMS[self.args.layout] and record['android_source']:
                 self.check_aux_boot(record['current'], record)
             self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,
@@ -803,8 +773,6 @@ class TabletInstaller(main.Installer):
             print('this release does not change boot_a; not written', flush=True)
             return
         backup = self.work / 'backup/android/boot_a.img'
-        if not backup.is_file() and (self.work / 'esp-backup/android/boot_a.img').is_file():
-            backup = self.work / 'esp-backup/android/boot_a.img'
         if not backup.is_file() and self.has_esp():
             with self.esp() as root:
                 if (root / BACKUP / 'android/boot_a.img').is_file():
@@ -892,10 +860,8 @@ class TabletInstaller(main.Installer):
             self.events.step('boot')
         if not self.inspect_boot(self.work / 'live-boot_a.img')[0]:
             self.write_boot(False)
-        # An update writes the ESP too: a backup from before the bootloader partitions were kept gets them here as well.
         with self.esp(write=True) as root:
-            if (root / BACKUP / 'backup.json').is_file() and not (root / BACKUP / 'bootloader').is_dir():
-                self.put_bootloader(root)
+            self.keep_bootloader(root)
         super().update()
         shutil.rmtree(self.path(UPDATE_DOWNLOADS), ignore_errors=True)
 

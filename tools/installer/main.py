@@ -30,6 +30,7 @@ from layout import (
     GIB,
     LAYOUT_SYSTEMS,
     LAYOUTS,
+    LINUX_ROOTFS_NAME,
     MACOS_NAME,
     TRIPLET,
     TYPES,
@@ -50,6 +51,7 @@ import boot_slot
 import identity
 import isc_volumes
 import sensors
+import slots
 from sparse import encode, logical_size, zero_image
 from transport import CHUNK, Fastboot, Serial, intact, preflight, quote
 
@@ -144,6 +146,7 @@ def update_files(layout):
 
 class Installer:
     boot_unmarked = False
+    earlier_backup = None   # the tablet's, from its ESP
 
     def __init__(self, args, fastboot=None, serial=None, board_toml=BOARD['TOML'], gop_toml=BOARD['GOP']):
         self.args = args
@@ -290,57 +293,73 @@ class Installer:
         need(digest(backup / 'gpt.bin') == self.channel.run('sha256sum /run/gpt.bin').split()[0],
              'GPT backup transfer mismatch; refusing writes')
         (backup / 'table.txt').write_text(self.raw)
-        current = backup / 'current'
-        current.mkdir()
-        for name in TRIPLET:
-            path = current / (name + '.img')
-            self.channel.download('/dev/disk/by-partlabel/' + name, path)
-            need(path.stat().st_size == info[name]['bytes'] and digest(path) == info[name]['sha256'],
-                 f'Incomplete {name} backup; refusing writes')
-        bootloader = backup / 'bootloader'
-        bootloader.mkdir()
-        bootloader_info = {}
-        for name in BOOTLOADER:
-            # Not in the table of every model: said so by boot-info, and then there is nothing to keep.
-            if name not in info:
-                bootloader_info[name] = None
-                continue
-            path = bootloader / (name + '.img')
-            self.channel.download('/dev/disk/by-partlabel/' + name, path)
-            need(path.stat().st_size == info[name]['bytes'] and digest(path) == info[name]['sha256'],
-                 f'Incomplete {name} backup; refusing writes')
-            bootloader_info[name] = info[name]
         android = backup / 'android'
         android.mkdir()
-        android_info = {}
-        if self.args.android_backup:
-            source = 'host-archive'
+        record = dict(serial=self.args.serial, disk_guid=self.table.guid,
+                      table_sha256=digest(backup / 'table.txt'), gpt_sha256=digest(backup / 'gpt.bin'),
+                      current=self.save(TRIPLET, info, backup / 'current'),
+                      bootloader=self.save([name for name in BOOTLOADER if name in info], info, backup / 'bootloader'),
+                      android_source=self.original_android(backup / 'current', android, info))
+        record['android'] = {path.stem: {'bytes': path.stat().st_size, 'sha256': digest(path)} for path in android.iterdir()}
+        if record['android_source'] == 'current-stock-layout':
             for name in TRIPLET:
-                original = self.args.android_backup / (name + '.img')
-                need(original.is_file() and original.stat().st_size == info[name]['bytes'],
-                     f'Supply a full original {name}.img in --android-backup')
-                shutil.copyfile(original, android / original.name)
-        elif self.existing == 'stock':
-            self.check_original_boot((current / 'boot_a.img').read_bytes())
-            source = 'current-stock-layout'
-            self.copy_current(current, android)
-        elif any(p.name == 'linux_rootfs' for p in self.table.parts) and self.fetch_switch_archive(android, info):
-            source = 'erhai-switch-android-archive'
-        else:
-            source = self.no_android_backup(current, android)
-        for name in TRIPLET if source else ():
-            path = android / (name + '.img')
-            android_info[name] = {'bytes': path.stat().st_size, 'sha256': digest(path)}
-            if source == 'current-stock-layout':
-                need(android_info[name] == info[name], f'Incomplete original {name} backup; refusing writes')
-        save_json(backup / 'backup.json', dict(serial=self.args.serial, disk_guid=self.table.guid,
-                  table_sha256=digest(backup / 'table.txt'), gpt_sha256=digest(backup / 'gpt.bin'),
-                  current={name: info[name] for name in TRIPLET}, android=android_info, android_source=source,
-                  bootloader=bootloader_info))
+                need(record['android'][name] == info[name], f'Incomplete original {name} backup; refusing writes')
+        save_json(backup / 'backup.json', record)
         return backup
 
-    def no_android_backup(self, current, android):
-        raise ValueError('Reinstallation needs the original --android-backup triplet')
+    def save(self, names, info, directory):
+        """Copy the partitions NAMES into DIRECTORY, each checked against INFO of boot_info()."""
+        directory.mkdir(parents=True)
+        for name in names:
+            path = directory / (name + '.img')
+            self.channel.download('/dev/disk/by-partlabel/' + name, path)
+            need(dict(bytes=path.stat().st_size, sha256=digest(path)) == info[name], f'Incomplete {name} backup; refusing writes')
+        return {name: info[name] for name in names}
+
+    def original_android(self, current, android, info):
+        """Put Android's own boot images in ANDROID and say where they are from: CURRENT while boot_a is not hooked, as nothing
+        writes it before the end of an installation, and Android may have been installed again since an earlier backup."""
+        source, place, refusal = 'host-archive', self.args.android_backup, None
+        if not place and (self.existing == 'stock' or self.inspect_boot(current / 'boot_a.img') == (True, None) and
+                          self.described(current / 'vendor_boot_a.img')):
+            boot = (current / 'boot_a.img').read_bytes()
+            try:
+                self.check_original_boot(boot)
+                runpy.run_path(str(HOOK_TOOL))['parse_avb_footer'](boot)
+                source, place = 'current-stock-layout', current
+            except ValueError as error:
+                refusal = error
+        if not place and self.earlier_backup:
+            source, place = 'earlier-backup', self.earlier_backup / 'android'
+        if not place:
+            if any(p.name == LINUX_ROOTFS_NAME for p in self.table.parts) and self.fetch_switch_archive(android, info):
+                return 'erhai-switch-android-archive'
+            return self.no_android_backup(refusal)
+        for name in TRIPLET:
+            original = place / (name + '.img')
+            need(original.is_file() and original.stat().st_size == info[name]['bytes'],
+                 f'Supply a full original {name}.img in --android-backup')
+            with original.open('rb') as src, (android / original.name).open('xb') as dst:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
+        return source
+
+    def described(self, vendor_boot):
+        """Whether VENDOR_BOOT goes with the Android of slot A, as far as its vbmeta says."""
+        return self.wanted == '-' or slots.goes_with(vendor_boot, self.wanted)
+
+    def no_android_backup(self, refusal):
+        raise refusal or ValueError('Reinstallation needs the original --android-backup triplet')
+
+    @staticmethod
+    def inspect_boot(path):
+        """(whole, hooked): whether the boot_a image at PATH is one, not what a power cut left of its replacement, and what
+        inspect_hooked_boot finds in it."""
+        try:
+            return True, runpy.run_path(str(HOOK_TOOL))['inspect_hooked_boot'](Path(path).read_bytes())
+        except (ValueError, struct.error, zlib.error):
+            return False, None
 
     @staticmethod
     def check_original_boot(raw_boot):
@@ -353,15 +372,6 @@ class Installer:
              'to boot_a')
         need(b'erhai.boot=mainline' not in head, 'Current boot is Linux; supply --android-backup')
         need(STAGE0_META_MAGIC not in raw_boot, 'Current boot already carries Stage 0; supply --android-backup')
-
-    @staticmethod
-    def copy_current(current, android):
-        for name in TRIPLET:
-            path = current / (name + '.img')
-            with path.open('rb') as src, (android / path.name).open('xb') as dst:
-                shutil.copyfileobj(src, dst)
-                dst.flush()
-                os.fsync(dst.fileno())
 
     def fetch_switch_archive(self, android, info):
         """The original Android triplet Ubuntu's boot switcher keeps in linux_rootfs.
@@ -548,6 +558,8 @@ class Installer:
                 self.preview('download ' + remote + ' -> ' + str(self.work / 'backup/android' / (name + '.img')))
                 self.preview('sha256sum ' + remote)
             self.preview('umount /run/linux')
+        else:
+            self.preview('retain current triplet, when boot_a is Android\'s own -> ' + str(self.work / 'backup/android'))
         when = 'when this bundle changes boot_a: ' if keep else ''
         hook_mode = ('--android ' + str(self.work / 'backup/android/boot_a.img')) if 'android' in systems else '--no-android'
         self.preview(f'{when}tools/boot-hook.py {hook_mode} --stage0 stage0.bin --uefi uefi-esp.img -o ' +

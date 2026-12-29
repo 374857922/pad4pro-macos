@@ -170,6 +170,15 @@ def sealed_boot(data, total_bytes=AUX_BYTES):
     return (data + bytes(total_bytes))[:total_bytes - 64] + b'AVBf' + bytes(60)
 
 
+def sealed_android(kernel, props):
+    """A stock boot_a holding KERNEL, with PROPS in its AVB footer."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'android.img'
+        HOOK['seal_boot_image'](make_v4_android_raw(kernel), BOOT_BYTES,
+                                dict(rollback_index=3, rollback_index_location=0, flags=0, props=props), AVBTOOL, path)
+        return path.read_bytes()
+
+
 def sparse_fill_zero(logical_bytes):
     blocks = logical_bytes // 4096
     return struct.pack('<IHHHHIIIIHHIII', MAGIC, 1, 0, 28, 12, 4096, blocks, 1, 0, 0xCAC2, 0, blocks, 16, 0)
@@ -1252,6 +1261,7 @@ class Acceptance(unittest.TestCase):
                 with self.subTest(layout=layout, aux=aux):
                     app = self.app(apply=True, layout=layout)
                     app.args.work = app.work = self.root / f'mod-{layout}-{aux}'
+                    app.channel.live['boot_a'] = self.hooked_android_boot
                     app.channel.live[aux] = sealed_boot(b'ubuntu-modified-' + aux.encode(), AUX_BYTES)
                     app.channel.files['/dev/disk/by-partlabel/' + aux] = app.channel.live[aux]
                     with self.assertRaisesRegex(ValueError, f'{aux}.*differ from stock Android.*Restore stock Android first'):
@@ -1631,7 +1641,7 @@ class Acceptance(unittest.TestCase):
         record = json.loads((backup / 'backup.json').read_text())
         for name in main.BOOTLOADER:
             if name == 'engineering_cdt_b':
-                self.assertIsNone(record['bootloader'][name])
+                self.assertNotIn(name, record['bootloader'])
                 self.assertFalse((backup / 'bootloader' / (name + '.img')).exists())
                 continue
             data = app.channel.live[name]
@@ -1704,11 +1714,27 @@ class Acceptance(unittest.TestCase):
 
     def test_backup_falls_back_when_linux_rootfs_has_no_switch_archive(self):
         app = self.app(apply=True, layout='linux-macos')
+        app.channel.live['boot_a'] = self.hooked_android_boot
         app.channel.android_archive_fail = True
         with self.assertRaisesRegex(ValueError, 'Reinstallation needs the original --android-backup triplet'):
             self.run_app(app)
         self.assertIn('installer-device android-archive', app.channel.commands)
         self.assertFalse(self.writes(app))
+
+    def test_android_installed_again_is_backed_up_from_the_tablet(self):
+        for fits in (True, False):
+            with self.subTest(vendor_boot_fits=fits):
+                app = self.app(apply=True, layout='android-macos', table=installed_table('android-macos'))
+                app.args.work = app.work = self.root / f'again-{fits}'
+                if not fits:
+                    app.channel.slots = slots_line(b'another vendor_boot'.ljust(4096))
+                    with self.assertRaisesRegex(ValueError, 'Reinstallation needs the original --android-backup triplet'):
+                        self.run_app(app)
+                    self.assertFalse(self.writes(app))
+                    continue
+                self.run_app(app)
+                record = json.loads((app.work / 'backup/backup.json').read_text())
+                self.assertEqual(record['android_source'], 'current-stock-layout')
 
     def test_backup_failure_stops_all_writes(self):
         app = self.app(apply=True, fail=True)

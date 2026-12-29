@@ -336,7 +336,7 @@ Use a new, empty directory outside the source directory for `--work`; the execut
 | `installer-device android-archive` | Ubuntu is installed (`linux_rootfs` exists); the stock partitions saved by Ubuntu's switcher are used |
 | `copy original host Android triplet` | The files given with `--android-backup` |
 
-If this project has been installed on the tablet before, always add `--android-backup` pointing to `backup/android/` in the `--work` of the earlier installation, such as `--android-backup ~/erhai-macos/install-1/backup/android`. Layouts without Linux are refused without it; layouts with Linux otherwise look for the stock partitions saved by Ubuntu's switcher on the Linux partition, and if they are not there, the execution fails only at its backup step. These files must be full partition images of this tablet's stock partitions; a modified boot image is not a stock backup.
+If this project has been installed on the tablet before, always add `--android-backup` pointing to `backup/android/` in the `--work` of the earlier installation, such as `--android-backup ~/erhai-macos/install-1/backup/android`. Layouts without Linux are refused without it; layouts with Linux otherwise look for the stock partitions saved by Ubuntu's switcher on the Linux partition, and if they are not there, the execution fails only at its backup step. These files must be full partition images of this tablet's stock partitions; a modified boot image is not a stock backup. Leave it out when Android was installed again after this project (its full package wrote slot A's boot partitions): the installer then backs up what is on the tablet now.
 
 If the earlier installation's `--work` is lost, extract `boot.img`, `init_boot.img` and `vendor_boot.img` from the full update package of the same version as the Android on the tablet, rename them to `boot_a.img`, `init_boot_a.img` and `vendor_boot_a.img` in one directory, and use that as `--android-backup`; the installer checks that each file's size equals its partition's.
 
@@ -522,6 +522,7 @@ Nearly every recovery needs the backups the installer left on the computer. Find
 | `backup/gpt.bin`, `backup/table.txt`, `backup/backup.json` | The partition table before installation and its record | Restoring the partition table when restoring Android |
 | `backup/current/` | Slot A's `boot_a.img`, `init_boot_a.img` and `vendor_boot_a.img` before installation | Returning to the previous system while the partition table is unchanged |
 | `backup/android/` | The three stock Android boot partitions | Restoring Android; `--android-backup` for later reinstallations of layouts without Linux |
+| `backup/bootloader/` | This tablet's own `abl_a`, `abl_b`, `engineering_cdt_a` and `engineering_cdt_b` | Kept only: the installer does not write these partitions |
 | `install-state.json` | How far the installation got | `resume` after an interruption |
 | `identity/IDENTITY.BIN` | The identity generated for this tablet | Record |
 | `update-backup/<time>/` | The ESP files before each upgrade; when `boot_a` was replaced, the previous `boot_a.img` and its record, `backup.json` | Going on after an interrupted upgrade; going back after an upgrade |
