@@ -53,6 +53,7 @@ extern "C" {
 int sm8750_cpuidle_latency_hold (uint32_t max_exit_us);
 void sm8750_cpuidle_latency_release (int handle);
 void sm8750_cpu_storage_boost (bool busy);
+void sm8750_cpu_storage_submit (void);
 }
 
 static UfsRootDiagnostics gRootDiagnostic;
@@ -529,7 +530,9 @@ static void hostCpuQosTimerFn (thread_call_param_t, thread_call_param_t)
 }
 static void hostCpuQosBegin (void)
 {
-  if (gCpuQosLock) sm8750CpuQosBegin (gCpuQosPort, gCpuQos);
+  if (!gCpuQosLock) return;
+  sm8750CpuQosBegin (gCpuQosPort, gCpuQos);
+  if (__atomic_load_n (&gCpuQos.handle, __ATOMIC_ACQUIRE) >= 0) sm8750_cpu_storage_submit ();
 }
 static void hostCpuQosEnd (void)
 {
