@@ -2605,8 +2605,6 @@ static void testExternal()
   CHECK(hertz(d.modes[0]) == 60);
   CHECK(findMode(d, 1002) == &d.modes[2] && !findMode(d, 999) && !findMode(d, 1003));
   CHECK(largest(d).width == 3840 && largest(d).height == 1440);
-  CHECK(settled(true, kSm8750DpuFlipShown) && settled(true, kSm8750DpuFlipPaused) && settled(false, kSm8750DpuFlipLatch));
-  CHECK(!settled(true, kSm8750DpuFlipLatch) && !settled(true, kSm8750DpuFlipSize));
   char id[37], other[37];
   uuid(d, id);
   CHECK(!strcmp(id, "10ACA11E-004C-34B1-2B07-E30002580154"));

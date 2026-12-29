@@ -2504,11 +2504,11 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
     if (fDpu->callPlatformFunction(fDpuFlipSymbol, false, request, handoff, nullptr, nullptr) != kIOReturnSuccess)
         return false;
     const bool idle = isExternal() && request->result == kSm8750DpuFlipPaused;
+    const bool copies = !isExternal() && !request->flagsRowBytes;
     if ((surface || keepBase) && request->result != kSm8750DpuFlipShown && !idle && fRefusals++ < 8)
         GOPLOG("flip refused (%s): %llux%llu row %llu format %#x%s; %s\n", sm8750DpuFlipResultName(request->result),
               request->width, request->height, request->rowBytes, request->format, keepBase ? " (cursor-only)" : "",
-              isExternal() ? "external display, tried again at the next tick"
-                           : request->flagsRowBytes ? "compressed, so tried again at the next ticks" : "copied");
+              copies ? "copied" : sm8750DpuFlipPasses(request->output, request->result) ? "tried again at the next tick" : "left out");
     return request->result == kSm8750DpuFlipShown;
 }
 
@@ -2799,6 +2799,7 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
                                            gopcompose::damageAllowed(fDamageMode && !fDamageAuditOff, frameCovered, fullDue),
                                            fHwCursor);
     Sm8750DpuFlipRequest request{};
+    request.result = kSm8750DpuFlipPaused;   // until it is offered
     bool copied = false, latched = false;
     if (plan.tryFlip) {
         erhaiTrace(fTrace, kErhaiTraceFlipRequest, uint32_t(job.content));
@@ -2828,8 +2829,9 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
         else if (plan.damage && !plan.count)
             fDamageNothing++;
     }
-    if (!*flipped && plan.count && base && compressed(base)) {   // the frame before stays; the next tick offers this one again
-        __atomic_store_n(&fUnfinished, true, __ATOMIC_RELEASE);
+    if (!*flipped && plan.count && base && compressed(base)) {   // not to be copied: the frame before stays
+        fPanel.current = false;
+        __atomic_store_n(&fUnfinished, sm8750DpuFlipPasses(kSm8750DpuPanel, request.result), __ATOMIC_RELEASE);
         return;
     }
     if (!*flipped && plan.count && compose(plan, job, base, pointer, &copied)) {   // a refresh a swap cut short
@@ -2899,7 +2901,7 @@ void NativeGopDisplay::presented(uint64_t content, bool latched, uint32_t what, 
     setProperty("frames-copied", fPresentedCopies, 64);
 }
 
-// One job of the external display: on it, or offered again at the next tick while the frame before stays.
+// One job of the external display: on it, or the frame before stays. Black is not offered twice: no surface is left that a retry could hold.
 void NativeGopDisplay::flipExternal(const Job &job, bool finished, bool covered, bool *settled)
 {
     IOSurface *base = static_cast<IOSurface *>(const_cast<void *>(job.base));
@@ -2916,7 +2918,7 @@ void NativeGopDisplay::flipExternal(const Job &job, bool finished, bool covered,
             if (request.latched)
                 countShown(job, true, request.latchTimeAbs);
         }
-        *settled = gopexternal::settled(base != nullptr, request.result);
+        *settled = !base || !sm8750DpuFlipPasses(kSm8750DpuExternal, request.result);
     }
     __atomic_store_n(&fUnfinished, !*settled, __ATOMIC_RELEASE);
 }

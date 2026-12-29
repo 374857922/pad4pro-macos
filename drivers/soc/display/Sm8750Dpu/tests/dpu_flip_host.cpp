@@ -932,6 +932,12 @@ static void testCheckSurface()
   q = req(nullptr);
   q.size = 8;
   CHECK(checkSurface(q).result == kSm8750DpuFlipVersionMismatch);
+  // Offered again: only what passes by itself; a frame of the wrong size stays one.
+  for (uint32_t result = 0; result < kSm8750DpuFlipResults; ++result) {
+    const bool passes = result == kSm8750DpuFlipSlots || result == kSm8750DpuFlipLatch;
+    CHECK(sm8750DpuFlipPasses(kSm8750DpuExternal, result) == passes);
+    CHECK(sm8750DpuFlipPasses(kSm8750DpuPanel, result) == (passes || result == kSm8750DpuFlipPaused));
+  }
   CHECK(std::strcmp(sm8750DpuFlipResultName(kSm8750DpuFlipPaused), "paused") == 0 && std::strcmp(sm8750DpuFlipResultName(99), "?") == 0);
 }
 
