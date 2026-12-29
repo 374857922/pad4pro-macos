@@ -599,8 +599,7 @@ class Server(tablet.Events):
             else:
                 self.send(self.wifi(networks=self.scan()))
         elif kind == 'change_network' and screen == 'welcome':
-            # The release check found no way to GitHub, or the user wants another network before it: the Wi-Fi screen,
-            # then back here; the check runs again on its own once a network is chosen.
+            # The release check failed; it runs again once a network is joined.
             self.mode = 'check-update'
             self.send(self.wifi(networks=self.scan()))
         elif kind == 'mode':

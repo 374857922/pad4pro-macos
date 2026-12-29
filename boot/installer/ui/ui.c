@@ -531,8 +531,6 @@ static void build_welcome(const cJSON *m)
         if (finished)   /* an installation that stopped is carried on first */
             button(row, 480, 130, T(S_CHECK_UPDATE), 0, on_action, "check_update");
         button(row, 360, 130, T(saved ? S_RESTART_NOW : S_REBOOT_MENU), 0, on_reboot, NULL);
-        if (finished)   /* the row above is full: the release check's network is chosen from a row of its own */
-            button(stack(left, LV_FLEX_FLOW_ROW, 32), 700, 130, T(S_CHANGE_NETWORK), 0, on_action, "change_network");
         const cJSON *uc = cJSON_GetObjectItemCaseSensitive(m, "update_check");
         const char *st = jstr(uc, "state");
         if (st && !strcmp(st, "checking")) {
@@ -543,6 +541,7 @@ static void build_welcome(const cJSON *m)
         } else if (st && !strcmp(st, "error")) {
             snprintf(a, sizeof a, T(S_CHECK_ERR), jstr(uc, "detail") ? jstr(uc, "detail") : "");
             text(left, a, F44, C_AMBER, 1500);
+            button(stack(left, LV_FLEX_FLOW_ROW, 32), 700, 130, T(S_CHANGE_NETWORK), 0, on_action, "change_network");
         }
     }
 
