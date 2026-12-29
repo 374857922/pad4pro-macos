@@ -165,13 +165,7 @@ class DpHotplug {
         length = (size_t(bytes[126]) + 1) * kEdidBlockBytes;
       }
     }
-    while (parseEdid(bytes, length, edid) != EdidStatus::Ok) {   // Linux drops what it cannot read (edid_filter_invalid_blocks)
-      if (length == kEdidBlockBytes) return DpHotplugStatus::BadEdid;
-      length -= kEdidBlockBytes;
-      --bytes[126];
-      ++bytes[127];
-    }
-    return DpHotplugStatus::Active;
+    return parseEdid(bytes, length, edid) == EdidStatus::Ok ? DpHotplugStatus::Active : DpHotplugStatus::BadEdid;
   }
 
   template <typename Io>
