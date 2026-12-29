@@ -73,6 +73,15 @@ static void testDisplayedFrames()
             CHECK(d.fps()>59 && d.fps()<61 && d.mhz()<620 && d.high()==0);
         }
     }
+    {   // A video with a frame of the interface between two of its own, about three times a second.
+        GovernedDesk g;
+        const Desk::Load video={.kcycles=4100,.startMs=2.5,.everyRefresh=2},both={.kcycles=4100,.startMs=2.5};
+        const auto seconds=[&](unsigned n) {for(n*=3;n;--n)g.desk.run(&video,325),g.desk.run(&both,Desk::Refresh/1e6);};
+        seconds(1);
+        g.desk.count();
+        seconds(5);
+        CHECK(g.desk.fps()>59 && g.desk.mhz()<700 && g.desk.high()<0.15);
+    }
     {   // From a video to an animation: every refresh again at once.
         GovernedDesk g;
         const Desk::Load video={.kcycles=3700,.startMs=4.5,.everyRefresh=2},drag={.kcycles=2700};
