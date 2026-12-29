@@ -109,7 +109,7 @@ void testWide()
     CHECK(m.id == 1000 + i && m.timing.width == (i == 2 ? 1920u : 3840u));
     r.d.mode = m.timing;
     r.run();
-    CHECK(r.m.scanned == r.d.mode && r.m.shown.current == i);
+    CHECK(r.m.scanned == m.timing && r.m.shown.current == i);
   }
   r.d.mode = wide;
   r.run();
@@ -124,7 +124,6 @@ void testWide()
   auto interlaced = kHd60;
   interlaced[17] |= 0x80;
   r.m.edid = makeEdid(interlaced, {block});
-  r.d.mode = {};
   r.port(true, false, 3);
   CHECK((r.run() == Log{"hold", "power", "start 5120", "plugged"}));
   CHECK(r.m.shown.count == 1 && r.m.scanned.width == 5120 && bus());
@@ -161,7 +160,7 @@ void testUncompressedStays()
       if (b.count == a.count) continue;
       able.d.mode = b.modes[a.count].timing;
       able.run();
-      CHECK(able.m.scannedDsc.slices && able.m.scanned == able.d.mode);
+      CHECK(able.m.scannedDsc.slices && able.m.scanned == b.modes[a.count].timing);
       able.d.mode = plain.d.mode = a.modes[a.current].timing;
       able.run();
       plain.m.linkLost = true;   // trained once more, too
@@ -232,7 +231,6 @@ void testCompressed()
 
   // Without the sink's error correction, or on a cable that carries less, the display runs as it did, and offers what it did.
   for (const bool cable : {false, true}) {
-    r.d.mode = {};
     r.m.corrects = true;
     r.m.goodRate = kDpHbr3Khz;
     r.port(true);
@@ -298,7 +296,6 @@ void testModes()
   r.awake = true;
   CHECK((r.run() == Log{"hold", "power", "start 2560", "unplugged", "plugged"}) && r.m.shown.serial == 8 && r.m.shown.current == 1);
   // It does not outlive a plug.
-  r.d.mode = {};
   r.port(false);
   r.run();
   r.port(true);
@@ -505,7 +502,6 @@ void testModeAdmission()
   replug(4);
   CHECK(!r.m.lostEdid && r.out.status() == Hotplug::BadEdid && !r.m.announced);
   r.m.edid[127] ^= 1;
-  r.d.mode = {};
 
   r.m.goodLanes = 2;
   r.m.goodRate = kDpHbrKhz;
@@ -789,7 +785,6 @@ void testSound()
   r.port(false);
   CHECK(r.run() == Log{"sound none"} + kDown);
   r.m.off();
-  r.d.mode = {};
 
   // Four lanes of HBR; another display found after a sleep; a driver of the sound that comes late.
   r.m.goodRate = kDpHbr2Khz;
@@ -810,6 +805,90 @@ void testSound()
   r.m.heard = kSm8750DpSoundNone;
   r.out.soundClientChanged();
   CHECK(r.run() == Log{"sound ready"});
+}
+
+// Whichever way a pass ends, it answers the mode asked for before it, once, with what the display runs in.
+void testAnswers()
+{
+  const Sm8750DpuTiming none{}, uhd = dpuTiming(kRb2160p60), qhd = dpuTiming(kRb1440p60);
+  const auto answers = [&](Rig &r, const Log &log, const Sm8750DpuTiming &runs) {
+    r.m.log.clear();
+    r.m.passes = 0;
+    r.ask(qhd);
+    r.pass();
+    CHECK(r.m.log == log && r.m.passes == 1 && r.m.answered == r.d.asked && r.m.running == runs);
+  };
+  const auto plugged = [](Rig &r) {
+    r.port(true);
+    CHECK(r.run() == kUp);
+  };
+  {
+    Rig r;
+    answers(r, {}, none);   // no display
+    r.m.silent = true;
+    r.port(true);
+    answers(r, {"hold", "power", "power off", "release"}, none);   // one that says nothing
+    answers(r, {}, none);   // and still does not
+  }
+  {
+    Rig r;
+    r.m.holdFails = true;
+    r.port(true);
+    answers(r, {"hold"}, none);   // the display subsystem is not up
+    r.d.client = false;
+    answers(r, {}, none);         // no one to show it to
+  }
+  {
+    Rig r;
+    plugged(r);
+    answers(r, {"stop", "start 2560", "plugged"}, qhd);
+    answers(r, {}, qhd);
+    r.port(false);
+    answers(r, kDown, none);      // pulled
+  }
+  for (const bool system : {false, true}) {
+    Rig r;
+    plugged(r);
+    bool &awake = system ? r.awake : r.d.on;
+    awake = false;
+    answers(r, {"stop", "power off", "release", "plugged"}, qhd);   // it goes to sleep, and is to wake in the mode
+    r.m.off();
+    CHECK(r.m.shown.current == 1);
+    awake = true;
+    CHECK((r.run() == Log{"hold", "power", "start 2560", "plugged"}) && r.m.running == qhd);
+  }
+  {
+    Rig r;   // it wakes in the mode before when the one chosen asleep does not start
+    plugged(r);
+    r.d.on = false;
+    answers(r, {"stop", "power off", "release", "plugged"}, qhd);
+    r.d.on = true;
+    r.m.refused = 2560;
+    CHECK((r.run() == Log{"hold", "power", "start 2560", "start 3840", "unplugged", "plugged"}) && r.m.running == uhd &&
+          !r.m.shown.current);
+    CHECK(r.run().empty());
+  }
+  {
+    Rig r;   // refused: the mode before runs on, and the display is plugged in anew without the one it refused
+    plugged(r);
+    const uint32_t offered = r.m.shown.count;
+    r.m.refused = 2560;
+    answers(r, {"stop", "start 2560", "start 3840", "unplugged", "plugged"}, uhd);
+    CHECK(r.run().empty() && r.m.announced && r.m.shown.count == offered - 1);
+    for (uint32_t i = 0; i < r.m.shown.count; ++i) CHECK(!(r.m.shown.modes[i].timing == qhd));
+    r.port(true, true);
+    CHECK(r.run().empty());
+    r.m.startFails = true;        // nor does the one before start any more
+    answers(r, {"stop", "start 2560", "start 3840", "unplugged"}, none);
+  }
+  {
+    Rig r;   // cut short: the pass that follows runs it
+    plugged(r);
+    r.m.dropAt = r.m.transfers + 3;
+    answers(r, {"stop", "power off", "release", "plugged"}, qhd);
+    CHECK(r.m.stale);
+    CHECK((r.run() == Log{"hold", "power", "start 2560", "plugged"}) && r.m.running == qhd);
+  }
 }
 
 // The test display: DpTestSink.h's answers, and not one AUX transfer.
@@ -833,7 +912,6 @@ void testOpenLink()
   r.port(false);
   CHECK(r.run() == Log{"sound none"} + kDown);
   r.m.off();
-  r.d.mode = {};
   r.port(true);
   CHECK(r.run() == up && !r.m.transfers);
 }
@@ -861,6 +939,7 @@ int main()
   testBesideUsb3();
   testPulled();
   testSound();
+  testAnswers();
   testOpenLink();
   std::puts("Sm8750Dp D6 handoff host tests: passed");
 }

@@ -14,7 +14,8 @@ struct DpDemand {
   Sm8750PortDisplay port{};
   bool client = false;     // one to show the display to
   bool on = true;          // the client's display does not sleep
-  Sm8750DpuTiming mode{};  // the one it chose
+  Sm8750DpuTiming mode{};  // one it asks for since the last pass
+  uint32_t asked = 0;      // and how many times it asked so far
 };
 
 // Host supplies DpSource's Hw and
@@ -22,6 +23,7 @@ struct DpDemand {
 //   scanout(Sm8750DpuOutputOp, timing or null, compression)   the DPU's start, stop and release; false: it did not
 //   power(on)                                     the controller's
 //   plugged(display), unplugged()                 the client
+//   served(asked, timing)                         a pass ended: what the client's display runs in, or will once awake; {}: it has none
 //   sound(Sm8750DpSound, display), soundAsked()   the client of its sound
 template <class Host>
 class DpOutput {
@@ -42,7 +44,14 @@ class DpOutput {
   void clientChanged() { announced_ = false; }
   void soundClientChanged() { sound_ = kSm8750DpSoundNone; }
 
+  // One pass. Whichever way it ends, whoever waits for the mode it took hears of it here.
   void reconcile(const DpDemand &demand)
+  {
+    pass(demand);
+    host_.served(demand.asked, announced_ ? shown_.modes[shown_.current].timing : Sm8750DpuTiming{});
+  }
+
+  void pass(const DpDemand &demand)
   {
     const Sm8750PortDisplay &port = demand.port;
     bool on = demand.on;
@@ -64,10 +73,10 @@ class DpOutput {
     const bool irq = port.irqs != irqs_;
     irqs_ = port.irqs;
     if (!port.hpd) return;
+    if (mode.width) hotplug_.choose(mode);
     if (!on || !demand.client || !port.awake) {
-      down();
       failed_ = false;
-      return;
+      return resting(mode);
     }
     if (!up_) {
       if (failed_ && !irq) return;
@@ -79,7 +88,6 @@ class DpOutput {
         return;
       }
     }
-    if (mode.width) hotplug_.choose(mode);
     status_ = hotplug_.hpd(*this, true, irq, lanes_);
     if (status_ == DpHotplugStatus::Active) {
       announce();
@@ -88,8 +96,8 @@ class DpOutput {
       asked ? source_.audioOn() : source_.audioOff();
       return soundIs(asked ? kSm8750DpSoundOn : kSm8750DpSoundReady);
     }
+    if (!host_.wanted()) return resting(mode);   // cut short, which says nothing of the display: the next pass begins anew
     withdraw();
-    if (!host_.wanted()) down();   // cut short: the next pass begins anew
   }
 
   // What DpHotplug asks.
@@ -181,6 +189,17 @@ class DpOutput {
     up_ = false;
   }
 
+  // Down with the display still there: the next pass that runs it takes MODE, which its client has from here on.
+  void resting(const Sm8750DpuTiming &mode)
+  {
+    down();
+    for (uint32_t i = 0; announced_ && i < shown_.count; ++i) {
+      if (!(shown_.modes[i].timing == mode)) continue;
+      shown_.current = i;
+      host_.plugged(shown_);
+    }
+  }
+
   void soundIs(Sm8750DpSound sound)
   {
     if (sound != sound_) host_.sound(sound, shown_);
@@ -209,8 +228,10 @@ class DpOutput {
     d.audio = e.audio;
     d.widthMm = e.widthMm;
     d.heightMm = e.heightMm;
-    // NativeGopDisplay takes the native size from the first entry. Keep the EDID-order IDs and actual scanout.
+    // NativeGopDisplay takes the native size from the first entry. Keep the EDID-order IDs and actual scanout. macOS drops the modes of
+    // a display that refused one until it is plugged in again: without that mode this is another display, so it is.
     auto publish = [&](size_t i) {
+      if (hotplug_.refused(dpuTiming(m.modes[i]))) return;
       if (i == hotplug_.mode()) d.current = d.count;
       d.modes[d.count++] = {dpuTiming(m.modes[i]), m.timingId(i), m.modes[i].refresh16_16};
     };
