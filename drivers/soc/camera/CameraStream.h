@@ -125,6 +125,7 @@ inline bool aeSplit(const erhaicamera::SensorChip &f, uint32_t eMax, uint64_t ev
       x = bandLines;
     }
   }
+  x -= x % f.exposure.step;
   uint64_t y = ev / x + (ev % x >= (x + 1) / 2);
   if (y < kGainOne) y = kGainOne;
   if (y > f.gainMax) y = f.gainMax;
@@ -1336,7 +1337,6 @@ class Stream {
   }
   bool aeApply(uint32_t e, uint32_t g)
   {
-    e -= e % f_->chip->exposure.step;
     if (!s.controlSensor(e, g)) return false;
     r_.aeWrites += 2;
     r_.exposure = e;
