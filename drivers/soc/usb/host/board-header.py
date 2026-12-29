@@ -25,11 +25,11 @@ def main():
     force_gen1 = host.get("force_gen1", False)
     if not isinstance(force_gen1, bool):
         raise SystemExit(f"force_gen1 must be a boolean, got {force_gen1!r}")
-    if trace and not 0x45 <= trace <= 0x7f - 3:
-        raise SystemExit(f"trace_sdam_offset {trace:#x}: 4 bytes inside SDAM2 0x45..0x7f")
+    if trace and not 0x45 <= trace <= 0x7f - 2:
+        raise SystemExit(f"trace_sdam_offset {trace:#x}: 3 bytes inside SDAM2 0x45..0x7f")
     for name, (first, count) in taken.items():
-        if trace and first is not None and first < trace + 4 and trace < first + count:
-            raise SystemExit(f"trace_sdam_offset {trace:#x}..{trace + 3:#x} overlaps the {name} at {first:#x}")
+        if trace and first is not None and first < trace + 3 and trace < first + count:
+            raise SystemExit(f"trace_sdam_offset {trace:#x}..{trace + 2:#x} overlaps the {name} at {first:#x}")
     args.output.write_text("\n".join([
         "// SPDX-License-Identifier: BSD-2-Clause-Patent",
         "#pragma once",
@@ -40,7 +40,6 @@ def main():
         f"constexpr int orientationGpio = {host.get('orientation_gpio', -1)};   // high for the reverse; -1: none",
         f"constexpr uint16_t traceSdamPpid = {stage0['sdam_ppid']:#x};",
         f"constexpr uint8_t traceSdamOffset = {trace:#x};",
-        f"constexpr uint16_t ponLogPpids[] = {{{', '.join(f'{v:#x}' for v in host['pon_log_ppids'])}}};",
         f"constexpr bool forceGen1 = {'true' if force_gen1 else 'false'};",
         "}", "",
     ]))
