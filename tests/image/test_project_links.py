@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Host tests for the jobs image/project-links.sh keeps disabled in launchd's overrides, for the entries of Apple's Data
-template it adds to the Data volume, and for the account an old installer kept out of SecureToken."""
+template it adds to the Data volume, and for the preferences of image/system-settings."""
 from pathlib import Path
 import plistlib
 import shutil
@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'image/project-links.sh'
+SETTINGS = SCRIPT.with_name('system-settings')
 
 # launchd's domains: system, and gui/<uid> for each uid listed in $STATE/sessions (an account logged in).
 LAUNCHCTL = r'''#!/bin/sh
@@ -43,7 +44,33 @@ else:
 '''
 
 
-def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, defaults_values=None, running=()):
+# defaults on property lists in $STATE: a dictionary is printed as NSDictionary describes itself, a boolean as a digit.
+DEFAULTS = r'''import os, plistlib, sys
+from pathlib import Path
+verb, domain, key, *value = sys.argv[1:]
+state = Path(os.environ['STATE'])
+path = state / (Path(domain).name + '.plist')
+data = plistlib.loads(path.read_bytes()) if path.exists() else {}
+show = lambda value: str(int(value) if isinstance(value, bool) else value)
+if verb == 'read':
+    if key not in data:
+        sys.exit(1)
+    now = data[key]
+    print('{\n' + ''.join(f'    {k} = {show(v)};\n' for k, v in now.items()) + '}' if isinstance(now, dict) else show(now))
+else:
+    (state / 'writes').open('a').write(f'{Path(domain).name} {key}\n')
+    entry = value[1:2] if value[0] == '-dict-add' else []
+    kind, text = value[-2:]
+    text = dict(int=int, string=str, bool=lambda text: {'true': True, 'false': False}[text])[kind.lstrip('-')](text)
+    if entry:
+        data.setdefault(key, {})[entry[0]] = text
+    else:
+        data[key] = text
+    path.write_bytes(plistlib.dumps(data))
+'''
+
+
+def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, running=()):
     """launchctl calls, the record and the accounts' override files after one boot with the image listing LISTED."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -57,18 +84,7 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, de
         (tmp / 'launchctl').write_text(LAUNCHCTL)
         (tmp / 'plistbuddy.py').write_text(PLISTBUDDY)
         (tmp / 'plistbuddy').write_text(f'#!/bin/sh\nexec {sys.executable} {tmp / "plistbuddy.py"} "$@"\n')
-        (tmp / 'state/defaults').write_text(
-            ''.join(f'{domain}\t{key}\t{value}\n' for (domain, key), value in (defaults_values or {}).items()))
-        (tmp / 'defaults').write_text(
-            '#!/bin/sh\n'
-            'printf \'defaults %s\\n\' "$*" >> "$STATE/calls"\n'
-            'if [ "$1" = read ]; then\n'
-            '    while IFS="$(printf \'\\t\')" read -r d k v; do\n'
-            '        if [ "$d" = "$2" ] && [ "$k" = "$3" ]; then printf \'%s\\n\' "$v"; exit 0; fi\n'
-            '    done < "$STATE/defaults"\n'
-            'fi\n'
-            'exit 1\n')
-        for tool in ('launchctl', 'plistbuddy', 'defaults'):
+        for tool in ('launchctl', 'plistbuddy'):
             (tmp / tool).chmod(0o755)
         (tmp / 'relocated').write_text('')
         for uid in uids:
@@ -77,7 +93,7 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, de
         if applied is not None:
             (tmp / 'applied').write_text(''.join(f'{job}\n' for job in applied))
         text = SCRIPT.read_text()
-        for old, new in [('/bin/launchctl', tmp / 'launchctl'), ('/usr/bin/defaults', tmp / 'defaults'),
+        for old, new in [('/bin/launchctl', tmp / 'launchctl'), ('/opt/erhai/share/system-settings', '/dev/null'),
                          ('/usr/libexec/PlistBuddy', tmp / 'plistbuddy'),
                          ('/private/var/db/com.apple.xpc.launchd', tmp / 'db'),
                          ('/opt/erhai/share/disabled-jobs', tmp / 'disabled-jobs'),
@@ -102,33 +118,6 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, de
 
 
 class DisabledJobs(unittest.TestCase):
-    def test_screen_sharing_offers_no_high_performance_mode(self):
-        calls, _, _ = run([])
-        self.assertIn('defaults write /Library/Preferences/com.apple.ScreenSharingServer hostSettings -dict-add '
-                      'preventHighPerformanceConnections -bool true', calls)
-
-    def test_airplay_mirrors_without_444(self):
-        calls, _, _ = run([])
-        self.assertIn('defaults write /Library/Preferences/com.apple.airplay senderSupports4k60444 -int 0', calls)
-
-    def test_airplay_avoids_avconference_screen_mirroring(self):
-        calls, _, _ = run([])
-        self.assertIn('defaults write /Library/Preferences/com.apple.airplay AVConferenceBasedScreenMirroring -int 0',
-                      calls)
-
-    def test_airplay_uses_standard_videotoolbox_codec(self):
-        calls, _, _ = run([])
-        self.assertIn('defaults write /Library/Preferences/com.apple.coremedia '
-                      'wirelessdisplay_encoder_codec_type -string avc1', calls)
-
-    def test_music_disables_hls_streaming(self):
-        write_call = 'defaults write /Library/Preferences/com.apple.Music noHLS -bool true'
-        calls, _, _ = run([])
-        self.assertIn(write_call, calls)
-        for chosen in '01':
-            calls, _, _ = run([], defaults_values={('/Library/Preferences/com.apple.Music', 'noHLS'): chosen})
-            self.assertNotIn(write_call, calls)
-
     def test_a_job_the_list_no_longer_has_is_enabled(self):
         calls, record, _ = run(['a.job'], applied=['a.job', 'dropped.job'], overrides=['a.job', 'dropped.job'])
         self.assertIn('enable system/dropped.job', calls)
@@ -187,7 +176,7 @@ def boot(tmp, build):
     (tmp / 'ditto').write_text('#!/bin/sh\nif [ -d "$1" ]; then mkdir -p "$2" && cp -a "$1/." "$2"; else cp -a "$1" "$2"; fi\n')
     for tool in ('sw_vers', 'ditto'):
         (tmp / tool).chmod(0o755)
-    for old, new in [('/bin/launchctl', 'true'), ('/usr/bin/defaults', 'true'), ('/usr/bin/sw_vers', tmp / 'sw_vers'),
+    for old, new in [('/bin/launchctl', 'true'), ('/opt/erhai/share/system-settings', '/dev/null'), ('/usr/bin/sw_vers', tmp / 'sw_vers'),
                      ('/usr/bin/ditto', tmp / 'ditto'), ('/System/Library/Sandbox/rootless.conf', tmp / 'rootless.conf'),
                      ('/System/Library/Templates/Data', tmp / 'template'), ('/System/Volumes/Data', tmp / 'data'),
                      ('/private/var/db/erhai-data-template', tmp / 'stamp'), ('/usr/share/firmlinks', tmp / 'firmlinks'),
@@ -214,40 +203,41 @@ def tree(root, files):
             path.write_text(text)
 
 
-# dscl on a directory with one file per account: its UID on the first line, an authentication authority on each other line.
-DSCL = r'''#!/bin/sh
-shift
-case $1 in
--search) grep -lx "$4" "$ACCOUNTS"/* | while read -r f; do printf '%s\t\tUniqueID = (\n    %s\n)\n' "${f##*/}" "$4"; done ;;
--read) printf 'AuthenticationAuthority:'; sed '1d;s/^/ /' "$ACCOUNTS/${2##*/}" | tr -d '\n'; echo ;;
--delete) grep -vxF -e "$4" "$ACCOUNTS/${2##*/}" > "$ACCOUNTS.new"; mv "$ACCOUNTS.new" "$ACCOUNTS/${2##*/}" ;;
-esac
-'''
-HASH, MARK = ';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>', ';DisabledTags;SecureToken'
-
-
-def accounts_after_boot(accounts):
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        tree(tmp / 'accounts', {name: ''.join(f'{line}\n' for line in lines) for name, lines in accounts.items()})
-        (tmp / 'dscl').write_text(DSCL)
-        (tmp / 'dscl').chmod(0o755)
+class SystemSettings(unittest.TestCase):
+    def start(self, state, table):
+        """The preferences one start writes, with the ones there and TABLE."""
+        (state / 'writes').write_text('')
+        (state / 'table').write_text(table)
+        (state / 'defaults.py').write_text(DEFAULTS)
+        (state / 'defaults').write_text(f'#!/bin/sh\nexec {sys.executable} {state / "defaults.py"} "$@"\n')
+        (state / 'defaults').chmod(0o755)
         text = SCRIPT.read_text()
-        text = text[text.index("mark='"):text.index('bt=/Library')].replace('/usr/bin/dscl', str(tmp / 'dscl'))
-        for tool in ('/usr/bin/sed', '/usr/bin/grep'):
-            text = text.replace(tool, shutil.which(Path(tool).name))
-        subprocess.run(['sh', '-uc', text], env={'PATH': '/usr/bin:/bin', 'ACCOUNTS': str(tmp / 'accounts')}, capture_output=True)
-        return {f.name: f.read_text().splitlines() for f in (tmp / 'accounts').iterdir()}
+        text = text[text.index('while read -r domain key'):text.index('# BlueTool')]
+        text = text.replace('/usr/bin/defaults', str(state / 'defaults')).replace('/usr/bin/sed', shutil.which('sed'))
+        subprocess.run(['sh', '-uc', f'settings={state}/table\n{text}'], env={'PATH': '/usr/bin:/bin', 'STATE': str(state)},
+                       check=True, capture_output=True)
+        return (state / 'writes').read_text().splitlines()
 
+    def test_every_setting_is_written_until_it_holds_and_the_users_choices_stay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            read = lambda name: plistlib.loads((state / (name + '.plist')).read_bytes())   # noqa: E731
+            (state / 'a.plist').write_bytes(plistlib.dumps({'d': {'own': 3, 'x': 1}, 'often': False}))
+            (state / 'b.plist').write_bytes(plistlib.dumps({'chosen': False}))
+            table = '# why\n\na d/x int 0 always\na often bool true always  # why\nb chosen bool true once\nb open string avc1 once\n'
+            self.assertEqual(self.start(state, table), ['a d', 'a often', 'b open'])
+            self.assertEqual(read('a'), {'d': {'own': 3, 'x': 0}, 'often': True})
+            self.assertEqual(read('b'), {'chosen': False, 'open': 'avc1'})
+            self.assertEqual(self.start(state, table), [])
 
-class InstalledAccount(unittest.TestCase):
-    def test_the_account_from_an_old_installation_loses_the_mark_and_keeps_its_password(self):
-        after = accounts_after_boot({'owner': ['501', HASH, MARK], 'other': ['502', HASH, MARK]})
-        self.assertEqual(after, {'owner': ['501', HASH], 'other': ['502', HASH, MARK]})
-
-    def test_an_account_without_the_mark_is_left_alone(self):
-        accounts = {'owner': ['501', HASH, ';SecureToken;'], 'other': ['502', HASH]}
-        self.assertEqual(accounts_after_boot(accounts), accounts)
+    def test_the_tablets_settings_hold_after_one_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            table = SETTINGS.read_text()
+            lines = [line.split() for line in table.splitlines() if line and not line.startswith('#')]
+            self.assertEqual({len(line) for line in lines}, {5})
+            self.assertLessEqual({line[4] for line in lines}, {'always', 'once'})
+            self.assertEqual(self.start(Path(tmp), table), [f'{domain} {key.split("/")[0]}' for domain, key, *_ in lines])
+            self.assertEqual(self.start(Path(tmp), table), [])
 
 
 class Links(unittest.TestCase):
