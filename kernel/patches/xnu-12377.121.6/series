@@ -187,3 +187,4 @@ local/arm64-invalidate-TLB-ranges-with-one-instruction.patch
 local/vm-log-a-compressed-page-that-does-not-decode.patch
 local/mac-the-Darwin-26-service-port-derive-check.patch
 local/arm64-say-who-reset-the-tablet-from-the-PMIC-s-own-log.patch
+local/sysctl-tell-text-recognition-that-this-is-a-virtual-machine.patch
