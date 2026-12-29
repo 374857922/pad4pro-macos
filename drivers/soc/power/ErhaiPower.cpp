@@ -176,6 +176,15 @@ static void wakeWorker() {
     signal();
     IOLockUnlock(lock);
 }
+extern "C" void erhai_power_stop(void) {
+    IOLock *lock = __atomic_load_n(&snapshotLock, __ATOMIC_ACQUIRE);
+    if (!lock) return;
+    IOLockLock(lock);
+    __atomic_store_n(&pdStop, true, __ATOMIC_RELAXED);
+    pumpLink.feed.inputAt5V = false;   // not before the model decided with it
+    IOLockUnlock(lock);
+    wakeWorker();
+}
 static void storeChargeLimit(unsigned percent) {
     if (percent == 0 || percent == ChargeModel::kLimitMax) {
         __atomic_store_n(&chargeState, packSmcChargeState(percent, 0), __ATOMIC_RELAXED);
@@ -283,6 +292,7 @@ struct Session {
     int32_t cycles, auth, hmac;
     uint32_t offerUA;              // of the source now attached, as its last fresh connector status had it
     bool ready, subscribe, awaitingSubscription, readingPdos, attemptedPdos, firstQuery, notified;
+    bool stopped;                  // the model decided with pdStop
     uint64_t deadline, refreshed, refresh, slowRefresh, contractRefresh;
     uint64_t readAt[PbmFields];    // when each battery manager field was last answered
     PbmState battery;
@@ -703,7 +713,7 @@ static void charge(uint64_t now) {
     const Facts f = facts(now);
     const bool wasOnline = m.online;
     const Write w = m.decide(f, now);
-    if (f.usb.known) usbDecided = true;
+    if (f.usb.known) { usbDecided = true; s.stopped = f.stop; }
     if (w.valid) {
         const LeverAddress &a = leverAddress[w.lever];
         if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, now);
@@ -863,7 +873,9 @@ static void feedPump(uint64_t now) {
     static uint64_t busyAt;
     const ChargeModel &m = session.model;
     const Supply &supply = m.supply;
-    const bool busy = supply.pump.open || supply.pump.closing || m.holdSince || supply.ppsDirty;
+    const bool stop = __atomic_load_n(&pdStop, __ATOMIC_RELAXED);
+    const bool busy = supply.pump.open || supply.pump.closing || m.holdSince || supply.ppsDirty ||
+        (stop && (!session.stopped || supply.raisedPath()));
     if (busy) busyAt = now;
     else if (!m.online || supply.raisedPath()) busyAt = 0;
     const int32_t vbusUV = has(PbmUsbVoltage) ? v[PbmUsbVoltage] : 0;
@@ -874,6 +886,7 @@ static void feedPump(uint64_t now) {
     feed.inputAt5V = !session.ready || (!busy && written && (!busyAt || at5V));
     if (feed.inputAt5V) busyAt = 0;
     IOLockLock(runtime.lock);
+    if (pdStop && !stop) feed.inputAt5V = false;   // asked for since
     const bool changed = feed.want != pumpLink.feed.want ||
         (pumpLink.status.suspended && feed.inputAt5V != pumpLink.feed.inputAt5V);
     pumpLink.feed = feed;
@@ -1090,8 +1103,7 @@ class ErhaiPower : public IOService {
     OSDeclareDefaultStructors(ErhaiPower)
 public:
     void stop(IOService *provider) override {
-        // The worker returns to 5 V and drops its sleep assertion on its next decision.
-        __atomic_store_n(&erhaipower::pdStop, true, __ATOMIC_RELAXED);
+        erhai_power_stop();
         IOService::stop(provider);
     }
     IOReturn setProperties(OSObject *properties) override {

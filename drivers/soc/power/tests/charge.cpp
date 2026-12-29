@@ -209,6 +209,9 @@ int main() {
         Sim t; t.f.usb.ibusUA = 2100000; t.raise();
         t.f.port = {}; t.f.usb.online = false; t.tick();
         assert(t.m.lastCharge.path == Supply::Fixed9 && t.m.lastCharge.peakMw == 18900);
+        // The driver stops, as before a shutdown: back to 5 V, and no new contract.
+        Sim d; d.raise(); const size_t at = d.mark(); d.f.stop = true; d.run(30000, 1000);
+        assert(d.find(Pdo, 5000, at) >= 0 && d.find(Pdo, 9000, at) < 0 && !d.m.supply.raisedPath());
     }
     { // Property 6 may report SDP; property 7 says PD_SDP and UCSI has a fixed 9 V object.
         Sim s; s.tick();
