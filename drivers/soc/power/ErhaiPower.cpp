@@ -545,8 +545,7 @@ static Facts facts(uint64_t now) {
     f.port.known = sm8750_contract_status_fresh(&c, now);
     if (f.port.known) {
         f.port.connected = c.connected; f.port.sink = c.sink; f.port.pd = c.pd;
-        const unsigned partner = c.status_raw[3] >> 5;   // UCSI: 2 a UFP, 4 a powered cable and a UFP
-        f.port.peripheral = partner == 2 || partner == 4;
+        f.port.peripheral = UsbcPresence::peripheral(c.status_raw[3] >> 5);
         const unsigned mode = c.status_flags >> 16 & 7;  // UCSI's power operation mode: 4 USB-C at 1.5 A, 5 at 3 A
         s.offerUA = mode == 5 ? 3000000 : mode == 4 ? 1500000 : 0;
         f.port.pdos = c.pdos < 7 ? c.pdos : 7;
@@ -863,7 +862,7 @@ static void publishPresence() {
         d->release();
     }
     const Sm8750ChargeContract &c = session.contract;
-    port->publish(UsbcPresence::next(port->read(), c.status_valid, c.connected));
+    port->publish(UsbcPresence::next(port->read(), c.status_valid, c.connected, c.status_raw[3] >> 5));
 }
 
 static void pumpPen(bool ready, uint64_t now) {
