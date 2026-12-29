@@ -43,7 +43,8 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
                     'Library/LaunchDaemons/org.erhai.thermald.plist',
                     'Library/LaunchDaemons/org.erhai.camera.extension.plist',
-                    'Library/LaunchAgents/org.erhai.osk.plist', 'Library/LaunchAgents/org.erhai.panel-rate.plist',
+                    'Library/LaunchAgents/org.erhai.osk.plist', 'Library/LaunchAgents/org.erhai.touchkeyboard.plist',
+                    'Library/LaunchAgents/org.erhai.panel-rate.plist',
                     'Library/LaunchAgents/org.erhai.pen.plist', 'Library/LaunchAgents/org.erhai.cover.plist')
 REQUIRED = (*REQUIRED_RELEASE, *DEV_BINARIES)
 

@@ -841,6 +841,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertEqual(len(r0), 64)
         self.assertIn('usr/local/libexec/erhai-osk', util['REQUIRED'])
         self.assertIn('Library/LaunchAgents/org.erhai.osk.plist', util['REQUIRED'])
+        self.assertIn('Library/LaunchAgents/org.erhai.touchkeyboard.plist', util['REQUIRED'])
         self.assertIn('Library/Input Methods/ErhaiTouchKeyboard.app/Contents/MacOS/ErhaiTouchKeyboard', util['BINARIES'])
         self.assertIn('usr/local/libexec/erhai-panel-rate', util['REQUIRED'])
         self.assertIn('Library/LaunchAgents/org.erhai.panel-rate.plist', util['REQUIRED'])

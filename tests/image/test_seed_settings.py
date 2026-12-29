@@ -121,7 +121,7 @@ class NativeDefaults(unittest.TestCase):
 class ScreenLock(unittest.TestCase):
     def assertForcesNothing(self, entries):
         self.assertFalse([p for p in entries if '/dslocal/nodes/Default/computers/' in p])
-        self.assertLessEqual(set(entries.get(seed.LOGIN, ({},))[0]), {'autoLoginUser', 'accessibilitySettings'})
+        self.assertLessEqual(set(entries.get(seed.LOGIN, ({},))[0]), {'autoLoginUser'})
         self.assertFalse([p for p, (v, *_) in entries.items() if isinstance(v, dict) and 'mcx_settings' in v])
         self.assertFalse([p for p, (v, *_) in entries.items() if isinstance(v, dict) and 'mcx_flags' in v])
 
