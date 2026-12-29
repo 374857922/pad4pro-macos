@@ -141,7 +141,7 @@ macOS 的 AMFI 按信任缓存认定哪些程序属于系统。Mac 上，信任�
 
 ## 图形
 
-应用经系统的 Metal.framework 画图，它需要的设备驱动是 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，在自己的仓库里：Metal 的规则、Mesa Turnip 后端、着色器编译器，以及内核里管内存、先后和时间线的核心。结构和设计见它的[架构](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.zh-CN.md)。构建按 `pins/turnipmetal.lock.toml` 取得它，本仓只有这台平板的部分：
+应用经系统的 Metal.framework 画图，它需要的设备驱动是 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，在自己的仓库里：Metal 的规则、Mesa Turnip 后端、着色器编译器，以及内核里管内存、先后和时间线的核心。结构和设计见它的[架构](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.md)。构建按 `pins/turnipmetal.lock.toml` 取得它，本仓只有这台平板的部分：
 
 | 部分 | 位置 | 负责 |
 | --- | --- | --- |

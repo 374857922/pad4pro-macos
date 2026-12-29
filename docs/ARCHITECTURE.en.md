@@ -141,7 +141,7 @@ The reason: an update that keeps macOS replaces only the boot components, adds t
 
 ## Graphics
 
-Applications draw through the system's Metal.framework, and the device driver it needs is [TurnipMetal](https://github.com/yzddmr6/TurnipMetal), in its own repository: Metal's rules, the backend on Mesa's Turnip, the shader compiler, and the kernel core that owns memory, order and timelines. Its structure and design are in its [Architecture](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.md). The build takes it as `pins/turnipmetal.lock.toml` pins it, and this repository has only the tablet's part:
+Applications draw through the system's Metal.framework, and the device driver it needs is [TurnipMetal](https://github.com/yzddmr6/TurnipMetal), in its own repository: Metal's rules, the backend on Mesa's Turnip, the shader compiler, and the kernel core that owns memory, order and timelines. Its structure and design are in its [Architecture](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.en.md). The build takes it as `pins/turnipmetal.lock.toml` pins it, and this repository has only the tablet's part:
 
 | Part | Location | Responsible for |
 | --- | --- | --- |

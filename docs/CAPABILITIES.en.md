@@ -70,7 +70,7 @@ About 99% of the time asleep is spent in deep sleep.
 
 ## Graphics and compute
 
-The GPU driver is [TurnipMetal](https://github.com/yzddmr6/TurnipMetal); its [architecture](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.md) describes the design, the features and the limits.
+The GPU driver is [TurnipMetal](https://github.com/yzddmr6/TurnipMetal); its [architecture](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.en.md) describes the design, the features and the limits.
 
 | Item | Supported |
 | --- | --- |

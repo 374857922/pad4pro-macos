@@ -70,7 +70,7 @@
 
 ## 图形与计算
 
-GPU 驱动是 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，设计、支持的功能与限制见它的[架构](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.zh-CN.md)。
+GPU 驱动是 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，设计、支持的功能与限制见它的[架构](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/ARCHITECTURE.md)。
 
 | 项目 | 支持 |
 | --- | --- |
