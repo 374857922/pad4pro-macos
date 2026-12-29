@@ -20,7 +20,8 @@ case $1 in
 print-disabled)
     case $2 in gui/*) session "$2" || exit 112 ;; esac
     printf 'disabled services = {\n'; sed 's/.*/\t"&" => disabled/' "$STATE/overrides"; printf '}\n' ;;
-print) case $2 in gui/*/*) exit 113 ;; gui/*) session "$2" || exit 112 ;; *) exit 113 ;; esac ;;
+print) case $2 in gui/*/*) exit 113 ;; gui/*) session "$2" || exit 112 ;;
+    *) grep -qx "${2#system/}" "$STATE/running" || exit 113; printf '\tstate = running\n' ;; esac ;;
 esac
 '''
 
@@ -42,12 +43,13 @@ else:
 '''
 
 
-def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, defaults_values=None):
+def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, defaults_values=None, running=()):
     """launchctl calls, the record and the accounts' override files after one boot with the image listing LISTED."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / 'state').mkdir()
         (tmp / 'state/overrides').write_text(''.join(f'{job}\n' for job in overrides))
+        (tmp / 'state/running').write_text(''.join(f'{job}\n' for job in running))
         (tmp / 'state/sessions').write_text(''.join(f'{uid}\n' for uid in sessions))
         (tmp / 'db').mkdir()
         for uid, values in (files or {}).items():
@@ -161,6 +163,11 @@ class DisabledJobs(unittest.TestCase):
     def test_a_written_account_is_left_alone(self):
         calls, _, written = run(['gui/a.agent'], applied=['gui/a.agent'], uids=[501], files={501: {'a.agent': True}})
         self.assertEqual(written, {501: {'a.agent': True}})
+
+    def test_a_listed_job_that_runs_is_removed(self):
+        jobs = ['com.apple.mobileactivationd', 'com.apple.watchdogd']
+        calls, _, _ = run(jobs, overrides=jobs, running=jobs)
+        self.assertEqual([c for c in calls if c.startswith('bootout ')], ['bootout system/com.apple.mobileactivationd'])
 
     def test_first_boot_records_the_list(self):
         calls, record, _ = run(['a.job', 'b.job'], overrides=['a.job'])

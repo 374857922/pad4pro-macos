@@ -142,12 +142,11 @@ done
 for job in $listed; do
     for target in $(targets "$job"); do
         override "$target" disabled && printf 'project-links: disabled %s\n' "$target"
-        # A running one goes at the next boot: stopping watchdogd panics the kernel.
+        # launchd starts some jobs, mobileactivationd for one, whatever its overrides say. Stopping a running watchdogd panics
+        # the kernel: that one goes at the next boot.
         state=$(/bin/launchctl print "$target" 2>/dev/null) || continue
-        case $state in
-        *"state = running"*) ;;
-        *) /bin/launchctl bootout "$target" && printf 'project-links: removed %s\n' "$target" ;;
-        esac
+        case $job:$state in com.apple.watchdogd:*"state = running"*) continue ;; esac
+        /bin/launchctl bootout "$target" && printf 'project-links: removed %s\n' "$target"
     done
 done
 echo $listed > "$applied.new" && /bin/mv -f "$applied.new" "$applied"
