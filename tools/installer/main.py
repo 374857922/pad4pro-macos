@@ -956,52 +956,46 @@ class Installer:
                 self.name_files([(rel, None) for rel in staged], esp, replaced=True)
         return version
 
-    def verify_boot_target(self, table, boot_target):
-        """Boot the hooked boot_a image via `fastboot boot` first and require positive evidence in macos_nvram
-        that the linux=1 trial sentinel was cleared by ErhaiBootMailbox before flashing boot_a."""
-        esp = CFG['disk'] + str(table.part('macos_esp').number)
-        boot_sha = digest(boot_target)
-        trial_toml = self.work / 'unixnu-trial.toml'
-        trial_toml.write_text(
-            menu_config.generate_unixnu_toml(
-                LAYOUT_SYSTEMS[self.args.layout],
-                board_config=self.board_toml,
-                macos=menu_config.MacosEntry(args=TRIAL_BOOT_ARGS),
-            ),
-            encoding='utf-8',
-        )
-        self.reconnect()
-        self.install_files([(trial_toml, 'EFI/UniXNU/unixnu.toml')], esp)
+    def trial_boot(self, image, layout, esp, timed_out):
+        """Start IMAGE with `fastboot boot` once, into a macOS that resets itself; that reset, or the Gunyah watchdog's on a hang,
+        starts the RAM installer in boot_a. Returns whether macOS reached the desktop: ErhaiBootMailbox then clears the
+        linux=1 trial sentinel and the counters in macos_nvram."""
+        menu = self.work / 'unixnu-trial.toml'
+        menu.write_text(menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[layout], board_config=self.board_toml,
+                                                         macos=menu_config.MacosEntry(args=TRIAL_BOOT_ARGS)), encoding='utf-8')
+        self.install_files([(menu, MENU)], esp)
         self.channel.run('installer-device clear-boot-state')
         self.to_bootloader()
-
-        resume_cmd = self.resume_command()
-        self.fb.run('boot', boot_target)
-        # Timed reset in XNU (or Gunyah watchdog on a hang) returns into boot_a, which still holds installer.img.
+        self.fb.run('boot', image)
         try:
             self.wait_after_trial_boot()
         except TimeoutError as exc:
-            raise TimeoutError(
-                f'Trial boot did not return to the RAM installer within {TRIAL_RECONNECT_SECONDS} s ({exc}); '
-                'boot_a was NOT written and still holds the RAM installer. The tablet is stopped either in the '
-                'UniXNU menu, inside macOS (if the timed reset did not fire), or in the RAM installer if its USB '
-                'serial did not enumerate. Force a reboot to bootloader fastboot (or let the RAM installer session '
-                f'time out into fastboot) and run:\n  {resume_cmd}'
-            ) from None
-        report = self.channel.run('installer-device check-default-boot')
-        guard_match = re.search(r'^GUARD_B64=(\S*)$', report, re.M)
+            raise TimeoutError(f'Trial boot did not return to the RAM installer within {TRIAL_RECONNECT_SECONDS} s ({exc}); '
+                               + timed_out) from None
+        guard = re.search(r'^GUARD_B64=(\S*)$', self.channel.run('installer-device check-default-boot'), re.M)
         try:
-            guard = base64.b64decode(guard_match[1]) if guard_match and guard_match[1] else b''
+            guard = base64.b64decode(guard[1]) if guard else b''
         except binascii.Error:
-            guard = b''
-        healthy = len(guard) == 2 * GUARD_RECORD_BYTES and decode_guard(guard) == (0, 0, 0, 0)
+            return False
+        return len(guard) == 2 * GUARD_RECORD_BYTES and decode_guard(guard) == (0, 0, 0, 0)
+
+    def verify_boot_target(self, table, boot_target):
+        """Try the hooked boot_a image before it is flashed."""
+        esp = CFG['disk'] + str(table.part('macos_esp').number)
+        boot_sha = digest(boot_target)
+        self.reconnect()
+        healthy = self.trial_boot(
+            boot_target, self.args.layout, esp,
+            'boot_a was NOT written and still holds the RAM installer. The tablet is stopped either in the UniXNU menu, inside '
+            'macOS (if the timed reset did not fire), or in the RAM installer if its USB serial did not enumerate. Force a '
+            'reboot to bootloader fastboot (or let the RAM installer session time out into fastboot) and run:\n  ' +
+            self.resume_command())
         try:
             self.install_files([(self.kept_menu() or self.file('unixnu_toml'), MENU)], esp)
             if not healthy:
                 self.channel.run('installer-device clear-guard')
         finally:
             self.to_bootloader()
-
         need(healthy,
              'Temporary boot of hooked boot_a did not clear the boot guard counters; boot_a was not written')
         need(digest(boot_target) == boot_sha, 'boot-target.img changed during temporary boot')
@@ -1318,38 +1312,12 @@ class Installer:
         """Put the re-hooked BOOT_TARGET in boot_a once a trial boot has shown it reaches the desktop; otherwise put back
         the boot_a and ESP files BACKUP holds, but no ESP files when the system they go with was REPLACED."""
         want_boot_sha = digest(boot_target)
-        trial_systems = LAYOUT_SYSTEMS[self.manifest['layout']]
-        trial_toml = self.work / 'unixnu-update-trial.toml'
-        trial_toml.write_text(
-            menu_config.generate_unixnu_toml(
-                trial_systems,
-                board_config=self.board_toml,
-                macos=menu_config.MacosEntry(args=TRIAL_BOOT_ARGS),
-            ),
-            encoding='utf-8',
-        )
         self.park_boot(boot_target,
                        mismatch_message='boot_a does not hold the RAM installer before update trial boot; stop')
-        self.install_files([(trial_toml, 'EFI/UniXNU/unixnu.toml')], esp_device)
-        self.channel.run('installer-device clear-boot-state')
-        self.to_bootloader()
-        self.fb.run('boot', boot_target)
-        try:
-            self.wait_after_trial_boot()
-        except TimeoutError as exc:
-            raise TimeoutError(
-                f'Trial boot of updated boot_a did not return to the RAM installer within '
-                f'{TRIAL_RECONNECT_SECONDS} s ({exc}); boot_a holds the sealed RAM installer and the '
-                f'previous boot_a backup is at {backup / "boot_a.img"}. Force a reboot to bootloader '
-                'fastboot and run update again with the same --work: it goes on from that backup.'
-            ) from None
-        report = self.channel.run('installer-device check-default-boot')
-        guard_match = re.search(r'^GUARD_B64=(\S*)$', report, re.M)
-        try:
-            guard = base64.b64decode(guard_match[1]) if guard_match and guard_match[1] else b''
-        except binascii.Error:
-            guard = b''
-        healthy = len(guard) == 2 * GUARD_RECORD_BYTES and decode_guard(guard) == (0, 0, 0, 0)
+        healthy = self.trial_boot(
+            boot_target, self.manifest['layout'], esp_device,
+            f'boot_a holds the sealed RAM installer and the previous boot_a backup is at {backup / "boot_a.img"}. Force a reboot '
+            'to bootloader fastboot and run update again with the same --work: it goes on from that backup.')
         if (backup / 'unixnu.toml').is_file():
             self.install_files([(backup / 'unixnu.toml', 'EFI/UniXNU/unixnu.toml')], esp_device)
         else:

@@ -703,7 +703,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `Missing typed macOS partitions` | 平板上没有可识别的本项目安装 | 全新安装 |
 | `boot_a does not carry the unified Stage 0 boot image; reinstall with a full bundle` | 已装的是很早的版本 | 全新安装 |
 | `Temporary boot of updated boot_a did not clear the boot guard counters; original boot_a and ESP updates were rolled back` | 新的启动镜像没能进到桌面，已全部还原 | 什么都没变。提 Issue |
-| `Trial boot of updated boot_a did not return to the RAM installer within 300 s` | 试启动没有回来 | 强制重启进 fastboot，按错误信息刷回备份的 `boot_a`，或重新运行 `update` |
+| `Trial boot did not return to the RAM installer within 300 s` | 试启动没有回来 | 强制重启进 fastboot，按错误信息刷回备份的 `boot_a`，或重新运行 `update` |
 | `Updated boot_a readback mismatch; restored original boot_a and ESP files` | 写入后读回不一致，已还原 | 检查数据线后重新运行 `update` |
 
 ### 恢复时
