@@ -142,9 +142,11 @@ static void testTappedModifiers() {
     h.tap(kA);
     assert(h.idle());
 
-    // Tapped again: not for the next key.
+    // Tapped again: not for the next key, and an application that counts presses sees two.
+    h.sent.clear();
     h.tap(kShift), h.tap(kShift);
-    assert(h.idle());
+    assert(h.idle() && h.sent.size() == 4);
+    for (unsigned i = 0; i < 4; ++i) assert(h.sent[i].modifiers == (i % 2 ? 0 : 2));
     // A tapped one that is then held belongs to the finger.
     h.tap(kShift), h.down(kShift), h.tap(kA), h.tap(kB);
     assert(h.has(kShift));

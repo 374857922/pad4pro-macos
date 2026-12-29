@@ -160,8 +160,13 @@ static inline TouchReports touch_down(TouchState *s, unsigned key) {
     if (s->taken) touch_unlatch(s, &out);
     if (modifier) {
         if (again) return out;
-        if (s->latched & modifier) s->spent |= modifier;
-        else s->spent &= ~modifier;
+        if (s->latched & modifier) {
+            s->spent |= modifier;
+            // A second press to the system as well: it counts them (Control twice for Dictation).
+            touch_set(s, &s->now.modifiers, modifier, false, &out);
+        } else {
+            s->spent &= ~modifier;
+        }
         s->latched &= ~modifier;
         touch_set(s, &s->now.modifiers, modifier, true, &out);
         return out;
