@@ -45,9 +45,10 @@ NEXT_SYSTEM = 'B' * 8 + SYSTEM[8:]
 NEXT_RECORDS = [dict(RECORDS[0], cdhash='22')]
 NEXT = dict(macos='27.3.1 (26C91)', root_code_sha256=tablet.macos_release.system_code(NEXT_RECORDS))
 ASSEMBLY = runpy.run_path(str(tablet.ASSEMBLY))
-ABL = ('rdinit=/init erhai.installer=1 oplusboot.prjname=24926 oplusboot.serialno=FIXTURE androidboot.serialno=FIXTURE '
+OWN = 'rdinit=/init erhai.installer=1'
+ABL = OWN + (' oplusboot.prjname=24926 oplusboot.serialno=FIXTURE androidboot.serialno=FIXTURE '
        'androidboot.slot_suffix=_a androidboot.vbmeta.device_state=unlocked')
-UEFI = 'rdinit=/init erhai.installer=1 console=tty0'
+UEFI = OWN + ' console=tty0'
 # The menu's copy of ABL's arguments (12-20, the tablet): oplusboot ones only, no androidboot.
 MENU_ABL = ('oplusboot.mode=normal oplusboot.prjname=24926 oplusboot.rpmb_enabled=1 oplusboot.secure_type=0 '
             'oplusboot.serialno=FIXTURE oplusboot.verifiedbootstate=orange')
