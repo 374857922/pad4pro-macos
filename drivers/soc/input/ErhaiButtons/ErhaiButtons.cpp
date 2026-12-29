@@ -30,6 +30,8 @@
 #include "HidReports.h"
 #include "PowerKey.h"
 #include "Sm8750PmicIrq.h"
+#include "TouchRotation.h"
+#include "../../../common/privilege/CallerPrivilege.h"
 #include <Sm8750PowerContract.h>
 
 using namespace erhaibuttons;
@@ -41,6 +43,8 @@ volatile int32_t erhai_buttons_stage = 0;
 }
 
 namespace {
+
+constexpr const char *kButtonsRotation = "erhai-buttons-rotation";
 
 struct Args {
   uint32_t level;   // erhai-buttons
@@ -199,6 +203,7 @@ class ErhaiButtons : public IOService {
   volatile uint32_t fTaken = 0;   // the peripherals whose interrupt came since the thread last cleared their latches
   bool fInterrupt = false;        // both peripherals' interrupts arrive
   Debounce fFilter;
+  VolumeKeys fVolume;
   uint8_t fDown = 0, fSent = 0, fPon = 0, fGpio = 0;
   uint64_t fSamples = 0, fStartMs = 0;
   uint32_t fReadErrors = 0, fEdges = 0, fReports = 0, fSendErrors = 0;
@@ -228,6 +233,7 @@ class ErhaiButtons : public IOService {
 public:
   IOService *probe(IOService *provider, SInt32 *score) override;
   bool start(IOService *provider) override;
+  IOReturn setProperties(OSObject *properties) override;
   IOReturn setPowerState(unsigned long state, IOService *device) override;
 };
 
@@ -483,6 +489,19 @@ void ErhaiButtons::keyThread(void *self, wait_result_t)
   }
 }
 
+IOReturn ErhaiButtons::setProperties(OSObject *properties)
+{
+  auto *dict = OSDynamicCast(OSDictionary, properties);
+  auto *value = dict ? dict->getObject(kButtonsRotation) : nullptr;
+  if (!value) return IOService::setProperties(properties);
+  auto *number = OSDynamicCast(OSNumber, value);
+  if (!number || dict->getCount() != 1) return kIOReturnBadArgument;
+  if (callerPrivilege(current_task()) == CallerPrivilege::None) return kIOReturnNotPrivileged;
+  const uint64_t degrees = number->unsigned64BitValue();
+  if (degrees > 270 || !pat_valid(uint32_t(degrees))) return kIOReturnBadArgument;
+  return setProperty(kButtonsRotation, degrees, 32) ? kIOReturnSuccess : kIOReturnNoMemory;
+}
+
 // One look at the keys. False: they could not be read, or a report did not get through.
 bool ErhaiButtons::sample()
 {
@@ -504,6 +523,14 @@ bool ErhaiButtons::sample()
   }
   const uint8_t down = fFilter.update(valid, valid ? decodeKeys(pon, gpio) : 0, nowMs());
   if (const uint8_t changed = down ^ fDown) {
+    fVolume.latch(down, fDown, [this] {
+      OSObject *value = copyProperty(kButtonsRotation);
+      auto *angle = OSDynamicCast(OSNumber, value);
+      // Before the first confirmed angle keep the board's original usages.
+      const uint32_t degrees = angle ? angle->unsigned32BitValue() : UINT32_MAX;
+      OSSafeReleaseNULL(value);
+      return degrees;
+    });
     fDown = down;
     for (uint8_t bit = 1; bit & kKeysAll; bit = uint8_t(bit << 1)) {
       if (!(changed & bit)) continue;
@@ -519,7 +546,7 @@ bool ErhaiButtons::sample()
   const uint64_t at = nowMs();
   const uint32_t longs = fPower.longPresses();
   const PowerStep step = fPower.update(power, hold, at, &heldMs);
-  const uint8_t report = fPower.report(down, kKeysAll);
+  const uint8_t report = fPower.report(fVolume.map(down), kKeysAll);
   if (step == PowerStep::ask) askPolicy(heldMs, report);
   else if (fPower.longPresses() != longs)
     note("power key: held %u ms: a long press, macOS's (HID Power usage down now, up at the release)", kLongPressMs);

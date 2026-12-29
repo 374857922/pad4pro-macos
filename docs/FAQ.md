@@ -19,7 +19,7 @@
 | OPPO Pad 4 Pro（OPD2409） | 24924、24926、24976 | 3643623 |
 | OnePlus Pad 3（OPD2415） | 24976、24926 | 3228633 |
 
-例外是从电脑刷过另一型号整包的平板：有一台 OPD2415 刷过国行 OPD2413 的系统，再刷回 OxygenOS，分区表仍是 OPD2413 的（#572）。安装器会把它认成 OPD2413。分区按实际的分区表处理，不会写错位置；差别是 Wi‑Fi 会用 OPD2413 的射频板级文件，信号可能受影响。
+例外是从电脑刷过另一型号整包的平板：有一台 OPD2415 刷过国行 OPD2413 的系统，再刷回 OxygenOS，分区表仍是 OPD2413 的（#572）。安装器会把它认成 OPD2413。分区按实际的分区表处理，不会写错位置；差别是 Wi‑Fi 会用 OPD2413 的射频板级文件，信号可能受影响。在一台 OPD2415 的原厂 Android 上实测过一次（5 GHz，信号较弱处，两份文件各 10 次），没有测到稳定的差别，但还不能下结论：用 OPD2413 的文件时下行低 4.3%，约 95% 的置信区间是 −16.8% 到 +7.8%。
 
 安装器只认这几种机型和它们的原厂分区表，别的设备都会被拒绝。别的 SM8750 设备也不能直接装：代码把芯片通用的部分和每块板子的部分分开了，移植到别的设备要写这块板子的参数和驱动，见[架构](ARCHITECTURE.md)和[参与贡献](../CONTRIBUTING.md)。
 
@@ -63,7 +63,7 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 
 系统在线更新不能用：系统是安装时按固定的 macOS 版本组装的。本项目换 macOS 版本时，新版本安装环境里的“更新”会连 macOS 一起换并保留数据，见[换 macOS 版本](INSTALL.md#换-macos-版本)。所以系统也不再用红点和通知提示有新的 macOS；XProtect 等安全数据照常在后台更新。
 
-应用可以从开发者的网站下载 arm64 版本安装，包括只有 ad-hoc 签名的应用。x86 应用不能运行。
+应用可以从开发者的网站下载 arm64 版本安装，包括只有 ad-hoc 签名的应用。x86 应用不能运行。App Store 里“为 iPhone 设计”和“为 iPad 设计”的应用能下载但打不开：它们带有 Apple 的加密，解开它的密钥只在 Apple 芯片里。
 
 ## App 加不进“辅助功能”权限怎么办
 
@@ -110,7 +110,8 @@ fastboot reboot
 - 依赖 Apple 安全芯片的 iCloud 高级数据保护（基础 iCloud 服务可用，见[上文](#能用-app-store-和-icloud-吗)）；
 - 系统在线更新；
 - FileVault 磁盘加密；
-- x86 应用。
+- x86 应用；
+- App Store 里为 iPhone 和 iPad 设计的应用，原因见[上文](#能用-app-store-和-icloud-吗)。
 
 已知限制：
 
@@ -152,6 +153,7 @@ sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bo
 | 账户的 SecureToken | 纯软件实现 | 默认账户与在“用户与群组”里新建的账户均使用纯软件的 SecureToken（无安全芯片保护，见 [SECURITY](../SECURITY.md)），以便“查找我的 Mac”等 LocalAuthentication 策略校验本机密码 |
 | 锁屏延时 | 多了一项系统配置 | 没有安全芯片时系统会一熄屏就锁屏；有了这一项，锁屏按原生的延时 |
 | 隔空投送的配对码 | 关闭 | 用配对码时，同一个 Apple 账户的设备互相看不到，见[上文](#登录了-apple-账户隔空投送和接力能用吗) |
+| Apple Music 的 HLS 串流（`noHLS`） | 关闭 | “音乐”默认用的 HLS 串流需要 Apple 的安全芯片，在平板上播放不了；关闭后，歌曲改用 Apple 的 256 kbps AAC 文件，仍由系统校验订阅。只通过 HLS 提供的无损和杜比全景声不能用 |
 | 蓝牙 GATT MTU | 512（原生 527） | 官方键盘取下后走蓝牙时，它的 HID 报告描述符有 567 字节，超过 ATT 属性 512 字节的上限；MTU 为 517 时系统只读到前 516 字节，键盘和触控板都用不了。每次开机检查一遍 |
 | 后台服务：watchdogd、mobileactivationd、prngseedd、xprotectd、endpointsecurityd，下载 Apple 智能模型的 modelcatalogd 和 ModelCatalogAgent，以及提示 macOS 更新的 SoftwareUpdateNotificationManager | 关闭 | 前五个在这台平板上跑起来有害：反复重启、让调用它们的程序一直等待，或者退出时让内核出错。macOS 把所有不是虚拟机的 Mac 都算作支持 Apple 智能，会给这里没有的神经网络引擎下载几 GB 的模型，所以不下载模型，Apple 智能的功能显示为模型不可用；Spotlight 和 Siri 照常可用。macOS 的更新在这里装不了，所以不提示。触控 ID、NFC、蜂窝等服务照常运行，自己发现没有硬件，和没有这些硬件的 Mac 一样。清单和每项的原因见 `image/disabled-jobs`。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
 

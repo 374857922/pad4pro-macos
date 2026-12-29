@@ -1348,10 +1348,11 @@ class Protocol(unittest.TestCase):
         'layouts': {'disk_gb': int, 'options': list, 'selected': str, 'region': str, 'regions': list},
         'account': {'error': (str, type(None))},
         'wifi': {'networks': list, 'connecting': (str, type(None)), 'error': (str, type(None)),
-                 'download_mib': int, 'connected': (dict, type(None)), 'saved': list, 'manage': bool},
-        'confirm': {'mode': str, 'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list, 'target_version': (str, type(None)),
-                    'change': (dict, type(None))},
-        'progress': {'mode': str, 'percent': int, 'eta_s': (int, type(None)), 'steps': list, 'battery': (int, type(None)), 'charging': bool},
+                 'download_mib': int, 'can_back': bool, 'connected': (dict, type(None)), 'saved': list, 'manage': bool},
+        'confirm': {'mode': str, 'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list,
+                    'change': (dict, type(None)), 'target_version': (str, type(None))},
+        'progress': {'mode': str, 'percent': int, 'eta_s': (int, type(None)), 'steps': list,
+                     'battery': (int, type(None)), 'charging': bool},
         'done': {'mode': str, 'reboot_in': int, 'reserved': list, 'unmarked': bool, 'target_version': (str, type(None))},
         'error': {'step': str, 'detail': str, 'log': (str, type(None))},
         'host_busy': {},
@@ -1618,6 +1619,32 @@ class Protocol(unittest.TestCase):
             expected = ASSEMBLY['update_bytes']() + (0 if present else setup.INSTALLER_DOWNLOAD_BYTES)
             self.assertEqual(server.wifi(networks=[], connected=None)['download_mib'], expected >> 20)
 
+    def test_back_from_wifi_before_and_after_partitioning(self):
+        server, sent, t = self.confirm_install()
+        before = list(t.events)
+        server.handle(dict(action='back'))
+        with mock.patch.object(server, 'online', return_value=False):
+            server.handle(dict(action='default_account'))
+            server.handle(dict(action='wifi_scan'))
+            self.assertTrue(json.loads(sent[-1])['can_back'])
+            server.handle(dict(action='back'))
+            self.assertEqual(json.loads(sent[-1])['screen'], 'account')
+            server.handle(dict(action='back'))
+            layout = json.loads(sent[-1])
+            self.assertEqual((layout['selected'], layout['region'], t.events), ('macos', 'en_GB', before))
+            server.handle(dict(action='layout', id='macos'))
+            server.handle(dict(action='default_account'))
+        with mock.patch.dict(os.environ):
+            server.handle(dict(action='wifi_connect', ssid='home'))
+        t.assembly.assemble = mock.Mock(side_effect=RuntimeError('download stopped'))
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        self.assertEqual(json.loads(sent[-1])['step'], 'download')
+        server.handle(dict(action='back'))   # Retry while online
+        self.assertEqual(json.loads(sent[-1])['screen'], 'confirm')
+        server.handle(dict(action='back'))   # the Wi-Fi screen from before the write
+        self.assertFalse(json.loads(sent[-1])['can_back'])
+
     def test_change_network_waits_for_cleanup_and_confirmation(self):
         server, sent, t = self.confirm_install()
         shell = server.options['shell']
@@ -1646,6 +1673,7 @@ class Protocol(unittest.TestCase):
         server.handle(dict(action='confirm'))
         server.worker.join()
         self.assertEqual(json.loads(sent[-1])['screen'], 'wifi')
+        self.assertFalse(json.loads(sent[-1])['can_back'])
         self.assertEqual(shell.commands[-1], 'blockdev --setro ' + CFG['disk'])
         self.assertFalse((server.installer.work / 'recipe.toml').exists())
         before = list(t.events)
@@ -2408,6 +2436,19 @@ class SelfUpdate(unittest.TestCase):
         server.handle({'action': 'back'})
         self.assertEqual(json.loads(sent[-1])['screen'], 'welcome')
         self.assertIsNone(json.loads(sent[-1])['wifi'])
+
+    def test_a_check_without_a_network_joins_one_first(self):
+        server = self.server(lambda: None, online=False)
+        shown = self.press(server, action='check_update')
+        self.assertEqual(shown['screen'], 'wifi')
+        self.assertEqual(shown['download_mib'], 96)
+        self.assertTrue(shown['can_back'])
+        self.assertEqual(self.press(server, action='back')['screen'], 'welcome')
+        self.press(server, action='check_update')
+        self.state.write_text('{"state":"COMPLETED","ip":"10.0.0.2"}')
+        shown = self.press(server, action='wifi_connect', ssid='home', psk='right', proxy='')
+        self.assertEqual((shown['screen'], shown['update_check']['state']), ('welcome', 'up_to_date'))
+        self.assertEqual(self.press(server, action='back')['screen'], 'welcome')
 
 
 if __name__ == '__main__':

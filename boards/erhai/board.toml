@@ -83,6 +83,8 @@ trace_sdam_offset = 0x72
 # pmk8550 SDAM5 and SDAM6 (0x7400, 0x7500): the PMIC's PON log FIFO, read only (OnePlus sun-pmic-overlay.dtsi and
 # drivers/soc/qcom/pmic-pon-log.c; Gen3 PON has no reason registers, qpnp-power-on.c).
 pon_log_ppids = [0x074, 0x075]
+# The stock device tree sets the controller's maximum-speed to "super-speed" on every model of this board: hosts run at 5 Gbps.
+force_gen1 = true
 
 [display.panel]
 model = "CSOT XN242"

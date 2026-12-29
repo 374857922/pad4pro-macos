@@ -64,7 +64,7 @@ def main():
         dict(welcome_installed, installed=dict(welcome_installed['installed'], boot=boot)),
         {'tap': '默认系统'}, {'tap': '点选即保存'}, {'tap': 'macOS'}, {'tap': 'Ubuntu'}, {'tap': 'Android'},
         dict(welcome_installed, installed=dict(welcome_installed['installed'], boot=dict(boot, default='android', saved=True))),
-        {'tap': '已保存'}, {'tap': '立即重启'},
+        {'tap': '已保存'}, {'tap': '立即重启'}, {'tap': '正在重启…'},
         dict(welcome_installed, can_ota=True), {'tap': '检查新版本'}, {'tap': '含测试版'}, {'tap': '重启'},
         dict(welcome_installed, update_check={'state': 'up_to_date', 'version': '0.14.0'}),
         {'tap': '当前已是最新版本 (0.14.0)'},
@@ -83,11 +83,13 @@ def main():
         first['account'], key(2, 357), {'tap': [2400, 470]}, key(0, 340),
         {'tap': [2400, 670]}, key(0, 340), {'tap': '继续'},
         dict(first['account'], error='password'), {'tap': '使用默认账户'},
+        dict(wifi, networks=[], error=None), {'tap': '返回'},
         dict(wifi, error=None), {'tap': '刷新'}, {'tap': 'Home-5G'},
         # a, shift, S, shift, s, backspace, d; in the proxy 1, symbols, :, 2; back in the password, backspace
         key(2, 357), key(3, 412), key(2, 692), key(3, 412), key(2, 692), key(3, 2980), key(2, 1026),
         PROXY, key(0, 340), key(4, 442), key(2, 3050), key(0, 641), {'tap': '显示'}, PASSWORD, key(3, 3050),
-        {'tap': '连接'}, dict(wifi, connecting='Home-5G', error=None), wifi, dict(wifi, error='dhcp'),
+        {'tap': '连接'}, dict(wifi, connecting='Home-5G', error=None), {'tap': '返回'},
+        wifi, {'tap': '返回'}, dict(wifi, error='dhcp'),
         dict(wifi, error='timeout'), dict(wifi, error='dns'), dict(wifi, error='ip'),
         dict(wifi, error='proxy'), dict(wifi, error='ssid'), dict(wifi, networks=[]),
         # Enter connected Wi-Fi settings from welcome: pre-fills IP/GW/DNS/proxy, edit GW on IP tab, forget, disconnect
@@ -107,8 +109,8 @@ def main():
         {'screen': 'progress', 'percent': 10, 'eta_s': None, 'steps': [
             {'id': 'download', 'state': 'active', 'done_bytes': 1, 'total_bytes': 2, 'rate_bps': None}]},
         {'tap': '更换网络或代理'},
-        {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'wait': 2500},
-        {'screen': 'done', 'reboot_in': 2}, {'wait': 2500},
+        {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'tap': '正在重启…'}, {'wait': 2500},
+        {'screen': 'done', 'reboot_in': 2}, {'wait': 1500}, {'tap': '1 秒后自动重启'}, {'wait': 1000}, {'tap': '正在重启…'},
         *(step for m, versions in zip(changes, ['27.3 (26C62) → 27.3.1 (26C91)', '27.3.1 (26C91)'])
           for step in (m, {'tap': f'macOS {versions}，需要两段各 24 GiB 的空闲空间'})),
         *restore,
@@ -116,7 +118,7 @@ def main():
         {'tap': '更新安装环境到 0.17.0'},
         {'screen': 'done', 'mode': 'update-installer', 'reboot_in': 0, 'reserved': [], 'unmarked': False, 'target_version': '0.17.0'},
         {'tap': '安装环境已更新'}, {'tap': '重启'},
-        errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'},
+        errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'}, {'tap': '正在关机…'},
         host_busy, {'tap': '电脑正在操作这台平板'}, {'tap': '请在电脑上查看进度，完成前不要关机。'},
         *({'screen': s} for s in ('welcome', 'layouts', 'wifi', 'confirm', 'progress', 'done', 'error', 'bogus')),
         {'screen': 7}, 'not json', '[1,2]',
@@ -136,8 +138,9 @@ def main():
           for android, linux in ((16, 221), (120, 99), (120, 274))), {'action': 'back'},
         {'action': 'layout', 'id': 'android-macos', 'region': 'zh_CN'}, {'action': 'layout', 'id': 'macos', 'region': 'zh_CN'},
         {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'}, {'action': 'default_account'},
-        {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2',
-                                    'ip_mode': 'dhcp', 'ip': '', 'gateway': '', 'dns': '', 'remember': True},
+        {'action': 'back'}, {'action': 'wifi_scan'}, {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2',
+                                                      'ip_mode': 'dhcp', 'ip': '', 'gateway': '', 'dns': '', 'remember': True},
+        {'action': 'back'},
         {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': '', 'proxy': '192.168.33.2:7890',
          'ip_mode': 'static', 'ip': '192.168.33.50/24', 'gateway': '192.168.33.3', 'dns': '223.5.5.5', 'remember': True},
         {'action': 'wifi_forget', 'ssid': 'Home-5G'}, {'action': 'wifi_disconnect'},
@@ -150,11 +153,23 @@ def main():
     ]
     if run.returncode or got != want:
         sys.exit(f'exit {run.returncode}\n{run.stderr}\ngot  {got}\nwant {want}')
+    check = subprocess.run(command, input=json.dumps(dict(wifi, can_back=False)) + '\n{"tap":"返回"}\n',
+                           text=True, capture_output=True)
+    if check.returncode != 3:
+        sys.exit(f'Back during a download: exit {check.returncode}\n{check.stderr}')
     for label in ('重试', '关机', '重启'):   # nothing there may end what the computer does
         check = subprocess.run(command, input=f'{json.dumps(host_busy)}\n{json.dumps({"tap": label})}\n', text=True,
                                capture_output=True)
         if check.returncode != 3:
             sys.exit(f'{label} on the host_busy screen: exit {check.returncode}\n{check.stderr}')
+    for steps, gone in (
+        ([{'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'tap': '2 秒后自动重启'}], '2 秒后自动重启'),
+        ([{'screen': 'done', 'reboot_in': 2}, {'wait': 2500}, {'tap': '1 秒后自动重启'}], '1 秒后自动重启'),
+    ):
+        check = subprocess.run(command, input='\n'.join(json.dumps(s, ensure_ascii=False) for s in steps) + '\n',
+                               text=True, capture_output=True)
+        if check.returncode != 3:
+            sys.exit(f'{gone} still shown after reboot started: exit {check.returncode}\n{check.stderr}')
     print(f'{len(feed)} lines, {len(got)} actions as expected')
 
 

@@ -1012,7 +1012,7 @@ int Sm8750Bluetooth::transportPower(void *context, bool enabled)
 namespace {
 // The owner retains bytes the tty cannot take. portPoll refuses to pop a FIFO
 // snapshot unless it fits here, including when portSend polls RX while waiting.
-uint8_t gStream[QBT_TTY_FIFO_BYTES];
+uint8_t gStream[QBT_TTY_FIFO_BYTES + kSleepRxTail];
 }
 
 void Sm8750Bluetooth::transportResult()
@@ -1020,7 +1020,7 @@ void Sm8750Bluetooth::transportResult()
   if (!fBootError) {
     const bool freshBringup = (gB.port.raw != gStream);
     gB.port.raw = gStream;
-    gB.port.rawCap = sizeof gStream;
+    gB.port.rawCap = QBT_TTY_FIFO_BYTES;
     // Reset shim/stream state only on a fresh bring-up so a repeated healthy power query keeps live LE handles intact.
     if (freshBringup) {
       gB.port.rawHave = 0;
@@ -1131,7 +1131,7 @@ void Sm8750Bluetooth::pump()
       });
       if (!taken) break;
       memmove(gStream, gStream + taken, p.rawHave - taken);
-      p.rawHave -= taken;
+      portConsumeRaw(p, taken);
       fObserved -= taken;
       drainShimRx();
     }
@@ -1163,7 +1163,7 @@ void Sm8750Bluetooth::pump()
         note("bt-lemask1: LE event mask %016llx -> %016llx", (unsigned long long)fShim->lastLeMaskFrom,
              (unsigned long long)fShim->lastLeMaskTo);
       // Bounded 1000 ms per-frame GENI UART TX deadline (BtBringup.h portSend).
-      const int rc = portSend(p, fShim->txBuf, n, 1000);
+      const int rc = portSendRuntime(p, fShim->txBuf, n, 1000, fUartIrq);
       if (rc == kBtCancelled) break;                   // the frame goes after the sleep
       if (rc) {
         note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
@@ -1389,20 +1389,18 @@ void Sm8750Bluetooth::run()
       const bool rxPending = !fBootError && (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
       const bool drainPending = __atomic_load_n(&qbt_transport_drain_waiters, __ATOMIC_ACQUIRE) != 0;
       const bool attached = qbt_transport_active();
-      const bool txWork = attached && fShim->hasTxWork();
+      const bool txWork = attached && fShim->hasTxWork(qbt_transport_tx_pending() != 0);
       const bool idle = !fWant && !fPowerRequest && !fSuspended && !fBootError &&
                         !__atomic_load_n(&gAbort, __ATOMIC_ACQUIRE) &&
-                        !gB.port.rawHave && !qbt_transport_tx_pending() &&
-                        !txWork && !fShim->hasDrainableRx() && !drainPending;
+                        !gB.port.rawHave && !txWork && !fShim->hasDrainableRx() && !drainPending;
       slept = fUartIrq.sleepIfIdle(idle, obs, rxPending);
-      const bool rxNow = !slept && !fSuspended && gB.uart.clocked &&
-                         (detail::seRd(gB.port, kRxFifoStatus) & kRxWordsMask) != 0;
+      const bool rxNow = !slept && !fSuspended && gB.uart.clocked && portRxReady(gB.port);
       // Never put stalled/backpressured shim RX buffers into fastYield: let IOSleep(1) pace retries.
       fastYield = !slept && (gB.port.rxBytes != rxBefore || fTxPackets != txBefore ||
-                             fShimRxDelivered != shimBefore || txWork ||
+                             fShimRxDelivered != shimBefore || (attached && fShim->hasTxWork()) ||
                              fWant || fPowerRequest || fSuspended ||
                              fUartIrq.wake.load() != obs ||
-                             (rxNow && gB.port.rawHave < gB.port.rawCap));
+                             rxNow);
     }
     if (!slept) {
       IOLockUnlock(fLock);
@@ -1459,7 +1457,7 @@ IOReturn Sm8750Bluetooth::setPowerState(unsigned long state, IOService *)
     }
     if (sleepMode(fTransport && !fBootError, gB.up, gB.power.high, gB.power.railsHeld, gB.port.baud) == SleepMode::kParkUart) {
       fUartIrq.mask(true);
-      const int rc = uartSuspend(gB, gHw);
+      const int rc = uartSuspend(gB, gHw, sizeof gStream);
       if (rc == kBtOk) {
         fSuspended = true;
         fUartSuspended = true;

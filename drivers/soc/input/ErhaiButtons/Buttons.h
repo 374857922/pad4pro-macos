@@ -36,6 +36,29 @@ inline uint8_t decodeKeys(uint8_t pon, uint8_t gpio)
   return uint8_t(power | volUp | volDown);
 }
 
+// The RESIN key is left at 0 degrees, then top, right and bottom as the panel turns clockwise (TouchRotation.h).
+struct VolumeKeys {
+  static constexpr uint8_t both = kKeyVolumeUp | kKeyVolumeDown;
+  bool swapped = false;
+
+  template <class Rotation>
+  void latch(uint8_t down, uint8_t previous, Rotation rotation)
+  {
+    const uint8_t volume = down & both;
+    // Overlapping holds share the mapping so that a turn cannot reverse a held key.
+    if (volume && !(volume & previous)) {
+      const uint32_t degrees = rotation();
+      swapped = degrees == 0 || degrees == 270;
+    }
+  }
+
+  uint8_t map(uint8_t down) const
+  {
+    const uint8_t volume = down & both;
+    return swapped && volume && volume != both ? uint8_t(down ^ both) : down;
+  }
+};
+
 // A key changes state after its new state has been read for kDebounceMs. A sample that could not be read counts as all keys up,
 // so a bus fault longer than the debounce releases everything instead of leaving a key stuck down. A key down in the first
 // stable state (held at start, or a level that reads as held when it is not) is reported only after it has been up once.

@@ -15,6 +15,7 @@
 # AirDrop's pairing codes are off unless the user turned them on: with them on, macOS 27 lists a device of the same Apple
 # Account only through Apple's device registration, which this tablet cannot have, and drops the way that recognizes it by the
 # account's certificate.
+# Music streams songs as HLS, whose keys need the Secure Enclave. With its preference noHLS it plays Apple's 256 kbps AAC files.
 set -u
 list=${1:-/opt/erhai/share/relocated}
 root=${2:-}
@@ -189,3 +190,6 @@ pages='/Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
 airdrop=/Library/Preferences/com.apple.Sharing
 /usr/bin/defaults read "$airdrop" PINPairingAirDrop >/dev/null 2>&1 ||
     { /usr/bin/defaults write "$airdrop" PINPairingAirDrop -bool false && printf 'project-links: %s PINPairingAirDrop\n' "$airdrop"; }
+music=/Library/Preferences/com.apple.Music
+/usr/bin/defaults read "$music" noHLS >/dev/null 2>&1 ||
+    { /usr/bin/defaults write "$music" noHLS -bool true && printf 'project-links: %s noHLS\n' "$music"; }

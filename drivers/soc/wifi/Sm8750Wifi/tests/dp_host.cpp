@@ -249,6 +249,8 @@ int main()
   auto deliver = [&](uint32_t kind, const uint8_t *frame, uint32_t length, uint32_t csumValid) {
     got.push_back({kind, length, csumValid, std::vector<uint8_t>(frame, frame + length)});
   };
+  constexpr uint64_t nearWrap = (1ull << 32) - 100;
+  dp.st.rxBytes = nearWrap;
   CHECK(dpPoll(dp, io, [&](uint32_t kind, const uint8_t *frame, uint32_t length, uint32_t csumValid) {
     CHECK(rx.refillPosted == postedBefore && *refill.head == refillBefore * refill.entryWords);
     deliver(kind, frame, length, csumValid);
@@ -257,6 +259,7 @@ int main()
   CHECK(got[0].kind == kDpRxEapol && got[0].length == 99 && got[0].bytes == eapol);
   CHECK(got[1].kind == kDpRxEthernet && got[1].length == ip.size() && got[1].bytes == ip);
   CHECK(dp.st.rxEapol == 1 && dp.st.rxFrames == 2 && dp.st.lastEapolLength == 99 && dp.st.rxRecycled == 2);
+  CHECK(dp.st.rxBytes == nearWrap + eapol.size() + ip.size());
   CHECK(chip.regs[kDpReo2Sw1R2 + 4] == 2 * 8);          // our tail, in words
   CHECK(refill.ours == (refillBefore + 2) % refill.entries);
   CHECK(*refill.head == refill.ours * refill.entryWords);
@@ -846,9 +849,11 @@ int main()
     const uint32_t c0 = SM8750_WIFI_CSUM_IP4 | SM8750_WIFI_CSUM_TCP4;
     const uint32_t c1 = SM8750_WIFI_CSUM_IP4 | SM8750_WIFI_CSUM_UDP4;
     const uint32_t c2 = SM8750_WIFI_CSUM_TCP6;
+    dp.st.txBytes = nearWrap;
     CHECK(dpStageTx(dp, ip.data(), uint32_t(ip.size()), c0));
     CHECK(dpStageTx(dp, ip.data(), uint32_t(ip.size()), c1));
     CHECK(dpStageTx(dp, ip.data(), uint32_t(ip.size()), c2));
+    CHECK(dp.st.txBytes == nearWrap + 3 * ip.size());
     CHECK(chip.writes.size() == writesBefore);  // strictly zero MMIO while staging
     CHECK(get32(dp.tcl.va + ((slotStart + 0) % dp.tcl.entries) * 32 + 16) ==
           (uint32_t(ip.size()) | kDpTclCksumIp4 | kDpTclCksumTcp4));

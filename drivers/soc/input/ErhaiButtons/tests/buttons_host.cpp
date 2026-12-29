@@ -217,14 +217,20 @@ struct KeyRun {
   uint8_t sent = 0;
   bool policyThere = true, policyTakes = true;
   uint8_t mask = kKeysAll;
+  VolumeKeys volume;
+  uint32_t angle = UINT32_MAX;
+  uint8_t previous = 0;
+  unsigned reads = 0;
   void sample(uint8_t raw, uint64_t t)
   {
     const uint8_t down = d.update(true, raw, t);
+    volume.latch(down, previous, [&] { ++reads; return angle; });
+    previous = down;
     const bool power = down & kKeyPower;
     const bool hold = k.starts(power) && (mask & kKeyPower) && policyThere;
     uint32_t held = 0;
     const PowerStep step = k.update(power, hold, t, &held);
-    const uint8_t report = k.report(down, mask);
+    const uint8_t report = k.report(volume.map(down), mask);
     if (step == PowerStep::ask) {
       asks.push_back({t, held});
       if (!policyTakes) {
@@ -244,6 +250,62 @@ struct KeyRun {
     for (uint64_t t = start; t < until; t += kPollMs) sample(uint8_t(other | (t >= from && t < from + length ? kKeyPower : 0)), t);
   }
 };
+
+static void testVolumeRotation()
+{
+  const uint8_t near = decodeKeys(0x40, 0x01), far = decodeKeys(0, 0);
+  struct Position { uint32_t angle; uint8_t nearUsage, farUsage; };
+  const Position positions[] = {
+    {0, kKeyVolumeDown, kKeyVolumeUp}, {90, kKeyVolumeUp, kKeyVolumeDown},
+    {180, kKeyVolumeUp, kKeyVolumeDown}, {270, kKeyVolumeDown, kKeyVolumeUp},
+  };
+  for (const auto &pos : positions) {
+    for (uint8_t key : {near, far}) {
+      KeyRun r;
+      r.angle = pos.angle;
+      const uint8_t expected = key == near ? pos.nearUsage : pos.farUsage;
+      for (uint64_t t = 0; t < 500; t += kPollMs) r.sample(t >= 100 && t < 300 ? key : 0, t);
+      CHECK(r.asks.empty() && r.reads == 1);
+      CHECK(r.reports.size() == 2 && r.reports[0].second == expected && r.reports[1].second == 0);
+    }
+  }
+  KeyRun r;
+  uint64_t now = 0;
+  auto hold = [&](uint8_t keys, uint32_t angle) {
+    r.angle = angle;
+    const uint64_t end = now + 100;
+    for (; now < end; now += kPollMs) r.sample(keys, now);
+    return r.sent;
+  };
+  CHECK(hold(0, UINT32_MAX) == 0 && r.reads == 0);
+  CHECK(hold(near, UINT32_MAX) == kKeyVolumeUp);
+  CHECK(hold(near, 0) == kKeyVolumeUp && r.reads == 1);
+  CHECK(hold(0, 0) == 0);
+  CHECK(hold(near, 0) == kKeyVolumeDown);
+  CHECK(hold(near, 180) == kKeyVolumeDown && r.reports.size() == 3);
+  CHECK(hold(near | far, 180) == (kKeyVolumeUp | kKeyVolumeDown));
+  CHECK(hold(far, 180) == kKeyVolumeUp && r.reads == 2);
+  CHECK(hold(0, 180) == 0);
+  CHECK(hold(near, 0) == kKeyVolumeDown);
+  const auto before = r.reports.size();
+  CHECK(hold(far, 90) == kKeyVolumeDown && r.reads == 4);
+  CHECK(r.reports.size() == before);  // same HID usage, no intermediate release
+  CHECK(hold(0, 90) == 0);
+  CHECK(hold(far, 90) == kKeyVolumeDown && r.reports.size() == before + 2);
+  CHECK(hold(near, 90) == kKeyVolumeUp);
+  CHECK(hold(0, 90) == 0);
+  CHECK(hold(kKeyPower, 180) == 0 && r.reads == 6);
+  CHECK(hold(kKeyPower | near, 0) == kKeyVolumeDown);
+  CHECK(hold(near, 180) == kKeyVolumeDown && r.asks.size() == 1);
+  CHECK(hold(0, 180) == 0);
+  r.policyThere = false;
+  CHECK(hold(near | kKeyPower, 270) == (kKeyVolumeDown | kKeyPower));
+  r.d = Debounce();
+  r.k.reset();
+  CHECK(hold(near | kKeyPower, 180) == 0);
+  CHECK(hold(0, 180) == 0);
+  CHECK(hold(near, 180) == kKeyVolumeUp);
+}
 
 static void testPowerKey()
 {
@@ -388,6 +450,7 @@ int main()
   testDecode();
   testDebounce();
   testWaits();
+  testVolumeRotation();
   testPowerKey();
   testDescriptor();
   if (failures) {

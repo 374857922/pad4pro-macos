@@ -122,7 +122,7 @@ tests_run = 0
 def git(*args, check=True):
     result = subprocess.run(['git', '-C', ROOT, *args], capture_output=True, text=True, errors='replace')
     if check and result.returncode:
-        sys.exit(f'pr-check: git {" ".join(args)}: {result.stderr.strip()}')
+        sys.exit(f'pr-check: git {" ".join(map(str, args))}: {result.stderr.strip()}')
     return result.stdout if result.returncode == 0 else None
 
 

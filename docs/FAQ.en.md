@@ -19,7 +19,7 @@ Some OnePlus Pad 2 Pro tablets carry the OPD2409's partition table. The installe
 | OPPO Pad 4 Pro (OPD2409) | 24924, 24926, 24976 | 3643623 |
 | OnePlus Pad 3 (OPD2415) | 24976, 24926 | 3228633 |
 
-A tablet flashed from a computer with another model's full package is the exception: one OPD2415 was flashed with the Chinese OPD2413 system and then returned to OxygenOS, and still has the OPD2413's partition table (#572). The installer takes it for an OPD2413. It works from the partition table that is there and writes nothing in the wrong place; the difference is that Wi‑Fi uses the OPD2413's radio board file, which can affect the signal.
+A tablet flashed from a computer with another model's full package is the exception: one OPD2415 was flashed with the Chinese OPD2413 system and then returned to OxygenOS, and still has the OPD2413's partition table (#572). The installer takes it for an OPD2413. It works from the partition table that is there and writes nothing in the wrong place; the difference is that Wi‑Fi uses the OPD2413's radio board file, which can affect the signal. One comparison on an OPD2415 under stock Android (5 GHz, weaker signal, 10 runs with each file) found no stable difference but is not conclusive: with the OPD2413's file the download was 4.3% slower, with a confidence interval of about 95% from −16.8% to +7.8%.
 
 The installer accepts only these models with their stock partition tables and refuses any other device. Other SM8750 devices cannot be installed directly either: the code keeps the chip-wide parts apart from each board's, and a port to another device needs that board's parameters and drivers; see [Architecture](ARCHITECTURE.en.md) and [Contributing](../CONTRIBUTING.en.md).
 
@@ -63,7 +63,7 @@ Yes. The Apple Account, the App Store and core iCloud services (push, Calendar, 
 
 Over-the-air system updates do not work: the system is assembled at installation for one fixed macOS version. When this project moves to another macOS version, "Update" in the new version's installer replaces macOS and keeps the data; see [Changing the macOS version](INSTALL.en.md#changing-the-macos-version). So macOS does not announce new versions with a badge or notices either; security data such as XProtect's still updates in the background.
 
-Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
+Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run. Apps marked “Designed for iPhone” or “Designed for iPad” in the App Store download but do not open: they carry Apple's encryption, and the key to it exists only in Apple's chips.
 
 ## What if an app cannot be added to Accessibility
 
@@ -110,7 +110,8 @@ Not available:
 - iCloud Advanced Data Protection, which depends on Apple's security chip (core iCloud services work; see [above](#can-i-use-the-app-store-and-icloud));
 - over-the-air system updates;
 - FileVault disk encryption;
-- x86 apps.
+- x86 apps;
+- App Store apps designed for iPhone and iPad; for the reason see [above](#can-i-use-the-app-store-and-icloud).
 
 Known limitations:
 
@@ -152,6 +153,7 @@ Only what had to change:
 | SecureToken for the account | Software-backed | Both the default account and accounts created in Users & Groups get a software SecureToken (no security chip behind it, see [SECURITY](../SECURITY.en.md)), so LocalAuthentication flows such as Find My Mac can verify the local password |
 | Lock delay | One extra system profile setting | Without a security chip the system locks the moment the screen turns off; with this setting, locking follows the native delay |
 | AirDrop pairing codes | Off | With codes, devices on the same Apple Account do not see each other, see [above](#do-airdrop-and-handoff-work-while-signed-in-to-an-apple-account) |
+| Apple Music HLS streaming (`noHLS`) | Off | Music's default HLS streams need Apple's security chip and do not play on the tablet; with HLS off, songs come as Apple's 256 kbps AAC files, and the system still checks the subscription. Lossless and Dolby Atmos exist only as HLS and are not available |
 | Bluetooth GATT MTU | 512 (stock 527) | The detached official keyboard's HID report map over Bluetooth is 567 bytes, over ATT's 512-byte attribute limit; at an MTU of 517 the system reads only the first 516 bytes and neither keyboard nor trackpad works. Checked at every boot |
 | Background services: watchdogd, mobileactivationd, prngseedd, xprotectd, endpointsecurityd, modelcatalogd and ModelCatalogAgent, which download Apple Intelligence's models, and SoftwareUpdateNotificationManager, which announces macOS updates | Off | The first five do harm when they run on this tablet: they keep restarting, keep the programs that call them waiting, or make the kernel fail when they exit. macOS counts every Mac that is not a virtual machine as supporting Apple Intelligence and would download gigabytes of models for a Neural Engine this tablet does not have, so the models are not downloaded and Apple Intelligence's features show their models as unavailable; Spotlight and Siri work as usual. macOS updates cannot be installed here, so they are not announced. Touch ID, NFC, cellular and the like run as usual and find no hardware, as on a Mac without it. `image/disabled-jobs` lists each with its reason. An upgrade turns them off at boot too, and turns back on at boot a service that a newer version no longer turns off |
 
