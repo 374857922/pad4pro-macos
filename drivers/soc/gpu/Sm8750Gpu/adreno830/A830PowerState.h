@@ -268,6 +268,7 @@ public:
     uint32_t holders() const {return __atomic_load_n(&refs_,__ATOMIC_SEQ_CST);}
     bool registerAccessInProgress() const {return __atomic_load_n(&access_,__ATOMIC_SEQ_CST)!=0;}
     uint64_t lastActivityNs() const {return __atomic_load_n(&lastActivity_,__ATOMIC_ACQUIRE);}
+    uint64_t upSince() const {return __atomic_load_n(&upSince_,__ATOMIC_ACQUIRE);}   /* the last wake or recovery ended then */
     const A830PowerStats &stats() const {return stats_;}
     const A830PowerConfig &config() const {return config_;}
     const A830RsccSnap &lastRsccSnap() const {return lastRsccSnap_;}
@@ -311,7 +312,7 @@ private:
     uint8_t phase_=A830PowerDown;
     uint32_t refs_=0,access_=0,gxAccess_=0;
     uint32_t waiters_=0;   /* threads in waitFor; also its wait channel */
-    uint64_t lastActivity_=0,sleptAt_=0,idleSince_=0,nextSlumberRow_=0;
+    uint64_t lastActivity_=0,upSince_=0,sleptAt_=0,idleSince_=0,nextSlumberRow_=0;
     uint32_t seenSubmitted_=0;
     uint8_t targetLevel_=2,targetBus_=2,submitLevel_=0,submitBus_=0,touchLevel_=0,touchBus_=0;
     uint8_t votedLevel_=0,votedBus_=0,slumberMode_=A830SlumberOff;

@@ -250,11 +250,13 @@ void A830Dcvs::noteCeiling() {
 uint64_t A830Dcvs::serviceTick(uint64_t now)
 {
     if(!initialized_)return now+ms(1000);
+    account(now);
     /* 1. A pending recovery first: nothing else may touch the GPU meanwhile. */
     if(recovery_ && recovery_->pending()) {
         recovery_->runPending();
         haveSample_=false;   /* the GMU busy counter restarted with the GMU */
         now=env_.nowNs(env_.context);
+        account(now);
     }
     if(recovery_ && recovery_->lost()) {
         publishThermal(false);
@@ -286,7 +288,6 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
     if(active) {
         /* After a wake or a recovery the GMU runs what it was started with. */
         if(power_->votedLevel()!=level_ || power_->votedBus()!=bus_) {
-            account(now);
             bus_=power_->votedBus();
             __atomic_store_n(&level_,power_->votedLevel(),__ATOMIC_RELEASE);
             __atomic_store_n(&levelSince_,now,__ATOMIC_RELEASE);
@@ -312,7 +313,6 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
         /* Asleep, or being recovered: no register, no vote. The next GMU start gets the floor or a boost still running (HFI M9;
          * A830PowerState raises it for the submission or the touch that wakes the GPU). */
         haveSample_=false;
-        account(now);
         publishThermal(false);   /* no sensor read while asleep: the CPU governor sees no GPU limit */
         governor_.pause();
         __atomic_store_n(&idle_,true,__ATOMIC_RELEASE);
@@ -354,14 +354,19 @@ uint64_t A830Dcvs::readBusy()
 
 void A830Dcvs::account(uint64_t now)
 {
-    if(now>lastAccount_) {
-        const uint64_t ns=now-lastAccount_;
-        const uint8_t at=power_->phase()==A830PowerActive && level_<=Adreno830LevelMax?level_:0;
+    const auto charge=[&](uint8_t at,uint64_t until) {
+        if(until<=lastAccount_)return;
+        const uint64_t ns=until-lastAccount_;
         residencyNs_[at]+=ns;
         stats_.levelNs[at]+=ns;
         khzNs_+=khz(level_)*ns;
-    }
-    lastAccount_=now;
+        lastAccount_=until;
+    };
+    const bool active=power_->phase()==A830PowerActive;
+    /* A submission wakes the GPU between two ticks: it was down until then. */
+    const uint64_t up=power_->upSince();
+    if(active)charge(0,up<now?up:now);
+    charge(active && level_<=Adreno830LevelMax?level_:0,now);
 }
 
 bool A830Dcvs::measure(uint64_t now,uint32_t *clock)

@@ -56,6 +56,7 @@ IOReturn A830PowerState::init(const A830PowerConfig &config,const A830PowerIo &i
     cxOn_=true;cxLost_=cxRestored_=false;rsccSlept_=false;ifpcActive_=false;ifpcWanted_=config.ifpc;touchPending_=false;
     screenOff_=screenSlept_=screenEntering_=false;screenOffAt_=0;
     suspended_=false;
+    upSince_=0;
     targetLevel_=votedLevel_=config.defaultLevel;targetBus_=votedBus_=config.defaultBus;
     submitLevel_=submitBus_=touchLevel_=touchBus_=0;
     initialized_=true;
@@ -526,6 +527,7 @@ IOReturn A830PowerState::wakeLocked(A830WakeReason reason)
     if(stats_.lastWakeUs>stats_.maxWakeUs)stats_.maxWakeUs=stats_.lastWakeUs;
     stats_.sleptNs+=begin>sleptAt_?begin-sleptAt_:0;
     __atomic_store_n(&lastActivity_,end,__ATOMIC_RELEASE);
+    __atomic_store_n(&upSince_,end,__ATOMIC_RELEASE);
     idleSince_=0;
     setPhase(A830PowerActive);
     adreno830_status_running();
@@ -650,7 +652,9 @@ void A830PowerState::endRecovery(bool ok,uint8_t level,uint8_t bus)
     __atomic_store_n(&screenSlept_,false,__ATOMIC_RELEASE);   /* recovered or lost, the GPU no longer sleeps */
     if(!ok) {markLost();return;}
     noteVoted(level,bus);
-    __atomic_store_n(&lastActivity_,now(),__ATOMIC_RELEASE);
+    const uint64_t up=now();
+    __atomic_store_n(&lastActivity_,up,__ATOMIC_RELEASE);
+    __atomic_store_n(&upSince_,up,__ATOMIC_RELEASE);
     idleSince_=0;
     __atomic_store_n(&cxOn_,true,__ATOMIC_RELEASE);
     setPhase(A830PowerActive);
