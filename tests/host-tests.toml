@@ -1744,6 +1744,21 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
+name = "kernel-pmic-log"
+paths = [
+  "kernel/patches/xnu-12377.121.6/local/arm64-say-who-reset-the-tablet-from-the-PMIC-s-own-log.patch",
+  "tests/kernel/test_pmic_log.c",
+]
+run = '''
+git init -q "$OUT/xnu"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/erhai_pmic_log.h \
+  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-say-who-reset-the-tablet-from-the-PMIC-s-own-log.patch"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_pmic_log.c -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "kernel-panic-record"
 paths = [
   "kernel/patches/xnu-12377.121.6/local/arm64-keep-the-panic-string-and-the-console-before-it-across.patch",
