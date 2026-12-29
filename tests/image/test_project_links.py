@@ -123,10 +123,9 @@ class DisabledJobs(unittest.TestCase):
         write_call = 'defaults write /Library/Preferences/com.apple.Music noHLS -bool true'
         calls, _, _ = run([])
         self.assertIn(write_call, calls)
-        calls, _, _ = run([], defaults_values={('/Library/Preferences/com.apple.Music', 'noHLS'): '0'})
-        self.assertIn(write_call, calls)
-        calls, _, _ = run([], defaults_values={('/Library/Preferences/com.apple.Music', 'noHLS'): '1'})
-        self.assertNotIn(write_call, calls)
+        for chosen in '01':
+            calls, _, _ = run([], defaults_values={('/Library/Preferences/com.apple.Music', 'noHLS'): chosen})
+            self.assertNotIn(write_call, calls)
 
     def test_a_job_the_list_no_longer_has_is_enabled(self):
         calls, record, _ = run(['a.job'], applied=['a.job', 'dropped.job'], overrides=['a.job', 'dropped.job'])

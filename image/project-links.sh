@@ -14,9 +14,8 @@
 # HEVC encoder by name unless wirelessdisplay_encoder_codec_type names a codec: avc1, which every receiver takes.
 # AirDrop's pairing codes are off unless the user turned them on: with them on, macOS 27 lists a device of the same Apple
 # Account only through Apple's device registration, which this tablet cannot have, and drops the way that recognizes it by the
-# account's certificate. Apple Music's HLS streaming uses FairPlay Streaming (lskdd requests SDCRT hardware attestation from
-# mobileactivationd and fails with -42765 without a Secure Enclave); noHLS makes Music.app skip hls-playlist-url and fall back
-# to progressive 256 kbps AAC (.m4p) via FigCPEFP/fairplayd.
+# account's certificate.
+# Music streams songs as HLS, whose keys need the Secure Enclave. With its preference noHLS it plays Apple's 256 kbps AAC files.
 set -u
 list=${1:-/opt/erhai/share/relocated}
 root=${2:-}
@@ -192,5 +191,5 @@ airdrop=/Library/Preferences/com.apple.Sharing
 /usr/bin/defaults read "$airdrop" PINPairingAirDrop >/dev/null 2>&1 ||
     { /usr/bin/defaults write "$airdrop" PINPairingAirDrop -bool false && printf 'project-links: %s PINPairingAirDrop\n' "$airdrop"; }
 music=/Library/Preferences/com.apple.Music
-[ "$(/usr/bin/defaults read "$music" noHLS 2>/dev/null)" = 1 ] ||
+/usr/bin/defaults read "$music" noHLS >/dev/null 2>&1 ||
     { /usr/bin/defaults write "$music" noHLS -bool true && printf 'project-links: %s noHLS\n' "$music"; }

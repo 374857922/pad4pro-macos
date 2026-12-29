@@ -30,8 +30,8 @@ struct Model {
   int csftrstReads = 0, haltReads = 0;
   bool deviceCanHalt = true;
   bool allowLluCtl = true;
-  bool pipeClock = true;
-  uint32_t postResetLluExtra = 0;   // false: DCTL.CSFTRST never clears (no PIPE clock)
+  bool pipeClock = true;   // false: DCTL.CSFTRST never clears (no PIPE clock)
+  uint32_t postResetLluExtra = 0;
   bool usb3Phy = false;    // it runs, and gives the PIPE clock when the UTMI clock is not in its place
   uint32_t qsGeneral = 0, qsHs = kQsUtmiOtgVbusValid | kQsSwSessvldSel | 0x10, qsSs = kQsLane0PwrPresent;
   // xHCI: running, as Apple's driver leaves it
