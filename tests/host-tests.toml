@@ -1012,6 +1012,11 @@ paths = ["drivers/common/smmu/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/smmu drivers/common/smmu/tests/dram_stage1.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "smmu-stage1-window"
+paths = ["drivers/common/smmu/"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/smmu drivers/common/smmu/tests/stage1_window.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "common-log-line"
 paths = ["drivers/common/log/"]
 run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/common/log drivers/common/log/tests/log_line.cpp -o $OUT/t && $OUT/t"
