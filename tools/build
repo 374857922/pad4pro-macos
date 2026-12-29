@@ -542,6 +542,9 @@ def collection(output, inputs, persistent):
     ensure_collection_env(output, inputs)
     run(sys.executable, REPO / 'tools/build-support/collection.py', output, *mode,
         env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+    header = output / 'builder/out/k27/xnu/security/mac_policy.h'
+    if header.is_file():  # a prebuilt kernel has no headers; the build it came from made this check
+        run(sys.executable, REPO / 'tools/build-support/kc/kc-hooks.py', output / f'kernelcollection{suffix}.bin', header)
     if driver_versions() != versions or collection_link_version(persistent, kernel_sha, versions) != link_ver:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     pc['store_tree'](cache_root, 'collection', link_ver, coll_items,
