@@ -21,6 +21,7 @@ def main():
         "sleep forensics": (board.get("sleep", {}).get("sdam_poll_offset"), 8),   # the reset cause shares its byte +6
         "RTC offset": (board.get("rtc", {}).get("sdam_offset"), 4),
         "restart reason": (board["boot"]["menu"]["reboot_reason_offset"], 1),
+        "SoCCP start": (board.get("adsp", {}).get("soccp_sdam_offset"), 1),
     }
     force_gen1 = host.get("force_gen1", False)
     if not isinstance(force_gen1, bool):

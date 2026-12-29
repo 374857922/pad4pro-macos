@@ -297,6 +297,8 @@ cmd_db_size = 0x20000
 # The SoCCP's carveout (sm8750.dtsi soccp_mem); its D-state register is the kernel's (sm8750_soccp_dstate).
 soccp_base = 0x9ec00000
 soccp_size = 0x180000
+# PMIC SDAM2 ([boot.stage0] sdam_ppid): names the SoCCP image while it starts; between the USB host trace and the stock alarm_log at 0x76.
+soccp_sdam_offset = 0x75
 
 [audio]
 tlmm = 0x0f100000
@@ -562,7 +564,7 @@ hall_active_low = true
 # Off until the open reading is confirmed on the device; then on by default.
 lid_enabled = true
 kbd_gpio = 96
-# pmk8550_sdam_2 nvmem 0x40..0x7f (pmk8550.dtsi): 0x48 reboot_reason, 0x50..0x51 one-shot request ([boot.stage0]), 0x68..0x6f s2idle elapsed_s+poll_count (0x6e's high half the reset cause, [reset]), 0x72..0x74 USB host trace ([usb.host]).
+# pmk8550_sdam_2 nvmem 0x40..0x7f (pmk8550.dtsi): 0x48 reboot_reason, 0x50..0x51 one-shot request ([boot.stage0]), 0x68..0x6f s2idle elapsed_s+poll_count (0x6e's high half the reset cause, [reset]), 0x72..0x74 USB host trace ([usb.host]), 0x75 the SoCCP image being started ([adsp]).
 sdam_poll_offset = 0x68
 
 [video]
