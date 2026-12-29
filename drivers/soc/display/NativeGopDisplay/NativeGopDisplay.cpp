@@ -4113,7 +4113,7 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
     }, this, reinterpret_cast<void *>(uintptr_t(timingID)));
 }
 
-// The panel runs in the mode by now.
+// The panel runs in the mode by now, or takes it as it wakes.
 IOReturn NativeGopDisplay::selectMode_gated(unsigned int timingID)
 {
     if (timingID == fTimingID)
