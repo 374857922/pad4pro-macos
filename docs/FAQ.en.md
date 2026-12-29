@@ -77,6 +77,16 @@ Time Machine is part of macOS. This project neither changes it nor turns off the
 - **What it restores**: as on a Mac with Apple silicon, Time Machine does not restore the system itself. Reinstall the system with this project's installer, then bring accounts, applications and files back from the backup with Migration Assistant.
 - **When you need it**: “Update” on the tablet keeps the user data of macOS. “Reinstall macOS” and a fresh installation erase it; back up first.
 
+## Every start asks for a restart after Migration Assistant has finished
+
+In a migration from another Mac, the data first goes to a staging area, and the system moves it into place only after a restart. On the "Restart" page, wait a few minutes for it to finish, then press Command-Q to leave the page and go on to the desktop. If the page is back at the next start, run this command in Terminal and attach its output to an issue:
+
+```sh
+grep -E 'SMShoveStep|systemmigrationd' /var/log/install.log | tail -n 200
+```
+
+A line with `Shove failed` means that the data was not moved into place.
+
 ## What are the default account and password
 
 The installer lets you set your own administrator account; with "Use default account" it is `erhai`, password `yzddmr6`, also an administrator. Setup Assistant is skipped and the tablet logs in to the desktop automatically.
