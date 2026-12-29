@@ -54,7 +54,7 @@ About 99% of the time asleep is spent in deep sleep.
 | Picture output | The GPU writes the picture compressed and the display controller reads it as it is, without a copy | |
 | Video | The codec unit takes the lowest of its seven frequencies that is enough and powers down between frames | 0.4–0.5 A less battery current than software decoding while playing 1080p60 |
 | Devices | Touch, USB, keys, cameras and radios wake the system by hardware interrupt; the storage link sleeps after 150 ms without work; cameras and amplifiers are off when unused | 73% (front) and 84% (rear) fewer wake-ups during a camera preview |
-| Low Power Mode | CPU up to about 2.4 GHz, GPU up to 342 MHz | Hottest core at full load 104 → 56 °C, with about a third less performance |
+| Low Power Mode | CPU up to about 2.4 GHz, GPU up to 607 MHz | Hottest core at full load 104 → 56 °C, with about a third less performance |
 
 ## Processor, memory and storage
 
