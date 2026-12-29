@@ -1090,6 +1090,11 @@ paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/boot-buil
 run = "python3 tests/build/test_build_cache.py"
 
 [[test]]
+name = "kc-hooks"
+paths = ["tests/build/test_kc_hooks.py", "tools/build-support/kc/kc-hooks.py", "tools/build-support/kc/ptrauth_disc.py"]
+run = "python3 tests/build/test_kc_hooks.py"
+
+[[test]]
 name = "board-dir"
 paths = ["tests/build/test_board_dir.py", "tools/board.py", "tools/build", "tools/build-support/", "tools/boot-hook.py", "tools/installer/layout.py", "drivers/soc/usb/host/board-header.py", "boards/erhai/"]
 run = "python3 tests/build/test_board_dir.py"
