@@ -50,6 +50,7 @@ from layout import (  # noqa: E402
     identify,
     keep_partitions,
     macos_bytes,
+    names,
     parse,
     plan,
     protected,
@@ -269,6 +270,11 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def slots_line(vendor_boot, active='a', android='a'):
+    """What slots.py reports of a tablet whose vbmeta_a describes VENDOR_BOOT."""
+    return f'SLOTS active={active} android={android} vendor_boot_a=4096:5a17:{sha(bytes.fromhex("5a17") + vendor_boot[:4096])}'
+
+
 def esp_stat(path):
     """The file and its last write; a hard link changes only the ctime."""
     try:
@@ -311,13 +317,14 @@ class FakeSerial:
         self.pstore_console = ''
         self.trial_boot_mode = 'healthy'
         self.project_id = '24926'
+        self.slots = slots_line(self.live['vendor_boot_a'])
 
     def close(self):
         pass
 
     def inspect(self):
         return (f'MODEL=OnePlus Pad 2 Pro\nCMDLINE=oplusboot.prjname={self.project_id} oplusboot.serialno=FIXTURE '
-                'rdinit=/init erhai.installer=1\nSECTOR=4096\nTABLE\n' + captured(self.table) +
+                'rdinit=/init erhai.installer=1\nSECTOR=4096\n' + self.slots + '\nTABLE\n' + captured(self.table) +
                 '\nMOUNTS\nproc /proc proc rw 0 0\ntmpfs /run tmpfs rw 0 0\n')
 
     def run(self, command, **kwargs):
@@ -326,11 +333,7 @@ class FakeSerial:
         if command == 'installer-device inspect':
             return self.inspect()
         if command == 'installer-device boot-info':
-            present = {n for n in main.BOOTLOADER if '/dev/disk/by-partlabel/' + n in self.files}
-            lines = [f'{n} {len(v)}\n{sha(v)}  /dev/disk/by-partlabel/{n}' for n, v in self.live.items()
-                     if n not in main.BOOTLOADER or n in present]
-            lines += [f'{n} missing' for n in main.BOOTLOADER if n not in present]
-            return '\n'.join(lines)
+            return '\n'.join(f'{n} {len(v)}\n{sha(v)}  /dev/disk/by-partlabel/{n}' for n, v in self.live.items())
         if command == 'installer-device version':
             return json.dumps(self.version)
         if command == 'installer-device android-archive':
@@ -546,7 +549,7 @@ class MailboxReport(unittest.TestCase):
                 'SDAM_HEADER_OFFSET=68\n'
                 'SDAM_HEADER_B64=BA==\n'
                 'SDAM_OFFSET=80\n'
-                'DISK=disk\n'
+                'DISK=disk\n' + names()
             )
             # macos_nvram is partition 7 of `disk`; sgdisk and blockdev are stand-ins.
             nvram = root / 'disk7'

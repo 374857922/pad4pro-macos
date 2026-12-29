@@ -207,7 +207,6 @@ class TabletInstaller(main.Installer):
         return None
 
     def connect(self, timeout=None):
-        need(self.fb.variable('current-slot') == 'a', 'Only active slot A is supported')
         # This kernel's own arguments and ABL's identity arguments, which a boot menu start has only in a copy.
         words = self.path('/proc/cmdline').read_text().strip() + ' ' + self.path(ABL_CMDLINE).read_text().strip()
         raw = self.channel.run('installer-device inspect')

@@ -81,6 +81,7 @@ class Tablet:
         self.table = table
         self.events = []
         self.mark_report = 'boot_a marked'
+        self.slots = host.slots_line(aux[1])
         self.free = [48]       # the free runs of the macOS container, GiB
         self.at_commit = None  # the ESP as another macOS is committed
         self.checked = []      # the partitions fsck.fat ran on
@@ -192,16 +193,11 @@ class FakeShell(LocalSerial):
         if command == 'installer-device inspect':
             words_ = t.root.joinpath('proc/cmdline').read_text().strip()
             mounted = f'{CFG["disk"]}1 {tablet.ESP_MOUNT} vfat rw 0 0\n' if self.path(tablet.ESP_MOUNT).is_symlink() else ''
-            return (f'MODEL=OnePlus Pad 2 Pro\nCMDLINE={words_}\nSECTOR=4096\nTABLE\n' + host.captured(t.table) +
+            return (f'MODEL=OnePlus Pad 2 Pro\nCMDLINE={words_}\nSECTOR=4096\n{t.slots}\nTABLE\n' + host.captured(t.table) +
                     '\nMOUNTS\nproc /proc proc rw 0 0\n' + mounted)
         if command == 'installer-device boot-info':
-            lines = [f'{n} {len(self.read(n))}\n{host.sha(self.read(n))}  /dev/disk/by-partlabel/{n}' for n in main.TRIPLET]
-            for n in main.BOOTLOADER:
-                if (t.root / 'dev/disk/by-partlabel' / n).is_file():
-                    lines.append(f'{n} {len(self.read(n))}\n{host.sha(self.read(n))}  /dev/disk/by-partlabel/{n}')
-                else:
-                    lines.append(f'{n} missing')
-            return '\n'.join(lines)
+            return '\n'.join(f'{n} {len(self.read(n))}\n{host.sha(self.read(n))}  /dev/disk/by-partlabel/{n}'
+                             for n in main.TRIPLET + main.BOOTLOADER if (t.root / 'dev/disk/by-partlabel' / n).is_file())
         if command == 'installer-device android-archive':
             raise RuntimeError(f'mount: mounting {CFG["disk"]}16 on /run/linux failed: Invalid argument')
         if command == 'installer-device sensors':

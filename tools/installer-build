@@ -451,7 +451,8 @@ def native(work):
     (root / 'etc/installer-board').write_text(
         f'DISK={config["disk"]}\nUSB_VENDOR={config["usb_vendor"]}\nUSB_PRODUCT={config["usb_product"]}\n'
         f'SDAM_OF_SUFFIX={stage0["sdam_of_suffix"]}\nSDAM_HEADER_OFFSET={stage0["sdam_header_offset"]}\n'
-        f'SDAM_HEADER_B64={sdam_header_b64}\nSDAM_OFFSET={stage0["sdam_offset"]}\nSESSION_SECONDS={seconds}\n')
+        f'SDAM_HEADER_B64={sdam_header_b64}\nSDAM_OFFSET={stage0["sdam_offset"]}\nSESSION_SECONDS={seconds}\n'
+        + LAYOUT['names']())
     kernel = (work / 'Image').read_bytes()
     dtb = hook['place_ramoops'](hook['list_socs']((work / 'linux.dtb').read_bytes()),
                                 BOARD['CONFIG']['boot']['firmware']['ramoops_base'])
