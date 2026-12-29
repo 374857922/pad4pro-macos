@@ -60,13 +60,13 @@ struct KeyState {
         }
     }
     void release() { *this = {}; }
-    bool applyKeyboard(const uint8_t *d, bool hallClosed) {
-        if (hallClosed) return false;
+    bool applyKeyboard(const uint8_t *d, bool ignored) {
+        if (ignored) return false;
         keyboard(d);
         return true;
     }
-    bool applyConsumer(const uint8_t *d, bool hallClosed) {
-        if (hallClosed) return false;
+    bool applyConsumer(const uint8_t *d, bool ignored) {
+        if (ignored) return false;
         consumer(d);
         return true;
     }

@@ -107,6 +107,15 @@ int main() {
     assert(erhaiwire::silentAt(1000, 2499) == 3000 && erhaiwire::silentAt(1000, 2501) == 3001);
     assert(erhaiwire::silentAt(1000, 60000) == 60500);
 
+    // The keys of a starting cover: from its first heartbeat or the end of the handshake, or after 2 s without either.
+    erhaiwire::KeyGate gate;
+    gate.starting(1000);
+    assert(!gate.open(1000) && !gate.open(2999) && gate.open(3000));
+    gate.ready();
+    assert(gate.open(1100));
+    gate.starting(9000);   // it restarted
+    assert(!gate.open(9100));
+
     // Idle / detect / recheck state machine matching oneplus-pogo-keyboard.c:
     // - Detached idle stays armed on the detect falling-edge IRQ without polling.
     // - Already-attached low in idle (or a falling edge) enters 20 ms DETECT debounce (6 lows / 3 highs).

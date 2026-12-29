@@ -75,6 +75,8 @@ struct Session {
     unsigned frames,syncs,heartbeats,keyPackets,touchPackets,reports,echoes,replies,attachments;
     unsigned rxBytes,failedReports,ledEchoes,ledFailures,powerCycles;
     unsigned touchOffline,touchRejected,touchDelivered,touchFailures;
+    unsigned touchPauses,touchPausesBusy,earlyKeys;
+    uint64_t waited;   // how long the worker last slept, in ms
     uint8_t rejectedTouch[255]; unsigned rejectedTouchLength;
     unsigned hostFrames,unmatchedHost,passthroughFrames,versionFrames,generalFrames,awakeFrames,otherFrames,txAttempts,txCompleted;
     ControlReceipt control[6];
@@ -94,6 +96,7 @@ struct Session {
     unsigned touchpadChanges,touchpadReports,heartbeatLength;
     bool touchpadOnSent;
     erhaiwire::AttachState attach;
+    erhaiwire::KeyGate keyGate;
     erhaiwire::TouchpadPolicy touchpadPolicy;
 };
 Session session;
@@ -508,6 +511,8 @@ void counts() {
     count("CoverHeartbeatLength",session.heartbeatLength);
     count("TouchpadCrcErrors",session.parser.touchCrcErrors);count("TouchpadBadTrailers",session.parser.touchBadTail);
     count("TouchpadOfflineFrames",session.touchOffline);count("TouchpadRejectedFrames",session.touchRejected);
+    count("TouchpadPauses",session.touchPauses);count("TouchpadPausesWorkerBusy",session.touchPausesBusy);
+    count("KeyPacketsBeforeStart",session.earlyKeys);
     count("TouchpadDelivered",session.touchDelivered);count("TouchpadDeliveryFailures",session.touchFailures);
     count("TouchpadFeatureGets",__atomic_load_n(&session.featureGets,__ATOMIC_RELAXED));
     count("TouchpadFeatureSets",__atomic_load_n(&session.featureSets,__ATOMIC_RELAXED));
@@ -821,11 +826,11 @@ void frame(const uint8_t *f) {
             if (!session.online && !publishHids()) phase("HID publication failed");
         }
         if(d[0]==1 && session.heartbeat){
-            session.restarted=true;session.heartbeat=false;
+            session.restarted=true;session.heartbeat=false;session.keyGate.starting(session.lastRx);
             session.awaitHeartbeat=session.awaitChange=false;releaseInput();
         }
         if(d[0]==5){
-            session.heartbeat=true;++session.heartbeats;session.capsSeen=d[2]&1;
+            session.heartbeat=true;++session.heartbeats;session.capsSeen=d[2]&1;session.keyGate.ready();
             if(session.awaitHeartbeat || (session.awaitChange && session.capsSeen==session.sent.target)) {
                 const CapsReceipt r={session.sent.tx,session.sent.generation,session.heartbeats,session.capsSeen};
                 if(session.awaitHeartbeat){session.fresh=r;session.awaitHeartbeat=false;}
@@ -839,12 +844,19 @@ void frame(const uint8_t *f) {
         return;
     }
     if(!session.online){if(cmd==3)++session.touchOffline;return;}
+    const bool early=!session.keyGate.open(session.lastRx);
+    if((cmd==1 || cmd==2) && n>=4) {
+        session.earlyKeys+=early;
+        if(session.traceTransfers && session.lastRx-session.powerOn<2000)
+            IOLog("ErhaiKeyboard: +%llums cmd %u %08x %s\n",(unsigned long long)(session.lastRx-session.powerOn),cmd,
+                  d[0]<<24|d[1]<<16|d[2]<<8|d[3],early?"ignored":"taken");
+    }
     if(cmd==1 && n>=8) {
-        if (!session.keys.applyKeyboard(d, session.hallClosed)) return;
+        if (!session.keys.applyKeyboard(d, session.hallClosed || early)) return;
         ++session.keyPackets;
         sendKeys();
     } else if(cmd==2 && n>=4) {
-        if (!session.keys.applyConsumer(d, session.hallClosed)) return;
+        if (!session.keys.applyConsumer(d, session.hallClosed || early)) return;
         ++session.keyPackets;
         sendKeys();
     } else if(cmd==3) {
@@ -852,6 +864,12 @@ void frame(const uint8_t *f) {
         auto publish = [](const erhaiwire::Contacts &next) {
             devices[1]->pad.publish(next, deliverTouch);
         };
+        // A pause within a touch is either quiet on the line or a worker that was away from it.
+        if (const uint64_t gap = session.lastRx - session.lastTouchRx; gap >= 40 && devices[1]->pad.occupied()) {
+            ++session.touchPauses;
+            session.touchPausesBusy += 2 * session.waited < gap;
+        }
+        session.touchClock.paced(session.lastRx - session.touchEpoch);
         if (devices[1]->pad.raw.update(d, n, publish)) {
             ++session.touchPackets;
             session.lastTouchRx = session.lastRx;
@@ -1221,6 +1239,7 @@ void worker(void *,wait_result_t) {
                 session.powerOn=poweredAt;session.lastCommand=0;
                 session.touchpadState=session.touchpadAtSync=-1;
                 session.lastTouchRx=0;session.touchRxErr=false;
+                session.keyGate.starting(poweredAt);
                 handshakeAttempted=false;powered=true;
                 erhaiuart::power(true);session.owner->setProperty("CoverSupplyEnabled",kOSBooleanTrue);phase("powered, receiving sync");
                 continue;
@@ -1236,6 +1255,7 @@ void worker(void *,wait_result_t) {
         if(session.synced && !handshakeAttempted && session.charger.ready){
             handshakeAttempted=true;
             clearControls("querying cover");queryControls();
+            if(!session.restarted)session.keyGate.ready();
             lastLed=0;
             counts();now=erhaiuart::milliseconds();
         }
@@ -1273,6 +1293,7 @@ void worker(void *,wait_result_t) {
         due.add(erhaiwire::silentAt(poweredAt,session.lastRx));
         if(session.online && session.charger.ready && session.heartbeat && session.capsSeen!=bool(capsRequest()&1))due.add(lastLed+1000);
         erhaiuart::wait(seen,due.waitMs(now));
+        session.waited=erhaiuart::milliseconds()-now;
     }
 }
 }

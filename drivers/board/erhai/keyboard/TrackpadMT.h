@@ -101,6 +101,13 @@ struct FrameClock {
         readMs = nowMs;
     }
 
+    // The pogo link gives no scan time. The pad scans every 7 to 9 ms, so frames read together, after a pause, are 7 ms apart
+    // or more. The shortest interval lets the clock fall back to the time of reading.
+    void paced(uint64_t nowMs) {
+        const uint64_t earliest = lastMs + 7;
+        ahead = started && earliest > nowMs ? int64_t(10 * (earliest - nowMs)) : 0;
+    }
+
     uint64_t next(uint64_t nowMs) {
         const uint64_t ms = uint64_t(int64_t(10 * nowMs) + ahead) / 10;
         lastMs = started && ms <= lastMs ? lastMs + 1 : ms;
