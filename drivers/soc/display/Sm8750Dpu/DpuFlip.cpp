@@ -439,8 +439,8 @@ class KernelHw {
     IOFree(c, sizeof(Cookie));
   }
 
-  // Level 3: 3200x2136 'BGRA' at row 12800, eight vertical bars (white yellow cyan green magenta red blue black, NativeGopDisplay's
-  // native-gop-display-bars), a 16-pixel white border, a 256x256 black-and-white checker of 32-pixel squares at the top left inside it.
+  // Level 3: 3200x2136 'BGRA' at row 12800, eight vertical bars (white yellow cyan green magenta red blue black), a 16-pixel white
+  // border, a 256x256 black-and-white checker of 32-pixel squares at the top left inside it.
   bool testBuffer(uint64_t *pages, unsigned max, unsigned *count, void **cookie)
   {
     static const uint32_t bars[8] = {0xffffffff, 0xffffff00, 0xff00ffff, 0xff00ff00, 0xffff00ff, 0xffff0000, 0xff0000ff, 0xff000000};
