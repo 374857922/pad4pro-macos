@@ -885,8 +885,9 @@ static void testDirectScanCompletion()
   in.push(stop);
   in.push({1, 0xd0, 0xfd, 11, 4, 1, 1, 0, 1, 1, 0, 0x60, 0, 0x30, 0});
   send();
-  assert(tx.size() == 2 && tx[1][1] == 1 && !shim.hasTxWork());
+  assert(tx.size() == 2 && tx[1][1] == 1 && !shim.hasTxWork(true));  // sleeps until the answer
   reply(ok);
+  assert(shim.hasTxWork(true));
   send();
   assert(tx.size() == 1 && tx[0] == std::vector<uint8_t>(stop));
   reply({4, 0x0e, 4, 1, 0x42, 0x20, 0x0c});
