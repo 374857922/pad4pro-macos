@@ -676,6 +676,11 @@ paths = ["drivers/soc/power/", "drivers/board/erhai/charge/", "boards/erhai/boar
 run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/soc/power/protocol drivers/soc/power/tests/charge.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "power-otg-source"
+paths = ["drivers/soc/power/OtgSource.h", "drivers/soc/power/ChargeLevers.h", "drivers/soc/power/protocol/BatteryBattmgr.h", "drivers/soc/power/tests/otg.cpp"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/otg.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
 name = "power-controls"
 paths = ["drivers/soc/power/", "drivers/common/privilege/", "drivers/board/erhai/charge/", "boards/erhai/board.toml"]
 run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/soc/power/protocol -Idrivers/common/privilege/tests/host drivers/soc/power/tests/controls.cpp -o $OUT/t && $OUT/t"

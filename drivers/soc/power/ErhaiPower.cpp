@@ -7,6 +7,7 @@
 #include "UsbcObservation.h"
 #include "UsbcPan.h"
 #include "ChargeModel.h"
+#include "OtgSource.h"
 #include "ChargeControls.h"
 #include "AppleSMCBridge.h"
 #include "SmcChargeLimit.h"
@@ -290,6 +291,8 @@ struct Session {
     ChargeModel model;             // last: reset() clears what is before it
 };
 static Session session;
+static OtgSource otg;
+constexpr uint32_t kOtgTag = LeverCount + 1;   // charge() tags its writes with the lever, from 1
 static bool usbDecided;            // the model has decided on the USB fields: its online stands for the source
 
 static void flag(const char *key, bool value) {
@@ -306,6 +309,7 @@ static void reset(uint32_t epoch, uint32_t pd, bool ready) {
     // rebuilt channel only lost the replies in flight.
     if (pd != session.pd) session.model.firmwareReset();
     else session.model.transportReset();
+    otg.reset(pd != session.pd);
     bzero(&session, offsetof(Session, model));
     relinkAt = 0;
     session.epoch = epoch; session.pd = pd; session.ready = ready;
@@ -489,13 +493,12 @@ static void dispatch(const Frame &f, uint64_t now) {
         uint32_t responses = b.responses;
         const unsigned asked = b.in_flight ? b.cursor : PbmFields;
         int result = erhai_battery_receive(&b, f.bytes, f.size);
-        if (asked < PbmFields && (result == PbmAnswer || result == PbmCycleDone) && pagani_bm_has(&b, asked))
+        if (asked < PbmFields && (result == PbmAnswer || result == PbmCycleDone) && pagani_bm_has(&b, asked)) {
             session.readAt[asked] = now;
-        if (result == PbmNotified) session.notified = true;
+            if (asked == PbmUsbVoltage && otg.vbus(uint32_t(b.value[asked]) / 1000, now)) pagani_bm_refresh(&b, 0);
+        }
+        if (result == PbmNotified) { session.notified = true; otg.notified(b.last_notification, now); }
         if (result == PbmEnabled) session.awaitingSubscription = false;
-        // A sink on the port wants VBUS, or it is gone (qcom_battmgr notification 0x50/0x51).
-        if (result == PbmNotified && (b.last_notification == PBM_NOTIFY_OTG_ENABLE || b.last_notification == PBM_NOTIFY_OTG_DISABLE))
-            session.model.otgRequest = b.last_notification == PBM_NOTIFY_OTG_ENABLE;
         if (!responses && b.responses) {
             flag("FirstScalarReply", true); number("FirstReplyUptimeMS", now, 64);
             number("FirstReplyProperty", pbat_le32(f.bytes+12)); number("FirstReplyResult", pbat_le32(f.bytes+20));
@@ -543,6 +546,8 @@ static Facts facts(uint64_t now) {
     f.pumpInput = {pumpLink.powerSeen, pumpLink.power.vbusMv, pumpLink.power.ibusMa};
     IOLockUnlock(runtime.lock);
     f.port.known = sm8750_contract_status_fresh(&c, now);
+    // Without UCSI the firmware's own request for VBUS says whose it is.
+    f.port.provider = f.port.known ? c.connected && !c.sink : otg.requested();
     if (f.port.known) {
         f.port.connected = c.connected; f.port.sink = c.sink; f.port.pd = c.pd;
         f.port.peripheral = UsbcPresence::peripheral(c.status_raw[3] >> 5);
@@ -628,9 +633,8 @@ static void telemetry(uint64_t clock) {
     put("UCSITimeouts", session.contract.timeouts);
     put("UCSIRelinks", relinks);
     d->setObject("UCSIQuarantined", session.contract.quarantined ? kOSBooleanTrue : kOSBooleanFalse);
-    d->setObject("OTGRequest", m.otgRequest ? kOSBooleanTrue : kOSBooleanFalse);
-    d->setObject("OTGVbus", m.otgVbus ? kOSBooleanTrue : kOSBooleanFalse);
-    d->setObject("OTGSourceDetection", m.otgReady ? kOSBooleanTrue : kOSBooleanFalse);
+    d->setObject("OTGRequest", otg.requested() ? kOSBooleanTrue : kOSBooleanFalse);
+    d->setObject("OTGVbus", otg.powered ? kOSBooleanTrue : kOSBooleanFalse);
     d->setObject("InputSuspendRequested", __atomic_load_n(&inputSuspend, __ATOMIC_RELAXED) ? kOSBooleanTrue : kOSBooleanFalse);
     d->setObject("InputSuspended", m.supply.suspended ? kOSBooleanTrue : kOSBooleanFalse);
     runtime.service->setProperty("ChargeModel", d);
@@ -648,6 +652,34 @@ static void keepAwake(bool want) {
     if (want) awake = root->createPMAssertion(kIOPMDriverAssertionCPUBit, kIOPMDriverAssertionLevelOn,
                                               runtime.service, "org.erhai.driver.ErhaiPower.charging");
     else { root->releasePMAssertion(awake); awake = 0; }
+}
+
+static void publishOtg() {
+    if (!otg.changed) return;
+    otg.changed = false;
+    OSArray *lines = OSArray::withCapacity(OtgSource::kRecords);
+    if (!lines) return;
+    for (unsigned i = otg.logged > OtgSource::kRecords ? otg.logged - OtgSource::kRecords : 0; i < otg.logged; ++i) {
+        const OtgSource::Record &r = otg.log[i % OtgSource::kRecords];
+        char line[160];
+        int n = snprintf(line, sizeof line, "%llu ms: ", (unsigned long long)r.at);
+        if (!r.property) n += snprintf(line + n, sizeof line - n, "VBUS fell to %u mV", r.vbusMv);
+        else n += snprintf(line + n, sizeof line - n, "0x%x, USB property %u = %u", r.command, r.property, r.value);
+        if (r.answered) n += snprintf(line + n, sizeof line - n, ", result %d at +%u ms", r.result, r.answerMs);
+        if (r.vbusMs) snprintf(line + n, sizeof line - n, ", VBUS %u mV at +%u ms", r.vbusMv, r.vbusMs);
+        if (OSString *s = OSString::withCString(line)) { lines->setObject(s); s->release(); }
+    }
+    runtime.service->setProperty("OTGLog", lines);
+    lines->release();
+}
+// The firmware's VBUS commands, ahead of charge(): each write goes out as soon as the request in flight is answered.
+static void supplyPort(uint64_t now) {
+    PbmState &b = session.battery;
+    if (otg.inFlight && b.last_set_done != session.setDone && b.last_set.tag == kOtgTag) otg.answered(b.last_set_result, now);
+    const PumpRoute &r = session.model.supply.pump;
+    const OtgSource::Step step = otg.due(!r.open && !r.closing, now);
+    if (step && !pagani_bm_set(&b, PBM_OP_USB_SET, OtgSource::property(step), otg.value(step), kOtgTag)) otg.sent(step, now);
+    publishOtg();
 }
 
 /* One decision per finished battery manager cycle, never with a write in
@@ -770,6 +802,7 @@ static void pump(uint64_t now) {
     // Decide first, so what is published is what was decided on this cycle.
     const bool completed = b.cycles_done != s.completed;
     s.completed = b.cycles_done;
+    supplyPort(now);
     if (completed && gaugeAddress) readGauge(now);
     charge(now);
     if (completed) sample(now);
@@ -1019,7 +1052,7 @@ static bool start(IOService *service) {
     session.model.fixedMv = ERHAI_FIXED_PD_MV;
     session.model.maxInputUA = ERHAI_PD_INPUT_MAX_UA;
     session.model.pumpSourceUA = ERHAI_PUMP_SOURCE_5V_UA;
-    session.model.otgBoostMa = ERHAI_OTG_BOOST_MA;
+    otg.boostMa = ERHAI_OTG_BOOST_MA;
     flag("ChargerServiceReady", false); flag("TelemetryValid", false); flag("PMICChannelUp", false);
     thread_t th;
     if (kernel_thread_start(worker, nullptr, &th) != KERN_SUCCESS) {
