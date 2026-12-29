@@ -49,7 +49,8 @@ UPDATE_DOWNLOADS = '/run/erhai/update-downloads'
 # The installer environment the boot menu entry starts, in a directory of its own (env_directory).
 ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 # Whatever an earlier installation left in RAM-only work that a resumed one still needs, kept beside the state.
-SAVED_FILES = ('identity/IDENTITY.BIN', 'sensors/erhai-sensors.pack', 'kept/unixnu.toml')
+PACK = 'sensors/erhai-sensors.pack'
+SAVED_FILES = ('identity/IDENTITY.BIN', PACK, 'kept/unixnu.toml')
 MIN_BATTERY = 30
 MODES = ('update', 'reinstall-macos', 'install', 'restore-android', 'update-installer')
 RELEASES_API = 'https://api.github.com/repos/yzddmr6/onepluspad-2pro-macos/releases'
@@ -698,12 +699,12 @@ class TabletInstaller(main.Installer):
                 (root / directory).mkdir(parents=True, exist_ok=True)
             self.esp_backup(root)
             if not self.resumed:
-                # A reinstall reuses the ESP. Its last run's work must not become this run's resume data.
+                # A reinstall reuses the ESP. Its last run's work must not become this run's resume data, but for the sensor pack:
+                # that is the tablet's, and this run may not have been able to build one.
                 for rel in SAVED_FILES:
-                    source = self.work / rel
-                    if source.is_file():
-                        self.put(root, f'{SAVED}/{rel}', source)
-                    else:
+                    if (self.work / rel).is_file():
+                        self.put(root, f'{SAVED}/{rel}', self.work / rel)
+                    elif rel != PACK:
                         (root / SAVED / rel).unlink(missing_ok=True)
             self.state['esp'] = True
             self.put_bytes(root, STATE, json.dumps(self.state, indent=2).encode() + b'\n')
@@ -730,12 +731,10 @@ class TabletInstaller(main.Installer):
     def write_esp_files(self, table, keep):
         tree = Path(self.assembled['esp'])
         with self.esp(write=True, table=table) as root:
-            if self.resumed:
-                for rel in SAVED_FILES:
-                    saved = root / SAVED / rel
-                    if saved.is_file():
-                        (self.work / rel).parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(saved, self.work / rel)
+            for rel in SAVED_FILES:
+                if (root / SAVED / rel).is_file():
+                    (self.work / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(root / SAVED / rel, self.work / rel)
             if keep:
                 # The ESP the installed macOS used, but for the installer's own directory.
                 for entry in sorted(root.iterdir()):

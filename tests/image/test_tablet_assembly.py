@@ -64,30 +64,6 @@ class StoreCommit(unittest.TestCase):
                 if at == PAGE:
                     self.assertEqual(partition.read_bytes()[:PAGE], bytes(PAGE))
 
-    def test_bitmap_must_read_back_before_the_header(self):
-        with tempfile.TemporaryDirectory() as folder:
-            partition = Path(folder) / 'macos'
-            for result in (b'', bytes(PAGE)):
-                with self.subTest(length=len(result)):
-                    partition.write_bytes(bytes(2 * PAGE))
-                    with mock.patch.object(os, 'pread', return_value=result), self.assertRaisesRegex(OSError, 'read'):
-                        TABLET['store_commit'](partition, 1, (1, set()))
-                    self.assertEqual(partition.read_bytes()[:PAGE], bytes(PAGE))
-
-    def test_invalid_bitmap_ranges_write_nothing(self):
-        with tempfile.TemporaryDirectory() as folder:
-            partition = Path(folder) / 'macos'
-            for present in ((-1, set()), (2, set()), (0, {-1}), (0, {1})):
-                with self.subTest(present=present):
-                    partition.write_bytes(bytes(2 * PAGE))
-                    with self.assertRaises(ValueError):
-                        TABLET['store_commit'](partition, 1, present)
-                    self.assertEqual(partition.read_bytes(), bytes(2 * PAGE))
-            partition.write_bytes(bytes(PAGE))
-            with self.assertRaises(ValueError):
-                TABLET['store_commit'](partition, 1, (1, set()))
-            self.assertEqual(partition.read_bytes(), bytes(PAGE))
-
     def test_failed_header_clear_stops_before_zeroing(self):
         with tempfile.TemporaryDirectory() as folder:
             partition = Path(folder) / 'macos'

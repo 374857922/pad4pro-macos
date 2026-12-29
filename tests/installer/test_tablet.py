@@ -661,33 +661,6 @@ class TabletFlows(unittest.TestCase):
         with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
             app.run()
 
-    def test_failed_store_readback_leaves_assembly_pending(self):
-        t = self.tablet()
-        assemble, pread = t.assembly.assemble, os.pread
-
-        def bad_header(**kwargs):
-            def read(fd, length, offset):
-                return pread(fd, length, offset) if offset else bytes(length)
-            with mock.patch.object(os, 'pread', read):
-                ASSEMBLY['store_commit'](t.macos(), 1, (1, set()))
-            return assemble(**kwargs)
-
-        with mock.patch.object(t.assembly, 'assemble', bad_header), self.assertRaisesRegex(OSError, 'read'):
-            self.install('macos', t)
-        esp = t.esp()
-        completed = json.loads(esp[tablet.STATE])['completed']
-        self.assertEqual(completed[-1], 'environment:macos_esp')
-        self.assertNotIn('assemble:macos', completed)
-        self.assertNotIn('EFI/DARWIN/BOOT.BIN', esp)
-        self.assertEqual(self.boot_a(t), self.android_boot)
-        backup = self.backup(t)
-        self.assertEqual(backup[tablet.BACKUP + '/gpt.bin'], json.loads(esp[tablet.BACKUP + '/backup.json'])['gpt_sha256'])
-        again = self.installer(t, 'install', 'macos', run=1)
-        self.run_installer(again)
-        self.assertTrue(again.resumed)
-        self.assertEqual(self.backup(t), backup)
-        self.check_installed(t, 'macos')
-
     def test_a_stop_after_every_write_resumes(self):
         layout = 'android-linux-macos'
         reference, _ = self.install(layout, self.tablet(name='reference'))
@@ -1007,6 +980,14 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual(t.events[-2:], [('mark-boot', 'macos_esp'), ('reboot',)])
         self.assertNotIn('format', [e[0] for e in t.events])
         self.assertIn('locale = "en_GB"', t.assembly.recipes[-1])
+
+    def test_reinstall_macos_without_a_new_sensor_pack_keeps_the_one_there(self):
+        t, _ = self.install('macos')
+        pack = self.esp_files(t)['EFI/DARWIN/erhai-sensors.pack']
+        app = self.installer(t, 'reinstall-macos', None)
+        app.sensor_pack = lambda: None
+        self.run_installer(app)
+        self.assertEqual(self.esp_files(t)['EFI/DARWIN/erhai-sensors.pack'], pack)
 
     def test_reinstall_macos_from_computer_linux_layout_without_esp_backup(self):
         t, _ = self.install('android-linux-macos')

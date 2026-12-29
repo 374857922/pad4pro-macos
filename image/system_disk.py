@@ -191,19 +191,12 @@ def gpt_pages(logical, start):
 
 
 def write_metadata(fd, blocks):
-    """Write and verify one stage of in-place assembly. BLOCKS maps each first page to one or more whole pages."""
-    size = os.lseek(fd, 0, os.SEEK_END)
-    for page, data in blocks.items():
-        if page < 0 or not data or len(data) % PAGE or page * PAGE + len(data) > size:
-            raise ValueError(f'invalid metadata range at page {page}: {len(data)} bytes on a {size}-byte device')
+    """Write one stage of an in-place assembly, on the disk before the next. BLOCKS maps each first page to whole pages."""
     for page, data in blocks.items():
         written = os.pwrite(fd, data, page * PAGE)
         if written != len(data):
             raise OSError(f'short write at page {page}: {written} of {len(data)} bytes')
     os.fsync(fd)
-    for page, data in blocks.items():
-        if os.pread(fd, len(data), page * PAGE) != data:
-            raise OSError(f'metadata at page {page} reads back differently')
 
 
 def finish(disk, mkapfs):

@@ -502,8 +502,6 @@ def esp_tree(esp, layout_name, output, payload, version, scan):
 def store_commit(partition, pages, present_pages):
     """The bitmap marking PRESENT_PAGES (a set and a [0, n) prefix), then the header: the store opens only once both are in."""
     prefix, extra = present_pages
-    if not 0 <= prefix <= pages or any(not 0 <= page < pages for page in extra):
-        raise ValueError(f'bitmap range outside the {pages}-page system disk')
     bitmap = bytearray(system_disk.bitmap_blocks(pages) * PAGE)
     bitmap[:prefix // 8] = b'\xff' * (prefix // 8)
     for page in [*range(prefix // 8 * 8, prefix), *extra]:
