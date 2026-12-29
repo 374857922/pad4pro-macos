@@ -233,23 +233,22 @@ class ErhaiTouchHID : public IOService {
     IONotifier *sleepNotifier = nullptr;
     void *pendingSleepRef = nullptr;
     volatile uint32_t stopping = 0, running = 0;
-    volatile uint32_t displayDark = 0, systemAsleep = 0;
+    volatile uint32_t systemAsleep = 0;
     bool configured = false, wide = false, recoveryPending = false;
     uint8_t bootFwVer = 0;
     TouchWakeMachine wakeState{};
     uint32_t publishedWakes = ~0u, publishedReloads = ~0u, publishedSkips = ~0u;
     bool publishedAsleep = false;
-    sm8750display::Follow displayFollow{};
+    sm8750display::Follow displayFollow{}, hallFollow{SM8750_KEYBOARD_SERVICE, "erhai-keyboard-hall"};   // 0: the cover is closed
     static void irqThread(void *context, wait_result_t);
-    static void displayPowerChanged(void *context, int state);
+    static void sleepChanged(void *context, int);
     static void displayPublished(void *context, IOService *display);
     static IOReturn sleepWakeEntry(void *target, void *, UInt32 type, IOService *, void *argument, vm_size_t);
     IOWorkLoop *pollLoop = nullptr;
     IOTimerEventSource *pollTimer = nullptr;
     bool pollAdded = false;
     bool shouldSleep() const {
-        return __atomic_load_n(&displayDark, __ATOMIC_ACQUIRE) != 0 ||
-               __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) != 0;
+        return displayFollow.dark() || hallFollow.dark() || __atomic_load_n(&systemAsleep, __ATOMIC_ACQUIRE) != 0;
     }
     bool irqHwArmed() const { return interrupt.regs && (interrupt.regs[2] & sm8750irq::tlmm::kCfgEnable) != 0; }
     void ackPendingSleep();
@@ -560,7 +559,7 @@ void ErhaiTouchHID::playInject() {
     __atomic_store_n(&injectPending, 0u, __ATOMIC_RELEASE);
     IOLockUnlock(injectLock);
 
-    const char *why = (shouldSleep() || wakeState.asleep()) ? "display asleep"
+    const char *why = (shouldSleep() || wakeState.asleep()) ? "display asleep or cover closed"
                     : (recoveryPending || wakeState.reloading()) ? "firmware recovery pending"
                     : wakeState.phase != WakePhase::Active ? "touch wake state not active"
                     : (irqPin.live() && !irqHwArmed()) ? "touch GPIO162 interrupt not armed"
@@ -760,12 +759,9 @@ bool ErhaiTouchHID::report() {
     return true;
 }
 
-void ErhaiTouchHID::displayPowerChanged(void *context, int state) {
+void ErhaiTouchHID::sleepChanged(void *context, int) {
     auto *t = static_cast<ErhaiTouchHID *>(context);
-    const uint32_t dark = state == sm8750display::kOff ? 1u : 0u;
-    if (!t || __atomic_load_n(&t->stopping, __ATOMIC_ACQUIRE)) return;
-    if (__atomic_exchange_n(&t->displayDark, dark, __ATOMIC_ACQ_REL) != dark)
-        t->kickWorker();
+    if (!__atomic_load_n(&t->stopping, __ATOMIC_ACQUIRE)) t->kickWorker();
 }
 
 IOReturn ErhaiTouchHID::sleepWakeEntry(void *target, void *, UInt32 type, IOService *, void *argument, vm_size_t) {
@@ -947,6 +943,7 @@ void ErhaiTouchHID::releaseBus() {
     unregisterTouchSysctls();
     __atomic_store_n(&stopping, 1u, __ATOMIC_RELEASE);
     displayFollow.stop();
+    hallFollow.stop();
     if (sleepNotifier) {
         sleepNotifier->remove();
         sleepNotifier = nullptr;
@@ -1045,11 +1042,11 @@ bool ErhaiTouchHID::start(IOService *provider) {
     }
 
     registerTouchSysctls(this, irqOk && injectEnabled);
-    const bool watchingDisplay = displayFollow.start(&ErhaiTouchHID::displayPowerChanged, this, &ErhaiTouchHID::displayPublished);
+    const bool watchingDisplay = displayFollow.start(&ErhaiTouchHID::sleepChanged, this, &ErhaiTouchHID::displayPublished);
     if (!watchingDisplay) {
         IOLog("ErhaiTouch: failed to watch NativeGopDisplay\n");
     }
-    __atomic_store_n(&displayDark, displayFollow.dark() ? 1u : 0u, __ATOMIC_RELEASE);
+    if (!hallFollow.start(&ErhaiTouchHID::sleepChanged, this)) IOLog("ErhaiTouch: failed to watch the keyboard cover\n");
     setName(SM8750_TOUCH_SERVICE);
     if (screen.sync(this)) publishNativeProps();
     if (!screen.device) {
