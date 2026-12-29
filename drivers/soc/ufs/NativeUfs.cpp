@@ -1090,6 +1090,7 @@ static bool hostBringUp (const char **why)
       IOLog ("NativeUfs: link snapshot for the error handler: %u of %u local and %u of %u device attributes\n",
              unsigned (__builtin_popcount (gLinkSnapshot.localOk)), ufs_reset::kLocals, unsigned (__builtin_popcount (gLinkSnapshot.peerOk)),
              ufs_reset::kPeers);
+      IOLog ("NativeUfs: WriteBooster: %u of 3 flags set\n", ufs_reset::enableWriteBooster (port));
       hostEnableInterrupt ();
       // Default 150 ms runtime Auto-Hibern8 (AHIT 0xc96, Linux drivers/ufs/core/ufshcd.c).
       hostAutoHibernateStart ();
