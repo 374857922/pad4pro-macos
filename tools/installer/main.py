@@ -811,7 +811,7 @@ class Installer:
         self.fetch_esp(MENU, local)
         if TRIAL_BOOT_ARGS.encode() in local.read_bytes():
             local.write_text(menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[self.manifest['layout']],
-                                                              board_config=self.board_toml), encoding='utf-8')
+                                                              title=self.product or self.model['product']), encoding='utf-8')
         return local
 
     def keep_installed_files(self, kept):
@@ -964,7 +964,7 @@ class Installer:
         starts the RAM installer in boot_a. Returns whether macOS reached the desktop: ErhaiBootMailbox then clears the
         linux=1 trial sentinel and the counters in macos_nvram."""
         menu = self.work / 'unixnu-trial.toml'
-        menu.write_text(menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[layout], board_config=self.board_toml,
+        menu.write_text(menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[layout], title=self.product or self.model['product'],
                                                          macos=menu_config.MacosEntry(args=TRIAL_BOOT_ARGS)), encoding='utf-8')
         self.install_files([(menu, MENU)], esp)
         self.channel.run('installer-device clear-boot-state')

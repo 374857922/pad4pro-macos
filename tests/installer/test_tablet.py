@@ -56,6 +56,8 @@ MENU_ABL = ('oplusboot.mode=normal oplusboot.prjname=24926 oplusboot.rpmb_enable
 BOOT_PARTN = {'boot_a': 12, 'boot_b': 48}
 BOOT_FLAGS = {12: '003F000000000000', 48: '0082000000000000'}
 VERSION_PROPS = {'com.android.build.boot.os_version': '15.0.0', 'com.android.build.boot.security_patch': '2026-11-01'}
+# The header of the menu the assembly makes.
+MENU_TITLE = 'Assembled Pad'
 RECORDING = os.environ.get('ERHAI_PROTOCOL_RECORDING')
 # The installer environment these tests run in, and where the ESP keeps it.
 OWN_ENV = {name: b'installer ' + name.encode() for name in tablet.ENV[:3]} | dict(cmdline=OWN.encode())
@@ -391,6 +393,7 @@ class FakeAssembly:
                           (main.SCAN + '/root-inventory.json', json.dumps(dict(records=records)).encode()),
                           (main.SCAN + '/recipe.toml', b'locale = "zh_CN"'),
                           ('EFI/UniXNU/UniXNU.efi', b'unixnu ' + version.encode()),
+                          (main.MENU, main.menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[layout], title=MENU_TITLE).encode()),
                           ('EFI/BOOT/BOOTAA64.EFI', b'loader')] + (
                 [('EFI/UniXNU/Ext4Dxe.efi', b'ext4 ' + version.encode())] if 'linux' in LAYOUT_SYSTEMS[layout] else []):
             (esp / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -537,6 +540,7 @@ class TabletFlows(unittest.TestCase):
         self.assertNotIn(tablet.STATE, files)
         main.identity.unpack(files[main.identity.FILE])
         menu = files[main.MENU].decode()
+        self.assertEqual(main.menu_config.parse_unixnu_toml(menu)['title'], MENU_TITLE)
         self.assertIn('id = "installer"', menu)
         self.assertIn(f'args_file = "/{OWN_DIR}/cmdline"', menu)
         self.assertEqual(len(tomllib.loads(menu)['entry']), len(LAYOUT_SYSTEMS[layout]) + 4)
@@ -2122,7 +2126,7 @@ class SelfUpdate(unittest.TestCase):
         self.runs += 1
         t = Tablet(self.dir / f'tablet-{self.runs}', table, b'boot', (b'init', b'vendor'))
         esp = t.root / 'espfs' / f'sda{table.part("macos_esp").number}'
-        menu = main.menu_config.set_installer(main.menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[layout]), directory)
+        menu = main.menu_config.set_installer(main.menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[layout], title='Pad'), directory)
         for rel, data in {f'{directory}/{name}': data for name, data in OWN_ENV.items()}.items() | {
                 tablet.BACKUP + '/android/boot_a.img': b'stock boot', tablet.LOG: b'log', main.MENU: menu.encode(),
                 'EFI/DARWIN/VERSION': b'{"version":"0.16.0","macos":"27.3"}', main.identity.FILE: bytes(64)}.items():

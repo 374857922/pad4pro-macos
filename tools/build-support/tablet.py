@@ -485,7 +485,7 @@ def boot_a(output, boot, out):
     return {'uefi_esp': out / 'uefi-esp.img', 'stage0': out / 'stage0.bin'}
 
 
-def esp_tree(esp, layout_name, output, payload, version, scan, product=None):
+def esp_tree(esp, layout_name, output, payload, version, scan, product):
     """The files the ESP holds (tools/installer-pack esp.fat), and SCAN {name: path} under EFI/DARWIN/scan."""
     menu = runpy.run_path(str(REPO / 'boot/menu/config.py'))
     systems = menu['LAYOUTS'][layout_name]

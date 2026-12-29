@@ -794,7 +794,7 @@ class Acceptance(unittest.TestCase):
             elif role == 'uefi_esp':
                 path.write_bytes(self.uefi_esp_bytes)
             elif role == 'unixnu_toml':
-                path.write_text(menu_config.generate_unixnu_toml(systems, board_config=self.board_toml), encoding='utf-8')
+                path.write_text(menu_config.generate_unixnu_toml(systems, title='OnePlus Pad 2 Pro'), encoding='utf-8')
             else:
                 path.write_bytes(f'new-{role}-{layout}'.encode('ascii'))
             files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
@@ -2111,7 +2111,7 @@ class Acceptance(unittest.TestCase):
             self.run_app(again)
             self.assertEqual(again.channel.live['boot_a'], (again.work / 'boot-target.img').read_bytes())
             self.assertEqual(again.channel.files['/run/esp/' + main.MENU].decode(),
-                             menu_config.generate_unixnu_toml(('android', 'macos'), board_config=self.board_toml)
+                             menu_config.generate_unixnu_toml(('android', 'macos'), title='OnePlus Pad 2 Pro')
                              if at == 'trial' else '# customized unixnu.toml\n')
 
     def test_256gb_and_custom_android_linux_allocations(self):
@@ -2540,6 +2540,7 @@ class Acceptance(unittest.TestCase):
             listing = subprocess.check_output(['mdir', '-b', '-i', str(out_dir / 'esp.fat'), '::/EFI/UniXNU'], text=True)
             self.assertIn('UniXNU.efi', listing)
             self.assertIn('unixnu.toml', listing)
+            self.assertEqual(menu_config.parse_unixnu_toml((out_dir / 'unixnu.toml').read_text())['title'], 'OnePlus Pad 2 Pro')
             self.assertEqual('Ext4Dxe.efi' in listing, 'linux' in LAYOUT_SYSTEMS[layout])
             # The scan of this system goes on the ESP: no stat of the build's disk in it, and of the recipe the region only.
             for name, data in [('disk.json', '{}'), ('root-inventory.json', '{"records": []}\n'), ('apple.trustcache', 'apple'),
@@ -3058,6 +3059,30 @@ class Acceptance(unittest.TestCase):
 
 
 class Models(unittest.TestCase):
+    def test_a_menu_the_installer_makes_has_the_tablets_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            app = main.Installer(argparse.Namespace(serial=SERIAL, fastboot='fastboot', work=work, bundle=None,
+                                                    erase_android=False, execute=False))
+            app.manifest = dict(layout='android-macos')
+            app.fetch_esp = lambda rel, local: local.write_text(f'args = "{main.TRIAL_BOOT_ARGS}"')
+            menus = []
+
+            def install_files(files, esp):
+                menus.append(files[0][0].read_text())
+                raise InterruptedError
+            app.install_files = install_files
+            for model, projects, title in (('opd2415', ['24976'], 'OnePlus Pad 3'),
+                                           ('opd2409', ['24926'], 'OnePlus Pad 2 Pro'),
+                                           ('opd2409', None, 'OPPO Pad 4 Pro')):
+                with self.subTest(model=model, projects=projects):
+                    app.model = VARIANTS[model]
+                    app.product = product(app.model, projects)
+                    with self.assertRaises(InterruptedError):
+                        app.trial_boot(None, 'android-macos', None, '')
+                    for text in (menus.pop(), app.fetch_menu(work / 'unixnu.toml').read_text()):
+                        self.assertEqual(menu_config.parse_unixnu_toml(text)['title'], title)
+
     def test_gpt_geometry_names_the_model(self):
         for model, super_last in MODEL_SUPER_LAST.items():
             with self.subTest(model=model):

@@ -561,11 +561,10 @@ class TabletInstaller(main.Installer):
         before = self.env_bytes if name == 'download' else 0
         return self.events.transferred(name, done + before, total + before)
 
-    def write_menu(self, root, kept=None):
-        """unixnu.toml: the user's kept one or the layout's, with the USB debug channel as the tablet had it and the
+    def write_menu(self, root, menu):
+        """unixnu.toml from MENU, the user's kept one or the assembly's, with the USB debug channel as the tablet had it and the
         installer's entry."""
-        text = main.menu_config.set_debug_channel(kept.read_text() if kept else main.menu_config.generate_unixnu_toml(
-            LAYOUT_SYSTEMS[self.args.layout], board_config=self.board_toml), self.state.get('debug_channel', False))
+        text = main.menu_config.set_debug_channel(menu.read_text(), self.state.get('debug_channel', False))
         self.put_bytes(root, main.MENU, main.menu_config.set_installer(text, self.environment).encode())
 
     def no_android_backup(self, refusal):
@@ -750,7 +749,7 @@ class TabletInstaller(main.Installer):
                     self.put(root, rel, local)
             for role in ('stage0', 'uefi_esp'):
                 self.put(root, f'{DIR}/{role}', self.file(role))
-            self.write_menu(root, self.kept_menu())
+            self.write_menu(root, self.kept_menu() or tree / main.MENU)
 
     def boot_inputs(self):
         """Stage 0 and the board UEFI this installation put on the ESP, for a resumed boot step."""
