@@ -1045,7 +1045,7 @@ void sleepProbeMeasure(const char *kind, uint32_t seq)
   const auto m = sleep_scanout::measureRateGate(rd, [](uint32_t ms) { IOSleep(ms); }, nowUs, sleepClockOpen, 200u);
   char body[160];
   sleep_scanout::formatRate(body, sizeof body, m);
-  note("display-scan (%s #%u): %s", kind, seq, body);
+  note("display-scan (%s #%u): %s, mode %u Hz", kind, seq, body, flipRefresh());
 }
 
 void sleepProbeLoop(void *, wait_result_t)

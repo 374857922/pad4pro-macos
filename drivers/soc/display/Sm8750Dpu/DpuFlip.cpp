@@ -662,6 +662,8 @@ void flipInvalidateCleanEpochs()
   gFlipper.invalidateCleanEpochs();
 }
 
+uint32_t flipRefresh() { return gFlipper.refresh(); }
+
 uint32_t flipPendingUnderruns(bool clear)
 {
   const uint32_t bits = clear ? __atomic_fetch_and(&gHw.sticky, ~flip::kUnderrunBits, __ATOMIC_ACQ_REL)
@@ -766,7 +768,10 @@ IOReturn modeFunction(unsigned mode)
     TimingIo io;
     gFlipper.hold();
     why = timing::change(io, unsigned(gFlipper.path.ctl), kModes[from], kModes[mode]);
-    if (!why) gFlipper.mode = mode;
+    if (!why) {
+      gFlipper.mode = mode;
+      gOwner->setProperty("sm8750-dpu-refresh-mhz", kModes[mode].hz * 1000ull, 64);
+    }
     gFlipper.vsyncOff();
   }
   IOLockUnlock(gLock);
