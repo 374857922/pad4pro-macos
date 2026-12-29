@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The speakers' protection runs in the audio DSP (Sm8750AudioReach.h) and the amplifiers' attenuation counts on it. The samples stay
-// held down by the board's hold until the DSP has shown that it follows both voice coils, and go back there when it refuses a reading
-// or gives one no coil has. A graph that goes on without showing it is given up for one without protection. Host-tested.
+// The speakers' protection runs in the audio DSP (Sm8750AudioReach.h) and the amplifiers' attenuation counts on it. The volume goes no
+// higher than the board's hold until the DSP has shown that it follows both voice coils, and back there when it refuses a reading or
+// gives one no coil has. A graph that goes on without showing it is given up for one without protection. Host-tested.
 #pragma once
 #include <stdint.h>
 #include "AudioSequence.h"
@@ -54,11 +54,12 @@ public:
         else if(any) ++bad;
         return bad<kPatience;
     }
-    // The gain of the next period in Q15.
-    int32_t gain() {
+    // The gain of the next period in Q15 at that volume. A ceiling, not an attenuation: the DSP measures no coil that plays quietly, and
+    // what is played quietly needs no protection.
+    int32_t gain(int32_t volume) {
         const int32_t target=state==On?kFull:kHeld;
         level=target-level>kStep?level+kStep:target;
-        return level;
+        return volume<level?volume:level;
     }
 private:
     int32_t level=kHeld, last[AR_SPEAKERS]={};

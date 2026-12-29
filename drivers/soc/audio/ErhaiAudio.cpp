@@ -219,9 +219,8 @@ struct Speaker {
         const unsigned pulled=sink.pull(sink.context,stereo,periodFrames,hostTime);
         const unsigned n=pulled<periodFrames?pulled:periodFrames;
         IOLockLock(lock);
-        const int32_t wanted=mute?0:erhai_output_volume_q15(int(volume));
+        const int32_t gain=protection.gain(mute?0:erhai_output_volume_q15(int(volume)));
         IOLockUnlock(lock);
-        const int32_t gain=int32_t((int64_t(wanted)*protection.gain())>>15);
         const unsigned *route=erhai_speaker_route_for(__atomic_load_n(&speakerDegrees,__ATOMIC_ACQUIRE));
         for(unsigned j=0;j<n;++j,dst+=4)
             erhai_speaker_frame(dst,erhai_output_scale_sample(stereo[2*j],gain),erhai_output_scale_sample(stereo[2*j+1],gain),route);

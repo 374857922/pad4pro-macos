@@ -35,7 +35,8 @@ int main() {
     CHECK(p.use() && p.unit.resistance[0] == 6000 && p.unit.resistance[1] == 6100 && p.unit.resonance[0] == 750 && p.unit.resonance[1] == 760);
 
     // Held until both readings are plausible and have moved.
-    CHECK(p.gain() == SpeakerProtection::kHeld);
+    CHECK(p.gain(p.kFull) == SpeakerProtection::kHeld);
+    CHECK(p.gain(SpeakerProtection::kHeld - 1) == SpeakerProtection::kHeld - 1 && !p.gain(0));   // below the ceiling the volume alone counts
     read(p, 6010, 6090);
     CHECK(p.state == p.Trying);
     read(p, 6010, 6090);
@@ -47,15 +48,16 @@ int main() {
     // Up in steps no ear hears, then full.
     int32_t last = SpeakerProtection::kHeld;
     unsigned periods = 0;
-    for (int32_t g; (g = p.gain()) != SpeakerProtection::kFull; last = g, ++periods) CHECK(g > last && g - last < 700 && periods < 100);
+    for (int32_t g; (g = p.gain(p.kFull)) != SpeakerProtection::kFull; last = g, ++periods) CHECK(g > last && g - last < 700 && periods < 100);
     CHECK(periods > 20);
+    CHECK(p.gain(SpeakerProtection::kHeld + 1) == SpeakerProtection::kHeld + 1);
     // Silence stands still, a warm coil reads high: neither is a loss.
     read(p, 6030, 6100);
     read(p, 8000, 8200);
-    CHECK(p.state == p.On && p.gain() == SpeakerProtection::kFull);
+    CHECK(p.state == p.On && p.gain(p.kFull) == SpeakerProtection::kFull);
     // An open or a shorted coil, a refusal: down at once, and up again only by two readings a coil can have.
     read(p, 20000, 6100);
-    CHECK(p.state == p.Trying && p.gain() == SpeakerProtection::kHeld);
+    CHECK(p.state == p.Trying && p.gain(p.kFull) == SpeakerProtection::kHeld);
     read(p, 6040, 6110);
     CHECK(p.state == p.Trying);
     read(p, 6050, 6100);
@@ -74,7 +76,7 @@ int main() {
     CHECK(p.use() && p.state == p.On);
     // A graph that worked and failed: the next one has to show it anew, and one that fails before is the last.
     p.closed(ended(ArSeqErrTimeout));
-    CHECK(p.use() && p.state == p.Trying && p.gain() == SpeakerProtection::kHeld);
+    CHECK(p.use() && p.state == p.Trying && p.gain(p.kFull) == SpeakerProtection::kHeld);
     read(p, 6080, 6130);
     p.closed(ended(ArSeqOk));
     read(p, 6090, 6140);
