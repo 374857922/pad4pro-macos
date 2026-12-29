@@ -247,7 +247,7 @@ sudo boot-switch next linux
 
 ### 恢复 Android
 
-在安装环境的欢迎屏选“恢复 Android”，确认屏写着“将清空：这台平板上的全部数据”，按住开始。不需要 Wi‑Fi。安装器核对 ESP 上的备份属于这台平板和这块磁盘，先刷回原厂的 `init_boot_a`、`vendor_boot_a`、`boot_a`，再还原第一次安装前的分区表（备份的那份已经含有 macOS 分区时，还原成原厂分区表），擦除 `userdata` 和 `metadata`，然后重启进入 Android，重新走一遍 Android 的开机设置。已擦掉的 Android 文件和之前的 Linux、macOS 都找不回来。Bootloader 保持解锁。
+在安装环境的欢迎屏选“恢复 Android”，确认屏写着“将清空：这台平板上的全部数据”，按住开始。不需要 Wi‑Fi。安装器核对 ESP 上的备份属于这台平板和这块磁盘，先刷回原厂的 `init_boot_a`、`vendor_boot_a`、`boot_a`，再还原第一次安装前的分区表（备份的那份已经含有 macOS 分区时，还原成原厂分区表），擦除 `userdata` 和 `metadata`，然后重启进入 Android，重新走一遍 Android 的开机设置。Android 现在在 B 槽时不写启动分区，B 槽里的本来就是配套的；完成后平板停在 fastboot，按屏幕上的两条命令从电脑切到 B 槽。已擦掉的 Android 文件和之前的 Linux、macOS 都找不回来。Bootloader 保持解锁。
 
 只有 ESP 上有安装器备份时才有这一项。用电脑安装的平板，备份在电脑的 `--work` 目录里，用 `tools/install restore-android` 恢复，见[构建：恢复 Android](BUILD.md#从电脑恢复-android)。
 
@@ -262,7 +262,7 @@ sudo boot-switch next linux
 - 去哪里提 Issue，带有这次错误的日志已经存进 ESP 时还写明日志文件 `EFI/erhai-installer/install.log`；
 - “重试”回到确认屏，再按住开始就从停下的地方接着做（需要联网而网络断了时回到 Wi‑Fi 屏）；“关机”关掉平板。
 
-网络和电量这类原因，处理后点“重试”即可。报 `macos_esp is read-only` 时也点“重试”：安装器第一次写 ESP 之前会修复它损坏的文件系统。“检查设备”一步报 `Only active slot A is supported`、`Unlock the tablet before installation` 时，按[平板](#平板)的要求处理；报分区表认不出来时，什么都没写，不要自己改分区表，提 Issue。
+网络和电量这类原因，处理后点“重试”即可。报 `macos_esp is read-only` 时也点“重试”：安装器第一次写 ESP 之前会修复它损坏的文件系统。“检查设备”一步报 `Only active slot A is supported`、`Unlock the tablet before installation` 时，按[平板](#平板)的要求处理；报分区表认不出来时，什么都没写，不要自己改分区表，提 Issue。报 `Android is in slot B` 或 `Android has not finished a system update` 时，见[常见问题](FAQ.md#安装器说-android-在-b-槽或者系统更新没有完成)。
 
 ### 提 Issue
 

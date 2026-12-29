@@ -596,7 +596,7 @@ python3 tools/install restore-android --serial SERIAL \
   --backup ~/erhai-macos/install-1/backup --erase-android
 ```
 
-For `--backup`, use `--work/backup` of the first installation, which records the partition table from before this project changed it; a later backup already has the macOS partitions, and with one the stock partition table is restored. The installer checks that the backup belongs to this tablet and disk, restores the partition table, erases `userdata` and `metadata`, flashes the three stock boot partitions back, starts Android and prints `Original Android boot and GPT restored. Complete Android setup again.`. Erased Android files and earlier Linux and macOS installations cannot be recovered. The bootloader stays unlocked.
+For `--backup`, use `--work/backup` of the first installation, which records the partition table from before this project changed it; a later backup already has the macOS partitions, and with one the stock partition table is restored. The installer checks that the backup belongs to this tablet and disk, flashes the three stock boot partitions back, restores the partition table, erases `userdata` and `metadata`, starts Android (for one in slot B it flashes no boot partitions and switches to slot B at the end) and prints `Original Android boot and GPT restored. Complete Android setup again.`. Erased Android files and earlier Linux and macOS installations cannot be recovered. The bootloader stays unlocked.
 
 ## Messages on the computer route
 
@@ -676,6 +676,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `boot_a holds the RAM installer that an earlier installation put there before it stopped` | An earlier installation stopped midway; `boot_a` is not stock | Use that installation's `--android-backup` as printed, or flash its `backup/current/boot_a.img` first |
 | `Current boot is Linux; supply --android-backup`, `Current boot already carries Stage 0; supply --android-backup` | `boot_a` is not stock Android | Add `--android-backup` |
 | `RuntimeError` right after `SERIAL installer-device android-archive` | The Linux partition has no stock Android boot partitions saved by Ubuntu's switcher | Use a new `--work` and add `--android-backup` |
+| `Android is in slot B …`, `Android has not finished a system update …` | Android would not start after the installation | Nothing was written. See the [FAQ](FAQ.en.md#the-installer-says-that-android-is-in-slot-b-or-has-not-finished-an-update) |
 | `Live init_boot_a, vendor_boot_a differ from stock Android` | Layouts with Android require these two partitions to be stock | Restore stock Android first |
 | `… transfer mismatch`, `… readback mismatch`, `Incomplete … backup` | A USB transfer failed its check | Try another cable or USB port. Run again (with a new `--work`) while the partition table is unchanged, otherwise `resume` |
 | `Fastboot has stale geometry for …` | fastboot still uses the old partition sizes | `fastboot -s SERIAL reboot bootloader`, then `resume` |
@@ -711,7 +712,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | --- | --- | --- |
 | `Backup belongs to a different tablet or disk` | The backup is not this tablet's | Use this tablet's backup |
 | `GPT backup differs from saved record`, `Original Android triplet backup differs` | Backup files were changed or damaged | Use an intact backup |
-| `Android was updated after this backup was made …` | Android took a system update after the backup; the boot partitions in the backup do not fit the updated system, which would not start | Nothing was written and macOS works as before. This backup can no longer be used to restore |
+| `Android was updated after this backup was made …` | Android took a system update after the backup; the boot partitions in the backup do not fit the updated system, which would not start | Nothing was written and macOS works as before. Take the three boot images from the full package of the version there now, put them in a directory as in [Preview first](#preview-first), and run again with `--android-backup` |
 | `Protected partitions differ from backup` | The stock partitions differ from the time of the backup | Stop and open an issue |
 | `GPT verification failed`, `Written GPT differs from plan` | The restored partition table failed its check | Stop, keep the backup and open an issue |
 

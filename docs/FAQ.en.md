@@ -103,6 +103,13 @@ fastboot reboot
 
 In the first case the tablet then has 7 starts again. On a layout with Android, start Android once from the boot menu and let it reach its desktop: it sets the "successful" mark, and starts are no longer counted. Without Android, [update](INSTALL.en.md#upgrade) once to 0.15.0 or later, which sets the mark and keeps the data.
 
+## The installer says that Android is in slot B, or has not finished an update
+
+- **`Android is in slot B`**: Android is in slot B, and the boot partitions of slot A are of an older version: Android would show a black screen after the installation. Nothing was written. Start Android, install the full package of the same version once with its local installation, which moves it to slot A, then install again.
+- **`Android has not finished a system update`**: Android has not finished a system update, and part of it is still on `userdata`: Android would not start once that is erased. Nothing was written. Start Android, wait until the update has finished, then try again.
+
+Both concern only a clean install of a layout with Android. The macOS layout, updates and "Reinstall macOS" go on, and no such judgement is made of a custom system whose vbmeta does not describe the system partitions or has verification off. "Restore Android" is not held up by the first; see [Restoring Android](INSTALL.en.md#restoring-android).
+
 ## What does not work, and what are the limitations
 
 Not available:

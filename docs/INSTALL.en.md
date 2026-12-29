@@ -247,7 +247,7 @@ This project leaves the stock bootloaders unchanged. For recovery from a compute
 
 ### Restoring Android
 
-Choose "Restore Android" on the installer's welcome screen; the confirmation says "Will be erased: Everything on this tablet". Hold to start. No Wi‑Fi is needed. The installer checks that the backup on the ESP belongs to this tablet and this disk, writes back the stock `init_boot_a`, `vendor_boot_a` and `boot_a`, restores the partition table from before the first installation (the stock one, when the saved one already has the macOS partitions), erases `userdata` and `metadata`, and restarts into Android, which goes through its first-boot setup again. Erased Android files and the earlier Linux and macOS cannot be recovered. The bootloader stays unlocked.
+Choose "Restore Android" on the installer's welcome screen; the confirmation says "Will be erased: Everything on this tablet". Hold to start. No Wi‑Fi is needed. The installer checks that the backup on the ESP belongs to this tablet and this disk, writes back the stock `init_boot_a`, `vendor_boot_a` and `boot_a`, restores the partition table from before the first installation (the stock one, when the saved one already has the macOS partitions), erases `userdata` and `metadata`, and restarts into Android, which goes through its first-boot setup again. When Android is in slot B, no boot partitions are written, as slot B holds the matching ones; the tablet then stops in fastboot, and the two commands on the screen switch it to slot B from a computer. Erased Android files and the earlier Linux and macOS cannot be recovered. The bootloader stays unlocked.
 
 This option appears only when the ESP holds the installer's backup. A tablet installed from a computer has its backup in the computer's `--work` directory; restore it with `tools/install restore-android`, see [Building: restoring Android](BUILD.en.md#restoring-android-from-a-computer).
 
@@ -262,7 +262,7 @@ The installer stops at an error and shows "Installation did not finish":
 - where to open an issue and, when the log with this error was saved on the ESP, its file `EFI/erhai-installer/install.log`;
 - "Try again" returns to the confirmation, and holding to start again carries on from where it stopped (to the Wi‑Fi screen when the network is needed and gone); "Power off" turns the tablet off.
 
-For network and battery reasons, fix the cause and tap "Try again". For `macos_esp is read-only`, tap "Try again" too: the installer repairs a damaged file system on the ESP before it first writes there. When the "Check the tablet" step reports `Only active slot A is supported` or `Unlock the tablet before installation`, meet the [tablet](#tablet) requirements; when it does not recognise the partition table, nothing has been written: do not change the partition table yourself, open an issue.
+For network and battery reasons, fix the cause and tap "Try again". For `macos_esp is read-only`, tap "Try again" too: the installer repairs a damaged file system on the ESP before it first writes there. When the "Check the tablet" step reports `Only active slot A is supported` or `Unlock the tablet before installation`, meet the [tablet](#tablet) requirements; when it does not recognise the partition table, nothing has been written: do not change the partition table yourself, open an issue. For `Android is in slot B` and `Android has not finished a system update`, see the [FAQ](FAQ.en.md#the-installer-says-that-android-is-in-slot-b-or-has-not-finished-an-update).
 
 ### Opening an issue
 

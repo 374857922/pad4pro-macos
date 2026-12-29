@@ -144,6 +144,16 @@ def update_files(layout):
     return {role: name for role, name in UPDATE_FILES.items() if linux or role != 'ext4_dxe'}
 
 
+# The error screen shows 300 characters.
+ON_B = ('Android is in slot B, and the boot partitions of slot A are of an older version: Android would show a black screen after '
+        'the installation. Nothing was written. Start Android, install the full package of the same version once with its local '
+        'installation, which moves it to slot A, then install again')
+UPDATING = ('Android has not finished a system update, and part of it is still on userdata: Android would not start once that is '
+            'erased. Nothing was written. Start Android, wait until the update has finished, then try again')
+UNFINISHED = ('Android has not finished a system update, and this erases the part of it on userdata: Android will not start again until '
+              'its full package has been flashed')
+
+
 class Installer:
     boot_unmarked = False
     earlier_backup = None   # the tablet's, from its ESP
@@ -529,6 +539,7 @@ class Installer:
              f'{new.part(MACOS_NAME).size}. Build one with --disk-sectors {self.table.sectors} and the --android-gib and '
              '--linux-gib given here')
         systems = LAYOUT_SYSTEMS[self.args.layout]
+        self.check_slot('android' in systems, keep)
         print('Proposed layout (Android and Linux are kept; macOS user data will be lost):' if keep else
               'Proposed layout (all Android, Linux and macOS user data will be lost):')
         show(new)
@@ -1146,6 +1157,7 @@ class Installer:
         installed = self.installed_version()
         systems = LAYOUT_SYSTEMS[self.manifest['layout']]
         need((self.existing == 'linux-macos') == ('linux' in systems), 'Linux presence differs from bundle layout')
+        self.check_slot('android' in systems, keep=True)
         need(self.table.part(MACOS_NAME).size == self.manifest['store_bytes'], 'macos partition size differs from bundle')
         system = self.installed_system()
         esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
@@ -1406,49 +1418,106 @@ class Installer:
     def owns_backup(self, record):
         return record['serial'] == self.args.serial and record['disk_guid'] == self.table.guid
 
+    def check_slot(self, android, keep):
+        """Whether the Android of a layout that has ANDROID starts afterwards, from slot A and, but for KEEP, without the data on
+        userdata. Slot B's boot partitions are never written."""
+        if android and not keep:
+            need(self.android != 'b', ON_B)
+            need(self.android != 'updating', UPDATING)
+        if android and self.android == 'b':
+            print('Android is in slot B: its entry in the boot menu does not start it', flush=True)
+        elif android and self.android == 'unknown':
+            print('Which slot Android is in could not be confirmed; slot A is assumed', flush=True)
+        elif not android and self.android == 'updating' and self.holds_android():
+            print(UNFINISHED, flush=True)
+
     def original_table(self, backup, record):
-        """Check that BACKUP is whole and this tablet's. The table Android goes back to: the saved one or, when macOS was
-        already on the disk as it was saved, the stock one."""
+        """The table Android goes back to, once BACKUP is found whole and this tablet's: the saved one or, when macOS was already
+        on the disk as it was saved, the stock one. The protected partitions stay as they are, as an Android update changes
+        their types and flags."""
         need(self.owns_backup(record), 'Backup belongs to a different tablet or disk')
         need(digest(backup / 'table.txt') == record['table_sha256'], 'GPT backup differs from saved record')
         saved = parse((backup / 'table.txt').read_text())
         kind = validate(saved)
         place = lambda table: [(p.number, p.first, p.last, p.name, p.guid) for p in table.parts[:14]]
         need(place(saved) == place(self.table), 'Protected partitions differ from backup')
-        # Types and flags of the A/B pairs change with the active slot.
-        need(saved.parts[:14] == self.table.parts[:14], 'Android was updated after this backup was made, and the boot images '
-             'in the backup do not fit the updated system; nothing was written')
-        need(record.get('android_source'), 'The backup holds no original Android boot')
-        for name in TRIPLET:
-            path = backup / 'android' / (name + '.img')
-            need(path.stat().st_size == record['android'][name]['bytes'] and
-                 digest(path) == record['android'][name]['sha256'], 'Original Android triplet backup differs')
+        saved.parts[:14] = self.table.parts[:14]
         return stock(saved) if kind.endswith('macos') else saved
 
-    def restore_android(self):
-        backup = self.args.backup.resolve()
-        original = self.original_table(backup, json.loads((backup / 'backup.json').read_text()))
-        cmd = commands(self.table, original)
-        show(original)
-        self.preview('sync; reboot-bootloader; fastboot flash boot_a installer.img; fastboot boot installer.img; '
-                     'sha256sum /dev/disk/by-partlabel/boot_a')
-        self.preview(shlex.join(cmd) if cmd else 'keep the GPT, already the original')
-        self.preview('fastboot erase userdata; fastboot erase metadata')
+    def original_boot(self, backup, record):
+        """The directory of the boot images that go with the Android in slot A; None for one in slot B, which has its own."""
+        if self.android == 'updating':
+            need(not self.holds_android(), UPDATING)
+            print(UNFINISHED, flush=True)
+        if self.android == 'b':
+            return None
+        images = self.args.android_backup or backup / 'android'
+        need(self.args.android_backup or record.get('android_source'), 'The backup holds no original Android boot')
+        for name in TRIPLET:
+            path = images / (name + '.img')
+            need(path.is_file() and path.stat().st_size == record['current'][name]['bytes'],
+                 f'{path} is not an image of the whole partition')
+            need(self.args.android_backup or digest(path) == record['android'][name]['sha256'],
+                 'Original Android triplet backup differs')
+        vendor = images / 'vendor_boot_a.img'
+        need(self.described(vendor) or digest(vendor) == self.channel.run('sha256sum /dev/disk/by-partlabel/vendor_boot_a').split()[0],
+             'Android was updated after this backup was made, and the boot images in the backup do not fit the updated system; '
+             'nothing was written')
+        if self.wanted == '-':
+            print('Verification is off, so whether these boot images fit the installed Android could not be checked. If it does not '
+                  'start, flash its full package', flush=True)
+        return images
+
+    def holds_android(self):
+        """Whether userdata is that of an Android which starts: a layout without one erases it, and a stock boot_a beside macOS is
+        what a restore that stopped part way leaves."""
+        if not self.existing.endswith('macos'):
+            return True
+        with tempfile.TemporaryDirectory() as temporary:
+            boot = Path(temporary) / 'boot_a.img'
+            self.channel.download('/dev/disk/by-partlabel/boot_a', boot)
+            hooked = self.inspect_boot(boot)[1]
+        return bool(hooked and hooked['have_android'])
+
+    def restore_boot(self, images):
+        """Before the table: the ESP, which may hold the backup, goes with that, and a reset in between starts Android."""
+        self.to_bootloader()
         for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
-            self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(backup / 'android' / (name + '.img'))]))
-        self.preview('fastboot reboot')
-        if not self.apply:
-            print('Read-only recovery plan. Add --erase-android to restore and erase Android data.')
-            return
-        self.park_boot()
-        self.write_table(self.table, original, cmd)
+            self.fb.flash(name, images / (name + '.img'))
+        self.reconnect()
+
+    def restore_table(self, original):
+        self.write_table(self.table, original, commands(self.table, original))
         self.to_bootloader()
         for name in ('userdata', 'metadata'):
             self.fb.run('erase', name)
-        for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
-            self.fb.flash(name, backup / 'android' / (name + '.img'))
+        if self.android == 'b':
+            print('Original GPT restored. Android is in slot B: with the tablet in fastboot, run '
+                  'fastboot --set-active=b && fastboot reboot', flush=True)
+            return
         self.fb.run('reboot')
-        print('Original Android boot and GPT restored. Complete Android setup again.')
+        print('Original Android boot and GPT restored. Complete Android setup again.', flush=True)
+
+    def restore_android(self):
+        backup = self.args.backup.resolve()
+        record = json.loads((backup / 'backup.json').read_text())
+        original = self.original_table(backup, record)
+        images = self.original_boot(backup, record)
+        cmd = commands(self.table, original)
+        show(original)
+        if images:
+            for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
+                self.preview(shlex.join([*self.fb.base, '-S', '256M', 'flash', name, str(images / (name + '.img'))]))
+            self.preview('fastboot boot installer.img')
+        self.preview(shlex.join(cmd) if cmd else 'keep the GPT, already the original')
+        self.preview('fastboot erase userdata; fastboot erase metadata')
+        self.preview('fastboot reboot' if images else 'left to you: fastboot --set-active=b, where Android is; fastboot reboot')
+        if not self.apply:
+            print('Read-only recovery plan. Add --erase-android to restore and erase Android data.')
+            return
+        if images:
+            self.restore_boot(images)
+        self.restore_table(original)
         print('This does not recover erased files or old Linux/macOS filesystems. Keep the bootloader unlocked.')
 
 

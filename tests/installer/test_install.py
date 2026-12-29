@@ -2948,17 +2948,44 @@ class Acceptance(unittest.TestCase):
         app = self.app(apply=True)
         self.run_app(app)
         after = app.channel.table
-        for apply in (False, True):
-            restore = self.app(action='restore-android', apply=apply, table=after)
-            restore.args.backup = app.work / 'backup'
-            self.run_app(restore)
-            if not apply:
-                self.assertFalse(self.writes(restore))
-            else:
-                # The backup is of a tablet that already had macOS: Android gets the whole disk back, not that table.
-                self.assertEqual(restore.channel.table, stock_table())
-                self.assertEqual([c[-2] for c in restore.fb.commands if 'flash' in c],
-                                 ['boot_a', 'init_boot_a', 'vendor_boot_a', 'boot_a'])
+        backup, newer = app.work / 'backup', slots_line(b'newer vendor_boot'.ljust(4096))
+        matching = self.root / 'matching'
+        matching.mkdir()
+        for name in main.TRIPLET:
+            shutil.copyfile(backup / 'android' / (name + '.img'), matching / (name + '.img'))
+        (matching / 'vendor_boot_a.img').write_bytes(sealed_boot(b'newer vendor_boot'.ljust(4096)))
+        erased = [('erase', 'userdata'), ('erase', 'metadata')]
+        images = [('flash', 'init_boot_a'), ('flash', 'vendor_boot_a'), ('flash', 'boot_a')]
+        # The backup is of a tablet that already had macOS: Android gets the whole disk back, not that table.
+        for name, slots, android_backup, apply, writes in (
+                ('preview', None, None, False, []), ('slot A', None, None, True, images + erased),
+                ('slot B', slots_line(b'', android='b'), None, True, erased),
+                ('updated', newer, None, True, None), ('updated, with its images', newer, matching, True, images + erased)):
+            with self.subTest(name):
+                restore = self.app(action='restore-android', apply=apply, table=after)
+                restore.args.backup, restore.args.android_backup = backup, android_backup
+                if slots:
+                    restore.channel.slots = slots
+                    restore.channel.live['vendor_boot_a'] = sealed_boot(b'updated since')
+                with self.assertRaisesRegex(ValueError, 'Android was updated after') if writes is None else contextlib.nullcontext():
+                    self.run_app(restore)
+                self.assertEqual([c[-3:-1] if 'flash' in c else c for c in restore.fb.commands if 'flash' in c or c[0] == 'erase'],
+                                 writes or [])
+                self.assertFalse([c for c in restore.fb.commands if '--set-active' in c[0]])   # it changes more than boot_a's entry
+                self.assertEqual(restore.channel.table, stock_table() if writes else after)
+                if not writes:
+                    self.assertFalse(self.writes(restore))
+
+    def test_install_refuses_an_android_that_would_not_start_afterwards(self):
+        for slot, layout, reason in (('b', 'android-macos', 'Android is in slot B'), ('b', 'linux-macos', None),
+                                     ('updating', 'android-macos', 'has not finished a system update'),
+                                     ('updating', 'macos', None), ('unknown', 'android-macos', None)):
+            with self.subTest(slot=slot, layout=layout):
+                app = self.app(layout=layout)
+                app.channel.slots = slots_line(app.channel.live['vendor_boot_a'], android=slot)
+                with self.assertRaisesRegex(ValueError, reason) if reason else contextlib.nullcontext():
+                    self.run_app(app)
+                self.assertFalse(self.writes(app))
 
     def test_inspect_reads_out_what_a_build_needs(self):
         app = self.app(action='inspect', apply=False)

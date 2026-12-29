@@ -372,10 +372,10 @@ class TabletInstaller(main.Installer):
         boot = self.work / 'live-boot_a.img'
         if not boot.is_file():
             self.channel.download('/dev/disk/by-partlabel/boot_a', boot)
-        whole, hooked = self.inspect_boot(boot)
-        android = hooked['have_android'] if hooked else False
-        if not whole:
-            # The ESP was written before boot_a: its state or its menu says what boot_a was to hold.
+        _, hooked = self.inspect_boot(boot)
+        android = bool(hooked and hooked['have_android'])
+        if not hooked:
+            # Half written, or Android's own full package replaced it: the ESP's state or its menu says what boot_a is to hold.
             esp = self.read_esp()
             state = esp.get('state') or {}
             android = 'android' in (LAYOUT_SYSTEMS.get(state.get('layout')) or esp.get('systems', ()))
@@ -646,6 +646,7 @@ class TabletInstaller(main.Installer):
                 self.state.update(region=self.region, account=bool(self.account))
                 self.save_state()
         else:
+            self.check_slot('android' in LAYOUT_SYSTEMS[self.args.layout], keep)
             new = self.table if keep else plan(self.table, self.args.layout, 0, android_gib=self.args.android_gib,
                                                linux_gib=self.args.linux_gib)
             new.parts = [replace(p, guid=str(uuid.uuid4()).upper()) if not p.guid else p for p in new.parts]
@@ -944,21 +945,15 @@ class TabletInstaller(main.Installer):
             raise
 
     def restore_android(self):
-        """The original Android triplet first, while the ESP holding the backup is still there; then the original GPT
-        and the erase of userdata and metadata, as the host does."""
         self.events.step('check')
         self.check_power()
         backup, record = self.load_backup()
-        original = self.original_table(backup, record)
+        original, images = self.original_table(backup, record), self.original_boot(backup, record)
         self.events.step('boot')
-        for name in ('init_boot_a', 'vendor_boot_a', 'boot_a'):
-            self.fb.flash(name, backup / 'android' / (name + '.img'))
+        if images:
+            self.restore_boot(images)
         self.events.step('partition')
-        self.write_table(self.table, original, commands(self.table, original))
-        for name in ('userdata', 'metadata'):
-            self.fb.run('erase', name)
-        print('Original Android boot and GPT restored. Complete Android setup again.', flush=True)
-        self.fb.run('reboot')
+        self.restore_table(original)
 
     def run(self):
         try:

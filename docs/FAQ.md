@@ -103,6 +103,13 @@ fastboot reboot
 
 第一种情况恢复后又能启动 7 次。布局里有 Android 的，从启动菜单进一次 Android 的桌面，它会写上“启动成功”的标记，之后不再计数；没有 Android 的，用 0.15.0 或更新的版本[更新](INSTALL.md#升级)一次，它会写上这个标记，数据保留。
 
+## 安装器说 Android 在 B 槽，或者系统更新没有完成
+
+- **`Android is in slot B`**：Android 现在在 B 槽，A 槽的启动分区是旧版本，装完后 Android 会黑屏。没有写入任何内容。请先启动 Android，用本地安装装一次同版本的完整包，让系统换到 A 槽，再来安装。
+- **`Android has not finished a system update`**：Android 的系统更新还没完成，一部分还在 `userdata` 里，擦掉以后 Android 起不来。没有写入任何内容。请先启动 Android，等更新完成，再来安装。
+
+两条只针对含 Android 的全新安装。macOS 布局、更新和“重装 macOS”不受影响；自制系统的 vbmeta 没有描述系统分区或者关了校验时，不作这个判断。“恢复 Android”不受第一条限制，见[恢复 Android](INSTALL.md#恢复-android)。
+
 ## 哪些不能用，有哪些限制
 
 不能用：

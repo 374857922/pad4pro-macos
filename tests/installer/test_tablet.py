@@ -1274,21 +1274,68 @@ class TabletFlows(unittest.TestCase):
                 self.run_installer(self.installer(t, 'restore-android'))
                 self.assertEqual(t.table, before)
 
-    def test_restore_android_refuses_a_backup_from_before_an_android_update(self):
-        """The old boot images do not start the updated system, and macOS would be gone (#970)."""
-        def updated(parts):  # the active slot changed: the pair has its type GUIDs the other way round
-            parts[5], parts[6] = replace(parts[5], kind=parts[6].kind), replace(parts[6], kind=parts[5].kind)
+    def test_restore_android_asks_what_the_android_there_now_needs(self):
+        """Boot images from before an update do not start the updated system, and macOS would be gone (#970)."""
+        def moved(t):   # the active slot has changed twice: slot A's Android is the one the images are of
+            t.table.parts[5:7] = replace(t.table.parts[5], flags='0000000000000004'), replace(t.table.parts[6], flags='0' * 16)
 
-        def other(parts):
-            parts[13] = replace(parts[13], guid='00000000-0000-4000-8000-000000000000')
-        for change, reason in ((updated, 'Android was updated after this backup'), (other, 'Protected partitions differ')):
-            with self.subTest(change.__name__):
-                t, _ = self.install('android-macos', self.tablet(name=change.__name__))
-                change(t.table.parts)
+        def updated(t):
+            newer = host.sealed_boot(b'newer vendor_boot_a')
+            (t.root / 'dev/disk/by-partlabel/vendor_boot_a').write_bytes(newer)
+            t.slots = host.slots_line(newer)
+
+        def merging(t):
+            t.slots = host.slots_line(self.aux[1], android='updating')
+
+        def stopped(t):   # a restore that wrote the boot partitions and no table
+            merging(t)
+            boot = t.root / 'dev/disk/by-partlabel/boot_a'
+            boot.write_bytes(self.aux[0].ljust(boot.stat().st_size, b'\0'))
+
+        def other(t):
+            t.table.parts[13] = replace(t.table.parts[13], guid='00000000-0000-4000-8000-000000000000')
+        for change, layout, reason in ((moved, 'android-macos', None), (merging, 'macos', None),
+                                       (stopped, 'android-macos', None),
+                                       (updated, 'android-macos', 'Android was updated after this backup'),
+                                       (merging, 'android-macos', 'has not finished a system update'),
+                                       (other, 'android-macos', 'Protected partitions differ')):
+            with self.subTest(change.__name__, layout=layout):
+                t, _ = self.install(layout, self.tablet(name=f'{change.__name__}-{layout}'))
+                change(t)
+                protected = t.table.parts[:14]
                 t.events.clear()
-                with self.assertRaisesRegex(ValueError, reason):
+                with self.assertRaisesRegex(ValueError, reason) if reason else contextlib.nullcontext():
                     self.run_installer(self.installer(t, 'restore-android'))
-                self.assertEqual(t.events, [])
+                if reason:
+                    self.assertEqual(t.events, [])
+                self.assertEqual(t.table.parts[:14], protected)
+
+    def test_restore_android_of_slot_b_leaves_its_boot_partitions(self):
+        t, _ = self.install('android-macos')
+        t.slots = host.slots_line(self.aux[1], android='b')
+        boot = self.boot_a(t)
+        t.events.clear()
+        app = self.installer(t, 'restore-android')
+        self.run_installer(app)
+        self.assertEqual(t.events, [('table', 'gpt'), ('erase', 'userdata'), ('erase', 'metadata')])
+        self.assertEqual((t.table, self.boot_a(t)), (host.stock_table(), boot))
+
+    def test_an_android_that_would_not_start_afterwards_stops_an_install_before_any_write(self):
+        for slot, reason in (('b', 'Android is in slot B'), ('updating', 'has not finished a system update'), ('unknown', None)):
+            for mode, layout in (('install', 'android-macos'), ('install', 'android-linux-macos'), ('install', 'macos'),
+                                 ('reinstall-macos', None), ('update', None)):
+                with self.subTest(slot=slot, mode=mode, layout=layout):
+                    t = self.tablet(name=f'{slot}-{mode}-{layout}')
+                    if mode != 'install':
+                        self.install('android-macos', t)
+                        t.events.clear()
+                    t.slots = host.slots_line(self.aux[1], android=slot)
+                    refused = reason if mode == 'install' and layout != 'macos' else None
+                    app = self.installer(t, mode, layout, run=1)
+                    with self.assertRaisesRegex(ValueError, reason) if refused else contextlib.nullcontext():
+                        self.run_installer(app)
+                    self.assertEqual(not t.events, bool(refused))
+        self.assertLessEqual(max(len(main.ON_B), len(main.UPDATING)), 300)   # what the error screen shows
 
     def test_restore_android_stopped_after_the_triplet_runs_again(self):
         t, _ = self.install('macos')
@@ -1439,7 +1486,7 @@ class Protocol(unittest.TestCase):
                     'change': (dict, type(None)), 'target_version': (str, type(None))},
         'progress': {'mode': str, 'percent': int, 'eta_s': (int, type(None)), 'steps': list,
                      'battery': (int, type(None)), 'charging': bool},
-        'done': {'mode': str, 'reboot_in': int, 'reserved': list, 'unmarked': bool},
+        'done': {'mode': str, 'reboot_in': int, 'reserved': list, 'note': (str, type(None))},
         'error': {'step': str, 'detail': str, 'log': (str, type(None))},
         'host_busy': {},
     }
@@ -1813,7 +1860,7 @@ class Protocol(unittest.TestCase):
         self.assertEqual((json.loads(sent[-1]), t.events), (dict(screen='host_busy'), before))
         server.handle(dict(action='confirm'))
         server.worker.join()
-        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='install', reboot_in=setup.REBOOT_SECONDS, reserved=[], unmarked=False))
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='install', reboot_in=setup.REBOOT_SECONDS, reserved=[], note=None))
         # The retry carried on from the ESP: the GPT and the ESP format were not done twice.
         self.assertEqual([e for e in t.events if e[0] in ('table', 'format')], [('table', 'gpt'), ('format', 'macos_esp',
                                                                                     str(t.table.part('macos_esp').first))])
@@ -1821,7 +1868,15 @@ class Protocol(unittest.TestCase):
         t.mark_report = 'WARNING boot_a is not marked'
         server.mode = 'update'
         server.run()
-        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='update', reboot_in=0, reserved=[], unmarked=True))
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='update', reboot_in=0, reserved=[], note='unmarked'))
+        # Android in slot B needs the bootloader, by way of the user's computer.
+        t.slots = host.slots_line(TabletFlows.aux[1], android='b')
+        server.reboot_command = mock.Mock()
+        server.mode = 'restore-android'
+        server.run()
+        self.assertEqual(json.loads(sent[-1]), dict(screen='done', mode='restore-android', reboot_in=0, reserved=[], note='slot-b'))
+        server.handle(dict(action='reboot'))
+        server.reboot_command.assert_called_once_with('reboot-bootloader')
         for line in sent:
             self.check(line)
 

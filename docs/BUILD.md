@@ -596,7 +596,7 @@ python3 tools/install restore-android --serial SERIAL \
   --backup ~/erhai-macos/install-1/backup --erase-android
 ```
 
-`--backup` 用第一次安装时的 `--work/backup`，它记录的是本项目改动之前的分区表；以后各次的备份里已经有 macOS 分区，用它们会还原成原厂分区表。安装器核对备份属于这台平板和这块磁盘，还原分区表，擦除 `userdata` 和 `metadata`，刷回原厂的三个启动分区，然后启动 Android，打印 `Original Android boot and GPT restored. Complete Android setup again.`。已擦掉的 Android 文件和之前的 Linux、macOS 都找不回来。Bootloader 保持解锁。
+`--backup` 用第一次安装时的 `--work/backup`，它记录的是本项目改动之前的分区表；以后各次的备份里已经有 macOS 分区，用它们会还原成原厂分区表。安装器核对备份属于这台平板和这块磁盘，刷回原厂的三个启动分区，还原分区表，擦除 `userdata` 和 `metadata`，然后启动 Android（在 B 槽的不刷启动分区，最后切到 B 槽），打印 `Original Android boot and GPT restored. Complete Android setup again.`。已擦掉的 Android 文件和之前的 Linux、macOS 都找不回来。Bootloader 保持解锁。
 
 ## 电脑路线的出错信息
 
@@ -676,6 +676,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `boot_a holds the RAM installer that an earlier installation put there before it stopped` | 上次安装中途停下，`boot_a` 不是原厂的 | 按提示用上次的 `--android-backup`，或先刷回上次的 `backup/current/boot_a.img` |
 | `Current boot is Linux; supply --android-backup`、`Current boot already carries Stage 0; supply --android-backup` | `boot_a` 不是原厂 Android | 加 `--android-backup` |
 | `RuntimeError`，紧跟在 `SERIAL installer-device android-archive` 之后 | Linux 分区里没有 Ubuntu 切换器存的原厂 Android 启动分区 | 换一个新的 `--work`，加 `--android-backup` |
+| `Android is in slot B …`、`Android has not finished a system update …` | 装完后 Android 会起不来 | 没有写入任何内容。见[常见问题](FAQ.md#安装器说-android-在-b-槽或者系统更新没有完成) |
 | `Live init_boot_a, vendor_boot_a differ from stock Android` | 含 Android 的布局要求这两个分区是原厂的 | 先恢复原厂 Android |
 | `… transfer mismatch`、`… readback mismatch`、`Incomplete … backup` | USB 传输核对失败 | 换数据线或 USB 口。分区表没改时重新运行（换新的 `--work`），改了就 `resume` |
 | `Fastboot has stale geometry for …` | fastboot 还在用旧的分区大小 | `fastboot -s SERIAL reboot bootloader` 后运行 `resume` |
@@ -711,7 +712,7 @@ python3 tools/install restore-android --serial SERIAL \
 | --- | --- | --- |
 | `Backup belongs to a different tablet or disk` | 备份不是这台平板的 | 换成这台平板的备份 |
 | `GPT backup differs from saved record`、`Original Android triplet backup differs` | 备份文件被改动或损坏 | 用完好的备份 |
-| `Android was updated after this backup was made …` | 备份之后 Android 做过系统升级，备份里的启动分区和升级后的系统不配套，恢复后 Android 起不来 | 没有写入任何内容，macOS 照常使用。这份备份不能再用来恢复 |
+| `Android was updated after this backup was made …` | 备份之后 Android 做过系统升级，备份里的启动分区和升级后的系统不配套，恢复后 Android 起不来 | 没有写入任何内容，macOS 照常使用。从现在这个版本的完整更新包里取出三个启动镜像，像[先预览](#先预览)里那样放进一个目录，加 `--android-backup` 再运行 |
 | `Protected partitions differ from backup` | 原厂分区和备份时不同 | 停止操作，提 Issue |
 | `GPT verification failed`、`Written GPT differs from plan` | 还原的分区表没有通过检查 | 停止操作，保留备份，提 Issue |
 

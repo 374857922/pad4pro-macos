@@ -232,7 +232,9 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 **安装环境**：用 `fastboot boot` 临时启动，或从 ESP 上的“安装与更新”启动，都在内存里运行。启动后先把磁盘设为只读，只有用户在确认屏按住开始后才打开写；默认不挂载任何文件系统。界面 900 秒没有操作就正常重启；Gunyah 看门狗一直在喂，内核卡死也会复位。
 
-**写之前核对**：活动槽、解锁状态、型号、项目号、序列号；前 14 个原厂分区和 `userdata` 起点与已知布局完全一致；设备树能算出内存表；电量不低于 30% 或接着充电器。下载的预构建包按安装环境内嵌的清单核对 SHA-256，Apple 的文件按锁文件核对，Ubuntu 按锁定版本的 SHA-256 核对。
+**写之前核对**：活动槽、解锁状态、型号、项目号、序列号；前 14 个原厂分区和 `userdata` 起点与已知布局完全一致；设备树能算出内存表；含 Android 又要擦 `userdata` 的，Android 完整地在 A 槽，见下；电量不低于 30% 或接着充电器。下载的预构建包按安装环境内嵌的清单核对 SHA-256，Apple 的文件按锁文件核对，Ubuntu 按锁定版本的 SHA-256 核对。
+
+**Android 在哪个槽**：活动槽答不了，`fastboot --set-active` 只改活动槽。`tools/installer/slots.py` 看内容：两个槽的系统共用 `super` 的空间，后写的才完整；每个槽的 vbmeta 记着各分区哈希树的根，树的顶层块在分区里，根对得上就是完整的。`misc` 里 Android 自己记的更新状态说明有没有更新停在快照里。结果有四种：`a`、`b`、更新没完成、判断不了（活动槽的 vbmeta 没有描述系统分区或关了校验，或者两个槽都完整而 vbmeta 不同，按 A 槽处理）。
 
 **先备份，备份在 ESP 上**：在改分区表之前什么都不写；分区表一改，先格式化 ESP，把分区表和 A 槽的三个启动分区备份到 `EFI/erhai-installer/backup/`，按平板上算出的 SHA-256 核对。`backup.json` 最后写，没有它的目录不算备份。原厂 Android 的启动分区依次取自平板现在的（`boot_a` 没有被 Linux 或 Stage 0 改过，`vendor_boot_a` 是 A 槽 vbmeta 描述的那份）、已有的 ESP 备份、Ubuntu 切换器的存档。以后的安装保留第一份备份，重新装过 Android 时才换。
 
@@ -248,7 +250,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 **更新**：ESP 上的文件先全部写成 `.NEW`、同步并读回核对，再改名替换；旧的 `BOOT.BIN` 和 `UniXNU.efi` 留作 `.PREV`。换 macOS 版本时，新系统在这两步之间写到磁盘上，见[更换 macOS](#更换-macos)。要换 `boot_a` 时同样继承 AVB 属性、写入后读回，失败就还原原来的 `boot_a` 和 ESP 文件。
 
-**恢复 Android**：先刷回原厂的三个启动分区，再还原分区表、擦除 `userdata` 和 `metadata`。备份在 ESP 上，还原分区表会覆盖 ESP，所以顺序是这样：刷完启动分区、还原分区表之前复位，ESP 还在，可以再来一次。
+**恢复 Android**：先刷回原厂的三个启动分区，再还原分区表、擦除 `userdata` 和 `metadata`。备份在 ESP 上，还原分区表会覆盖 ESP，所以顺序是这样：刷完启动分区、还原分区表之前复位，ESP 还在，可以再来一次。电脑路线是同一个顺序。备份里的 `vendor_boot` 要和 A 槽 vbmeta 描述的一致，否则不写。前 14 个分区的类型和属性随 Android 更新变化，保持现在的样子。Android 在 B 槽时不写启动分区，平板停在 fastboot，由用户运行 `fastboot --set-active=b`：它改每个 A/B 分区的属性和 UFS 的启动 LUN，安装器只改 `boot_a` 一项。
 
 **电脑路线**：安装环境经 USB ACM 串口执行电脑发来的命令，电脑 900 秒没有发来命令就回到 fastboot。备份下载到电脑的 `--work`；改分区表之前先把安装环境写进 `boot_a`，之后任何复位都进入只读的安装环境；写 `boot_a` 之前用 `fastboot boot` 试启动最终的启动镜像，读 `macos_nvram` 里的启动守卫计数确认默认系统到了桌面才写；续跑状态在 `--work/install-state.json`。
 
