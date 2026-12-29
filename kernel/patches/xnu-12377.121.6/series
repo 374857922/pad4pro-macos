@@ -183,3 +183,4 @@ local/vm-keep-copies-between-maps-to-the-pages-of-each.patch
 local/arm64-check-a-program-s-signed-pointers-without-trapping.patch
 local/vm-write-the-cache-back-when-many-pages-stop-being-cacheable.patch
 local/pmrd-external-power-ends-the-low-battery-condition.patch
+local/arm64-invalidate-TLB-ranges-with-one-instruction.patch
