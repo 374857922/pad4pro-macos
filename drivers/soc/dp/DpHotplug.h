@@ -15,8 +15,9 @@ constexpr uint32_t kDpDscSupport = 0x060, kDpFecCapability = 0x090, kDpSinkCount
 constexpr size_t kDpSinkStatusBytes = 8;   // DPCD 0x200-0x207
 constexpr size_t kDpEdidAuxChunk = 16;
 static_assert(kEdidBlockBytes % kDpEdidAuxChunk == 0);
-// A dock pulses and drops its lock while its own output changes mode, on an SM8550 for over 1.5 s with an HDMI one: what it says in that
-// time is neither an unplug nor another display. A sink that is there and stays unlocked is trained again sooner.
+// A dock pulses and drops its lock while its own output changes mode, on an SM8550 for over 1.5 s with an HDMI one (measured by
+// zus12873, UniXNU-sheng#288): what it says in that time is neither an unplug nor another display. A sink that is there and stays
+// unlocked is trained again sooner.
 constexpr unsigned kDpSettleStepMs = 100, kDpRelockMs = 200, kDpGoneMs = 1500;
 
 constexpr unsigned dpSinkCount(uint8_t byte, uint8_t revision)
