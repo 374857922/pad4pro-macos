@@ -19,7 +19,7 @@ Some OnePlus Pad 2 Pro tablets carry the OPD2409's partition table. The installe
 | OPPO Pad 4 Pro (OPD2409) | 24924, 24926, 24976 | 3643623 |
 | OnePlus Pad 3 (OPD2415) | 24976, 24926 | 3228633 |
 
-A tablet flashed from a computer with another model's full package is the exception: one OPD2415 was flashed with the Chinese OPD2413 system and then returned to OxygenOS, and still has the OPD2413's partition table (#572). The installer takes it for an OPD2413. It works from the partition table that is there and writes nothing in the wrong place; the difference is that Wi‑Fi uses the OPD2413's radio board file, which can affect the signal.
+A tablet flashed from a computer with another model's full package is the exception: one OPD2415 was flashed with the Chinese OPD2413 system and then returned to OxygenOS, and still has the OPD2413's partition table (#572). The installer takes it for an OPD2413. It works from the partition table that is there and writes nothing in the wrong place; the difference is that Wi‑Fi uses the OPD2413's radio board file, which can affect the signal. One comparison on an OPD2415 under stock Android (5 GHz, weaker signal, 10 runs with each file) found no stable difference but is not conclusive: with the OPD2413's file the download was 4.3% slower, with a confidence interval of about 95% from −16.8% to +7.8%.
 
 The installer accepts only these models with their stock partition tables and refuses any other device. Other SM8750 devices cannot be installed directly either: the code keeps the chip-wide parts apart from each board's, and a port to another device needs that board's parameters and drivers; see [Architecture](ARCHITECTURE.en.md) and [Contributing](../CONTRIBUTING.en.md).
 
@@ -63,7 +63,7 @@ Yes. The Apple Account, the App Store and core iCloud services (push, Calendar, 
 
 Over-the-air system updates do not work: the system is assembled at installation for one fixed macOS version. When this project moves to another macOS version, "Update" in the new version's installer replaces macOS and keeps the data; see [Changing the macOS version](INSTALL.en.md#changing-the-macos-version). So macOS does not announce new versions with a badge or notices either; security data such as XProtect's still updates in the background.
 
-Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run.
+Apps can be installed as arm64 downloads from their developers' websites, including apps with only an ad-hoc signature. x86 apps do not run. Apps marked “Designed for iPhone” or “Designed for iPad” in the App Store download but do not open: they carry Apple's encryption, and the key to it exists only in Apple's chips.
 
 ## What if an app cannot be added to Accessibility
 
@@ -110,7 +110,8 @@ Not available:
 - iCloud Advanced Data Protection, which depends on Apple's security chip (core iCloud services work; see [above](#can-i-use-the-app-store-and-icloud));
 - over-the-air system updates;
 - FileVault disk encryption;
-- x86 apps.
+- x86 apps;
+- App Store apps designed for iPhone and iPad; for the reason see [above](#can-i-use-the-app-store-and-icloud).
 
 Known limitations:
 

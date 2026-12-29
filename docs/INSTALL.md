@@ -57,6 +57,8 @@ fastboot -s SERIAL getvar unlocked 2>&1
 
 `SERIAL` 是 `fastboot devices` 第一列的序列号，下文的命令都把它换成你的序列号。三项应分别是 `is-userspace: no`（bootloader fastboot）、`current-slot: a`、`unlocked: yes`。显示 `is-userspace: yes` 时平板在 fastbootd，先运行 `fastboot -s SERIAL reboot bootloader`，再重新核对上面三项。
 
+`fastboot devices` 没有输出，或者平板停在 fastboot、电脑却连不上时，换一根 USB 2.0 的数据线，或者换一个接口、一台电脑再试。
+
 **如果 fastboot 界面一闪就回到 Android，请停止安装。** 即使电脑显示 `OKAY`，也只表示平板接受了重启请求。只有在 bootloader fastboot 里核对通过才能继续。不要在 fastbootd 里把 `installer.img` 刷入任何分区。
 
 ## 安装

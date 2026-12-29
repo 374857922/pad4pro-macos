@@ -57,6 +57,8 @@ fastboot -s SERIAL getvar unlocked 2>&1
 
 `SERIAL` is the serial number in the first column of `fastboot devices`; replace it with yours in the commands below. The three values must be `is-userspace: no` (bootloader fastboot), `current-slot: a` and `unlocked: yes`. If `is-userspace: yes` appears, the tablet is in fastbootd. Run `fastboot -s SERIAL reboot bootloader` and check all three values again.
 
+If `fastboot devices` prints nothing, or the tablet is in fastboot but the computer cannot reach it, try a USB 2.0 cable, another port or another computer.
+
 **Stop if the fastboot screen flashes briefly and the tablet returns to Android.** An `OKAY` response only confirms that the tablet accepted the reboot request. Continue only after all three checks pass in bootloader fastboot. Never flash `installer.img` to any partition from fastbootd.
 
 ## Installation
