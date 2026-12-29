@@ -36,19 +36,55 @@ static void testLayout() {
         if (w < screen[1]) assert(std::fabs(h / kTouchRows - w * 4 / kTouchRowQuarters) < 0.01f);
         double area = 0;
         for (unsigned a = 0; a < kTouchKeyCount; ++a) {
-            const TouchRect r = touch_rect(a, w, h);
+            const TouchRect r = touch_rect(a, kTouchWhole, w, h);
             assert(r.x >= 0 && r.y >= 0 && r.x + r.w <= w + 0.01f && r.y + r.h <= h + 0.01f);
             area += double(r.w) * r.h;
-            assert(touch_hit(r.x + r.w / 2, r.y + r.h / 2, w, h) == a);
+            assert(touch_hit(r.x + r.w / 2, r.y + r.h / 2, kTouchWhole, w, h) == a);
             for (unsigned b = 0; b < a; ++b) {
-                const TouchRect o = touch_rect(b, w, h);
+                const TouchRect o = touch_rect(b, kTouchWhole, w, h);
                 assert(r.x + 0.01f >= o.x + o.w || o.x + 0.01f >= r.x + r.w || r.y + 0.01f >= o.y + o.h || o.y + 0.01f >= r.y + r.h);
             }
         }
         // As much as the keyboard and no overlap: no gap either.
         assert(std::fabs(area / (double(w) * h) - 1) < 1e-4);
-        assert(touch_hit(-1, h / 2, w, h) == kTouchKeyCount && touch_hit(w / 2, h, w, h) == kTouchKeyCount);
+        assert(touch_hit(-1, h / 2, kTouchWhole, w, h) == kTouchKeyCount && touch_hit(w / 2, h, kTouchWhole, w, h) == kTouchKeyCount);
     }
+}
+
+// The halves have every key of the whole between them and only the space bar twice, each as large as every other.
+static void testHalves() {
+    const float cell = 1200.f / kTouchRowQuarters, h = touch_height(1200, 1200);
+    assert(h == 375);
+    unsigned both = 0;
+    for (unsigned key = 0; key < kTouchKeyCount; ++key) {
+        const TouchRect whole = touch_rect(key, kTouchWhole, 1200, h);
+        float width = 0;
+        unsigned parts = 0;
+        for (const TouchPart part : {kTouchLeftHalf, kTouchRightHalf}) {
+            const float w = cell * kTouchPartQuarters[part];
+            const TouchRect r = touch_rect(key, part, w, h);
+            if (!r.w) continue;
+            ++parts;
+            width += r.w;
+            assert(r.x > -0.01f && r.x + r.w < w + 0.01f && r.y == whole.y && r.h == whole.h);
+            assert(touch_hit(r.x + r.w / 2, r.y + r.h / 2, part, w, h) == key);
+        }
+        assert(std::fabs(width - whole.w) < 0.01f);
+        both += parts == 2;
+        assert(parts == 1 || (parts == 2 && kTouchKeys[key].usage == kTouchSpace));
+    }
+    assert(both == 1);
+    // Left and right edges are straight, the inner ones follow the keys: past them is nothing.
+    const float left = cell * kTouchPartQuarters[kTouchLeftHalf], right = cell * kTouchPartQuarters[kTouchRightHalf];
+    const unsigned leftOf[] = {0x23, 0x17, 0x0a, 0x05, kTouchSpace}, rightOf[] = {0x24, 0x1c, 0x0b, 0x11, kTouchSpace};
+    for (unsigned row = 0; row < kTouchRows; ++row) {
+        const float y = h * (row + 0.5f) / kTouchRows;
+        assert(kTouchKeys[touch_hit(0, y, kTouchLeftHalf, left, h)].row == row);
+        assert(kTouchKeys[touch_hit(right - 1, y, kTouchRightHalf, right, h)].row == row);
+        assert(touch_hit(cell * kTouchCut[row] - 1, y, kTouchLeftHalf, left, h) == keyOf(leftOf[row]));
+        assert(touch_hit(cell * (kTouchCut[row] - kTouchPartStart[kTouchRightHalf]) + 1, y, kTouchRightHalf, right, h) == keyOf(rightOf[row]));
+    }
+    assert(touch_hit(left - 1, h * 0.3f, kTouchLeftHalf, left, h) == kTouchKeyCount);
 }
 
 // The input bits the descriptor declares, and a usage in them at the place the report has it.
@@ -196,6 +232,7 @@ static void testRelease() {
 
 int main() {
     testLayout();
+    testHalves();
     testDescriptor();
     testKeys();
     testTappedModifiers();

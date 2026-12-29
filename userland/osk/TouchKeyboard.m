@@ -76,6 +76,7 @@ static NSArray<NSString *> *legendsWith(UInt32 modifiers) {
 }
 
 @interface KeyView : NSView
+@property TouchPart part;
 - (void)touches:(NSEvent *)event;
 - (void)forgetFingers;
 @end
@@ -158,7 +159,7 @@ static Keyboard *keyboard;
 
 - (void)press:(id<NSCopying>)finger point:(NSPoint)p at:(NSTimeInterval)time {
     const NSSize size = self.bounds.size;
-    const unsigned key = touch_hit((float)p.x, (float)p.y, (float)size.width, (float)size.height);
+    const unsigned key = touch_hit((float)p.x, (float)p.y, self.part, (float)size.width, (float)size.height);
     [self lift:finger at:time];
     if (key == kTouchKeyCount) return;
     fingers[finger] = @(key);
@@ -195,7 +196,8 @@ static Keyboard *keyboard;
     [NSColor.unemphasizedSelectedContentBackgroundColor setFill];
     NSRectFill(dirty);
     for (unsigned key = 0; key < kTouchKeyCount; ++key) {
-        const TouchRect r = touch_rect(key, width, height);
+        const TouchRect r = touch_rect(key, self.part, width, height);
+        if (!r.w) continue;
         const NSRect cap = NSInsetRect(NSMakeRect(r.x, r.y, r.w, r.h), unit * 0.05, unit * 0.05);
         if (!NSIntersectsRect(cap, dirty)) continue;
         const BOOL on = [keyboard isOn:key];
@@ -234,8 +236,10 @@ static Keyboard *keyboard;
     NSArray<NSString *> *legends;
 
     NSStatusItem *item;
-    NSPanel *panel;
-    KeyView *keys;
+    // The whole keyboard or its left half, and the right half.
+    NSArray<NSPanel *> *panels;
+    NSArray<KeyView *> *views;
+    BOOL split;  // wanted; in portrait it is whole all the same
     BOOL shown, atTop;
 
     ErhaiOskRise rise;
@@ -257,20 +261,10 @@ static Keyboard *keyboard;
         }
     }
     [self publish];
-    panel = [[NSPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-                                         backing:NSBackingStoreBuffered defer:NO];
-    panel.level = kCGAssistiveTechHighWindowLevel;
-    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
-                               NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
-    panel.hidesOnDeactivate = NO;
-    panel.canBecomeVisibleWithoutLogin = YES;
-    panel.animationBehavior = NSWindowAnimationBehaviorNone;
-    panel.opaque = NO;
-    panel.backgroundColor = NSColor.clearColor;
-    panel.contentView.wantsLayer = YES;
-    keys = [[KeyView alloc] initWithFrame:panel.contentView.bounds];
-    [panel.contentView addSubview:keys];
-    putAboveLockScreen(@[panel]);
+    panels = @[[self newPanel], [self newPanel]];
+    views = @[panels[0].contentView.subviews[0], panels[1].contentView.subviews[0]];
+    putAboveLockScreen(panels);
+    split = [NSUserDefaults.standardUserDefaults boolForKey:@"split"];
 
     if (desktop) {
         NSString *name = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
@@ -307,6 +301,22 @@ static Keyboard *keyboard;
     return self;
 }
 
+
+- (NSPanel *)newPanel {
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                  backing:NSBackingStoreBuffered defer:NO];
+    panel.level = kCGAssistiveTechHighWindowLevel;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
+                               NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+    panel.hidesOnDeactivate = NO;
+    panel.canBecomeVisibleWithoutLogin = YES;
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.contentView.wantsLayer = YES;
+    [panel.contentView addSubview:[[KeyView alloc] initWithFrame:panel.contentView.bounds]];
+    return panel;
+}
 
 #pragma mark Keys
 
@@ -354,13 +364,19 @@ static Keyboard *keyboard;
 
 - (void)lift:(unsigned)key at:(NSTimeInterval)time {
     const NSTimeInterval held = time - since[key];
+    // The time after which AppKit's press gesture takes a press for more than a click.
+    const BOOL tapped = held < NSEvent.doubleClickInterval;
     if (kTouchKeys[key].usage == kTouchHide) {
-        rise.up = false;
+        if (tapped) {
+            rise.up = false;
+        } else {
+            split = !split;
+            [NSUserDefaults.standardUserDefaults setBool:split forKey:@"split"];
+            [self letGo];
+        }
         [self settleAfter:0];
         return;
     }
-    // The time after which AppKit's press gesture takes a press for more than a click.
-    const BOOL tapped = held < NSEvent.doubleClickInterval;
     if (kTouchKeys[key].usage == kTouchCapsLock && held < kCapsLockHold)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kCapsLockHold - held) * NSEC_PER_SEC)), dispatch_get_main_queue(),
                        ^{ [self up:key tapped:tapped]; });
@@ -375,7 +391,7 @@ static Keyboard *keyboard;
 }
 
 - (void)letGo {
-    [keys forgetFingers];
+    for (KeyView *view in views) [view forgetFingers];
     [self send:touch_release(&state)];
     [self relabel];
 }
@@ -385,15 +401,17 @@ static Keyboard *keyboard;
         [self relabel];
         return;
     }
-    const TouchRect r = touch_rect(key, (float)keys.bounds.size.width, (float)keys.bounds.size.height);
-    [keys setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.w, r.h)];
+    for (KeyView *view in views) {
+        const TouchRect r = touch_rect(key, view.part, (float)view.bounds.size.width, (float)view.bounds.size.height);
+        [view setNeedsDisplayInRect:NSMakeRect(r.x, r.y, r.w, r.h)];
+    }
 }
 
 - (void)relabel {
     const uint8_t down = state.now.modifiers;
     // Bits 1 and 5, 2 and 6: the left and right shift and option.
     legends = legendsWith((down & 0x22 ? shiftKey : 0) | (down & 0x44 ? optionKey : 0) | (capsLock ? alphaLock : 0));
-    keys.needsDisplay = YES;
+    for (KeyView *view in views) view.needsDisplay = YES;
 }
 
 - (BOOL)isOn:(unsigned)key {
@@ -480,7 +498,7 @@ static Keyboard *keyboard;
     if (rise.mode != ERHAI_OSK_ALWAYS || rise.mode != (asked & ERHAI_OSK_MODE_BITS)) return;
     for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
         if ([window[(__bridge id)kCGWindowOwnerName] isEqual:@"loginwindow"]) return;
-        if ([window[(__bridge id)kCGWindowNumber] integerValue] != panel.windowNumber) continue;
+        if ([window[(__bridge id)kCGWindowNumber] integerValue] != panels[0].windowNumber) continue;
         notify_set_state(seenToken, asked);
         notify_post([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String);
         return;
@@ -499,44 +517,59 @@ static Keyboard *keyboard;
     const BOOL raise = screen && rise.up;
     if (raise) {
         NSRect place = screen.frame;
-        place.size.height = touch_height((float)place.size.width, (float)place.size.height);
+        const CGFloat across = place.size.width, tall = place.size.height;
+        const BOOL halves = split && across > tall;
+        place.size.height = touch_height((float)(halves ? tall : across), (float)tall);
         // Not over the password, which is in the lower half. A caret may have no width, and then intersects nothing.
         atTop = rise.mode == ERHAI_OSK_ALWAYS ||
                 (!NSEqualRects(caret, NSZeroRect) && NSIntersectsRect(NSInsetRect(caret, -1, -1), place));
         if (atTop) place.origin.y = NSMaxY(screen.visibleFrame) - place.size.height;
-        [panel setFrame:place display:YES];
+        views[0].part = halves ? kTouchLeftHalf : kTouchWhole;
+        views[1].part = kTouchRightHalf;
+        if (halves) place.size.width = tall * kTouchPartQuarters[kTouchLeftHalf] / kTouchRowQuarters;
+        [panels[0] setFrame:place display:YES];
+        place.size.width = tall * kTouchPartQuarters[kTouchRightHalf] / kTouchRowQuarters;
+        place.origin.x = NSMaxX(screen.frame) - place.size.width;
+        [panels[1] setFrame:place display:YES];
+        if (shown && !halves) [panels[1] orderOut:nil];
+        else if (shown) [panels[1] orderFrontRegardless];
     }
     if (raise == shown) return;
     shown = raise;
 
-    CALayer *layer = keys.layer;
-    const CGFloat below = layer.superlayer.contentsAreFlipped ? panel.frame.size.height : -panel.frame.size.height;
-    const CGFloat away = atTop ? -below : below;
-    CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
-    slide.fromValue = [layer animationForKey:@"slide"] ? [layer.presentationLayer valueForKeyPath:slide.keyPath] : @(shown ? away : 0);
-    slide.toValue = @(shown ? 0 : away);
-    slide.duration = NSAnimationContext.currentContext.duration;
-    slide.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    slide.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] + delay;
-    slide.fillMode = kCAFillModeBoth;
-    slide.removedOnCompletion = shown;
-    slide.delegate = self;
-    [layer addAnimation:slide forKey:@"slide"];
-    // Before the slide is there, the window would show the keyboard already up.
-    if (shown) [panel orderFrontRegardless];
+    for (KeyView *view in views) {
+        CALayer *layer = view.layer;
+        const CGFloat height = view.frame.size.height, below = layer.superlayer.contentsAreFlipped ? height : -height;
+        const CGFloat away = atTop ? -below : below;
+        CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+        slide.fromValue = [layer animationForKey:@"slide"] ? [layer.presentationLayer valueForKeyPath:slide.keyPath] : @(shown ? away : 0);
+        slide.toValue = @(shown ? 0 : away);
+        slide.duration = NSAnimationContext.currentContext.duration;
+        slide.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        slide.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] + delay;
+        slide.fillMode = kCAFillModeBoth;
+        slide.removedOnCompletion = shown;
+        slide.delegate = self;
+        [layer addAnimation:slide forKey:@"slide"];
+        // Before the slide is there, the window would show the keyboard already up.
+        if (shown && (view == views[0] || views[0].part == kTouchLeftHalf)) [view.window orderFrontRegardless];
+    }
 }
 
 - (void)animationDidStop:(CAAnimation *)slide finished:(BOOL)finished {
     (void)finished;
     // Only the slide down stays when it is over.
     if (slide.removedOnCompletion || shown) return;
-    [panel orderOut:nil];
-    [keys.layer removeAnimationForKey:@"slide"];
+    for (KeyView *view in views) {
+        [view.window orderOut:nil];
+        [view.layer removeAnimationForKey:@"slide"];
+    }
     [self letGo];
 }
 @end
 
-// Where the running keyboard has its keys, in points from the top left corner of the main display, for a test to touch them.
+// Where the running keyboard has its keys, in points from the top left corner of the main display, for a test to touch them. The
+// halves are two windows.
 static int printLayout(void) {
     CGDirectDisplayID displays[8];
     uint32_t count = 0;
@@ -548,21 +581,25 @@ static int printLayout(void) {
                CGDisplayRotation(displays[i]));
     }
     NSArray *plain = legendsWith(0), *shifted = legendsWith(shiftKey);
+    unsigned found = 0;
+    CGRect at[2] = {CGRectZero, CGRectZero};
     for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
         const pid_t owner = [window[(__bridge id)kCGWindowOwnerPID] intValue];
-        if ([window[(__bridge id)kCGWindowLayer] intValue] != kCGAssistiveTechHighWindowLevel ||
-            ![[NSRunningApplication runningApplicationWithProcessIdentifier:owner].bundleIdentifier isEqual:@TOUCH_KEYBOARD_ID])
-            continue;
-        CGRect at = CGRectZero;
-        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge id)kCGWindowBounds], &at);
-        printf("keyboard %g %g %g %g\n", at.origin.x, at.origin.y, at.size.width, at.size.height);
+        if (found < 2 && [window[(__bridge id)kCGWindowLayer] intValue] == kCGAssistiveTechHighWindowLevel &&
+            [[NSRunningApplication runningApplicationWithProcessIdentifier:owner].bundleIdentifier isEqual:@TOUCH_KEYBOARD_ID])
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge id)kCGWindowBounds], &at[found++]);
+    }
+    for (unsigned i = 0; i < found; ++i) {
+        const TouchPart part = found == 1 ? kTouchWhole : at[i].origin.x < at[1 - i].origin.x ? kTouchLeftHalf : kTouchRightHalf;
+        printf("keyboard %g %g %g %g\n", at[i].origin.x, at[i].origin.y, at[i].size.width, at[i].size.height);
         for (unsigned key = 0; key < kTouchKeyCount; ++key) {
-            const TouchRect r = touch_rect(key, (float)at.size.width, (float)at.size.height);
-            printf("key %#x %.1f %.1f %s %s\n", kTouchKeys[key].usage, at.origin.x + r.x + r.w / 2, at.origin.y + r.y + r.h / 2,
+            const TouchRect r = touch_rect(key, part, (float)at[i].size.width, (float)at[i].size.height);
+            if (!r.w) continue;
+            printf("key %#x %.1f %.1f %s %s\n", kTouchKeys[key].usage, at[i].origin.x + r.x + r.w / 2, at[i].origin.y + r.y + r.h / 2,
                    [plain[key] UTF8String], [shifted[key] UTF8String]);
         }
-        return 0;
     }
+    if (found) return 0;
     puts("keyboard hidden");
     return 1;
 }
