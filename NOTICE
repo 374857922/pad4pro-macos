@@ -328,6 +328,14 @@ ErhaiStatus
   pins/erhaistatus.lock.toml and re-signs the app to add the Accessibility
   entitlement; the app is otherwise unchanged.
 
+Virtual machines
+  krunkit (containers/krunkit, Apache-2.0), libkrun (libkrun/libkrun,
+  Apache-2.0, with files under BSD-3-Clause) and the UEFI firmware of its
+  guests (slp/edk2, branch krun-support, BSD-2-Clause-Patent) are fetched at
+  the commits in pins/krunkit.lock.toml. krunkit is unchanged;
+  userland/virt/patches holds the changes to the other two. The crates that
+  the two Cargo.lock files name are linked in, each under its own licence.
+
 WCN7860 Wi-Fi and macOS network services
   lenzhang/UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent:
   drivers/soc/wifi holds the WCN7860 driver promoted from

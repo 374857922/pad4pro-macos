@@ -40,7 +40,9 @@ PROJECT_MOUNTS = (
 # rewritten. The third field keeps a link at the old path, for programs run by name or seen in the Finder and the display override.
 RELOCATED = (
     ('usr/local/bin/', 'opt/erhai/bin/', True),
+    ('usr/local/lib/', 'opt/erhai/lib/', True),
     ('usr/local/libexec/', 'opt/erhai/libexec/', False),
+    ('usr/local/share/', 'opt/erhai/share/', True),
     ('Library/PrivilegedHelperTools/', 'opt/erhai/libexec/', False),
     ('Applications/', 'opt/erhai/Applications/', True),
     ('Library/Input Methods/', 'opt/erhai/Applications/', True),
@@ -68,7 +70,7 @@ def has_hardware(target, linked):
 
 def relocate(files, work):
     """Move Project files out of shared directories; returns the list of links image/project-links.sh keeps."""
-    moved = {}
+    moved, kept = {}, set()
     links = {}
     for item in files:
         if item['volume'] != 'Project':
@@ -78,6 +80,7 @@ def relocate(files, work):
                 target = new + item['path'][len(old):]
                 moved['/' + item['path']] = '/' + target
                 if link:
+                    kept.add('/' + item['path'])
                     # An application or a HAL plug-in is one entry, its bundle. It cannot be a mount of its own: the system takes the
                     # root of a mount for a volume, not for an application.
                     parts = old.count('/') + 1 if new in ('opt/erhai/Applications/', 'opt/erhai/Audio/Plug-Ins/HAL/') else None
@@ -96,7 +99,9 @@ def relocate(files, work):
         if not named:
             continue
         if data[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
-            raise ValueError(f"{item['source']} names {named[0]}, which the image holds at {moved[named[0]]}; change its source")
+            if gone := [old for old in named if old not in kept]:
+                raise ValueError(f"{item['source']} names {gone[0]}, which the image holds at {moved[gone[0]]}; change its source")
+            continue
         # Longest first: a path may begin another.
         for old in sorted(named, key=len, reverse=True):
             data = data.replace(old.encode(), moved[old].encode())
@@ -184,6 +189,10 @@ def desktop_recipe(output, recipe, work, development=False):
         rot = output / 'rotate/install'
         for file, mode in runpy.run_path(str(SUPPORT / 'rotate.py'))['install_entries'](rot):
             add(file, str(file.relative_to(rot)), mode=mode)
+    if 'Sm8750Gunyah' in linked:
+        krunkit = output / 'krunkit/install'
+        for file, mode in runpy.run_path(str(SUPPORT / 'krunkit.py'))['install_entries'](krunkit):
+            add(file, str(file.relative_to(krunkit)), mode=mode)
     utilities = output / 'utilities/install'
     for file, mode in runpy.run_path(str(SUPPORT / 'utilities.py'))['install_entries'](utilities, development=development):
         target = str(file.relative_to(utilities))

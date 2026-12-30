@@ -65,7 +65,7 @@ SCAN = 'EFI/DARWIN/scan'   # on the ESP: what an update needs of the installed s
 MARKER = 'scratch.json'   # in the scratch filesystem: the geometry and macOS build it was made for
 READ = 256 << 10
 CONNECTIONS, PIECE = 8, 4 * MIB   # of a release's file: in some networks each connection to GitHub is slow, and only that (#681)
-PREBUILT_BYTES = 14 * MIB   # v0.17.0's four archives: 14.6 MB. The environment has their digests, not their sizes
+PREBUILT_BYTES = 18 * MIB   # v1.1.0's four archives and krunkit: 18.6 MB. The environment has their digests, not their sizes
 BLKZEROOUT = 0x127f
 PUNCH_HOLE = 0x01 | 0x02   # FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
 

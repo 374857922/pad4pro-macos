@@ -244,7 +244,7 @@ The prebuilt archives are seven files, all attached to the Release:
 | File | Content |
 | --- | --- |
 | `erhai-prebuilt-boot.tar.zst` | Stage 0, the board UEFI, the UniXNU boot menu, `Ext4Dxe.efi` and the device tree for the boot image |
-| `erhai-prebuilt-userland.tar.zst` | The graphics driver, command-line tools, Wi‑Fi services, automatic rotation and other userland components (no stock firmware) |
+| `erhai-prebuilt-userland.tar.zst` | The graphics driver, command-line tools, Wi‑Fi services, automatic rotation, the virtual machine tool and other userland components (no stock firmware) |
 | `erhai-prebuilt-kernel.tar.zst` | The self-built XNU kernel and the unlinked object files of this project's drivers |
 | `erhai-prebuilt-host-tools.tar.zst` | Statically linked APFS tools and the APFS kernel module for the helper virtual machine that assembles the system disk |
 | `prebuilt-manifest.json` | The version, the build container and each component's version identifier |
@@ -741,7 +741,7 @@ Every other input goes into the directory given by `--inputs`; the build downloa
 
 For an SDK, only `SDKSettings.json` is checked, against `settings_sha256` in the lock file, not the whole SDK.
 
-For an offline build, put the other pinned files into the input directory under their `filename`; the three LLVM source archives TurnipMetal uses go there under the names in their download URLs: `llvm-21.1.8.src.tar.xz`, `cmake-21.1.8.src.tar.xz` and `third-party-21.1.8.src.tar.xz`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `TurnipMetal` and `mesa`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
+For an offline build, put the other pinned files into the input directory under their `filename`; the three LLVM source archives TurnipMetal uses go there under the names in their download URLs: `llvm-21.1.8.src.tar.xz`, `cmake-21.1.8.src.tar.xz` and `third-party-21.1.8.src.tar.xz`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `TurnipMetal`, `mesa`, `krunkit`, `libkrun` and `edk2`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names. The crates of krunkit and libkrun are Cargo's to fetch, into `krunkit/cargo/` of the output directory; offline, copy that directory from an output directory that has it.
 
 ### Apple SDKs on Linux
 
@@ -782,7 +782,7 @@ The tablet needs Python 3, `lsblk` and SSH access; compressed firmware is unpack
 | `volumes` | The system disk and the project image |
 | `desktop` | The complete desktop: graphics, tools, system disk, kernel collection and boot payload |
 | `graphics` | The Metal driver `graphics/TurnipMetal.bundle`, the GPU firmware loader and the probe |
-| `utilities`, `wifi`, `rotate`, `torch`, `virt`, `dp`, `camera` | Single userland components or driver groups, for debugging |
+| `utilities`, `wifi`, `rotate`, `krunkit`, `torch`, `virt`, `dp`, `camera` | Single userland components or driver groups, for debugging |
 | `prebuilt` | The prebuilt archives; see [Prebuilt archives](#prebuilt-archives) |
 
 Use a new output directory after changing the toolchain, the kernel headers or the recipe.
@@ -857,6 +857,8 @@ tools/build graphics --turnipmetal /path/to/TurnipMetal --inputs /path/to/inputs
 `--turnipmetal` works with every target: the GPU's kernel extension and the display driver take sources from there as well. When it is right, commit it in TurnipMetal first, then change the pinned commit.
 
 `graphics`, `utilities` and `rotate` all link arm64e Mach-O in the build container with `ld64` and `apple-libtapi` and sign with `rcodesign`. [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) in `utilities` is not compiled here: it is the release pinned in `pins/erhaistatus.lock.toml`, re-signed with `rcodesign` to add the Accessibility entitlement.
+
+`krunkit` builds the [virtual machine tool](../userland/virt/README.en.md): it takes the sources and the Rust toolchain that `pins/krunkit.lock.toml` pins and the crates the two `Cargo.lock` files list (about 210 MB to download the first time), applies the patches in `userland/virt/patches/`, and compiles the UEFI firmware, `libkrun` and `krunkit` offline in the build container.
 
 ### Kernel source
 

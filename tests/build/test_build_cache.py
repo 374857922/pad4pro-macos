@@ -451,11 +451,11 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         header.write_text('2\n')
         self.assertTrue(all(new != old for new, old in zip(versions(), before)))
 
-    def test_desktop_recipe_changes_invalidate_utilities_and_rotate(self):
+    def test_desktop_recipe_changes_invalidate_userland(self):
         repo = cloned_repo(self.root, ['tools'])
         versions = {
             name: runpy.run_path(str(repo / f'tools/build-support/{name}.py'))['version']
-            for name in ('utilities', 'rotate')
+            for name in ('utilities', 'rotate', 'krunkit')
         }
         before = {name: version() for name, version in versions.items()}
         for name in versions:
@@ -900,6 +900,26 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         source.write_text(source.read_text() + '\n')
         self.assertNotEqual(rot['version'](), r0)
 
+        # krunkit tracks the library and the patches libkrun and its firmware are built with.
+        krunkit = runpy.run_path(str(repo / 'tools/build-support/krunkit.py'))['version']
+        for source in (repo / 'userland/virt/gunyah/src/lib.rs', *sorted((repo / 'userland/virt/patches').glob('*/*.patch'))):
+            before = krunkit()
+            source.write_text(source.read_text() + '\n')
+            self.assertNotEqual(krunkit(), before, source.name)
+
+    def test_a_program_names_only_moved_files_that_keep_a_link(self):
+        relocate = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))['relocate']
+        program = self.root / 'program'
+        for named, link in (('usr/local/lib/library.dylib', True), ('usr/local/libexec/helper', False)):
+            program.write_bytes(b'\xcf\xfa\xed\xfe/' + named.encode())
+            files = [dict(source=str(program), path=path, volume='Project', mode=0o755) for path in ('usr/local/bin/program', named)]
+            with self.subTest(named):
+                if link:
+                    relocate(files, self.root / 'work')
+                    self.assertEqual([f['path'] for f in files if f['volume'] == 'Data'], ['usr/local/bin/program', named])
+                else:
+                    self.assertRaisesRegex(ValueError, 'change its source', relocate, files, self.root / 'work')
+
     def test_wifi_firmware_of_each_model(self):
         wifi = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
         base = {f['name']: f for f in wifi['firmware']()}
@@ -1112,9 +1132,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
         # LaunchAgent plist is staged into the Project volume and invalidates project_cache_key.
         fake_out = self.root / 'desk-out'
-        for sub in ('wifi/install', 'rotate/install', 'utilities/install', 'graphics/TurnipMetal.bundle'):
+        for sub in ('wifi/install', 'rotate/install', 'krunkit/install', 'utilities/install', 'graphics/TurnipMetal.bundle'):
             (fake_out / sub).mkdir(parents=True)
-        for mod_name, sub in (('wifi.py', 'wifi/install'), ('rotate.py', 'rotate/install')):
+        for mod_name, sub in (('wifi.py', 'wifi/install'), ('rotate.py', 'rotate/install'), ('krunkit.py', 'krunkit/install')):
             for entry_path, _ in runpy.run_path(str(repo / 'tools/build-support' / mod_name))['install_entries'](fake_out / sub):
                 entry_path.parent.mkdir(parents=True, exist_ok=True)
                 entry_path.write_bytes(b'stub')
@@ -1132,6 +1152,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertNotIn('opt/erhai/libexec/erhai-offline-services', staged)
         self.assertNotIn('erhai-offline-services', prof0.read_text())
         self.assertNotIn('com.apple.security.cryptexd', prof0.read_text())
+        self.assertEqual({path: f['mode'] for path, f in staged.items() if 'krun' in path.lower() and f['volume'] == 'Project'},
+                         {'opt/erhai/bin/krunkit': 0o755, 'opt/erhai/lib/libkrun.1.dylib': 0o755,
+                          'opt/erhai/share/krunkit/KRUN_EFI.silent.fd': 0o644})
         pk0 = vol_mod['project_cache_key'](desk_mod['_recipe_volume_digests'](prof0)['Project'], tools_lock)
         plist.write_text(orig_plist + '<!-- changed -->\n')
         with patch.dict(os.environ, {'PROJECT_REVISION': '000000000000'}):

@@ -4,6 +4,7 @@
 template it adds to the Data volume, and for the preferences of image/system-settings."""
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'image/project-links.sh'
 SETTINGS = SCRIPT.with_name('system-settings')
+DESKTOP = SCRIPT.parents[1] / 'tools/build-support/desktop.py'
 
 # launchd's domains: system, and gui/<uid> for each uid listed in $STATE/sessions (an account logged in).
 LAUNCHCTL = r'''#!/bin/sh
@@ -101,7 +103,7 @@ def run(listed, applied=None, overrides=(), uids=(), sessions=(), files=None, ru
                          ('/private/var/db/.AppleSetupDone', tmp / 'relocated'),
                          ('/Library/Managed Preferences', tmp / 'managed'), ('/usr/bin/chflags uchg', 'chmod a-w'),
                          ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
-                         ('"$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*', ''),
+                         ('"$root"/usr/local/bin/* "$root"/usr/local/lib/* "$root"/usr/local/share/*/* "$root"/Applications/*', ''),
                          ('/Users/*', f'{tmp}/Users/*'), ('/usr/bin/stat -f %u', 'basename')]:
             assert str(old) in text, old
             text = text.replace(str(old), str(new))
@@ -181,7 +183,7 @@ def boot(tmp, build):
                      ('/System/Library/Templates/Data', tmp / 'template'), ('/System/Volumes/Data', tmp / 'data'),
                      ('/private/var/db/erhai-data-template', tmp / 'stamp'), ('/usr/share/firmlinks', tmp / 'firmlinks'),
                      ('/opt/erhai/share/disabled-jobs', tmp / 'jobs'), ('/private/var/db/erhai-disabled-jobs', tmp / 'applied'),
-                     ('"$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/*', '')]:
+                     ('"$root"/usr/local/bin/* "$root"/usr/local/lib/* "$root"/usr/local/share/*/* "$root"/Applications/*', '')]:
         assert str(old) in text, old
         text = text.replace(str(old), str(new))
     for tool in ('/usr/bin/grep', '/usr/bin/find', '/usr/bin/sort', '/usr/bin/readlink', '/usr/bin/sed', '/usr/bin/tr', '/bin/cat',
@@ -244,16 +246,20 @@ class Links(unittest.TestCase):
     def test_links_follow_the_list_and_a_program_that_is_gone_loses_its_own(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'root'
-            keyboard, gone, mine = (root / 'Library/Input Methods' / name for name in ('Ours.app', 'Gone.app', 'Mine.app'))
+            keyboard, mine = (root / 'Library/Input Methods' / name for name in ('Ours.app', 'Mine.app'))
+            gone = [root / old / ('gone/file' if old == 'usr/local/share/' else 'gone')
+                    for old, _, link in runpy.run_path(str(DESKTOP))['RELOCATED'] if link and old != 'Library/Displays/']
             tree(root, {'opt/erhai/Applications/Ours.app/x': '', 'Library/Input Methods/Mine.app/x': 'the user\'s'})
-            gone.symlink_to('/opt/erhai/Applications/Gone.app')
+            for link in gone:
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to('/opt/erhai/gone')
             (Path(tmp) / 'list').write_text('Library/Input Methods/Ours.app\topt/erhai/Applications/Ours.app\n')
             text = SCRIPT.read_text()
             for tool in ('/usr/bin/readlink', '/usr/bin/dirname', '/bin/mkdir', '/bin/ln', '/bin/rm'):
                 text = text.replace(tool, shutil.which(Path(tool).name))
             subprocess.run(['sh', '-c', text, 'project-links', f'{tmp}/list', str(root)], check=True, capture_output=True)
             self.assertEqual(str(keyboard.readlink()), '/opt/erhai/Applications/Ours.app')
-            self.assertFalse(gone.is_symlink())
+            self.assertEqual([link for link in gone if link.is_symlink()], [])
             self.assertTrue((mine / 'x').is_file())
 
 
