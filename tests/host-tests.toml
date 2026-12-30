@@ -8,7 +8,7 @@
 # Every C, C++ or Objective-C source with a main() in a tests directory is named in a run or in a script it starts.
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
 # Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
-# llvm qemu-user.
+# g++-aarch64-linux-gnu llvm qemu-user.
 
 [[test]]
 name = "read-only-syscfg"
@@ -392,6 +392,17 @@ grep -q 'options = isTap ? kIOMapReadOnly : 0' "$d"
 test "$(grep -c '"is running", runningForHal()' "$d")" = 3
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio drivers/soc/audio/tests/input_tap.cpp -o "$OUT/t"
 "$OUT/t"
+'''
+
+[[test]]
+name = "audio-capture-hardware"
+paths = ["drivers/soc/audio-input/", "drivers/soc/audio/Hardware.h", "boards/erhai/board.toml"]
+run = '''
+python3 drivers/soc/audio-input/board-header.py boards/erhai/board.toml "$OUT/ErhaiMicBoard.h"
+mkdir "$OUT/IOKit" "$OUT/kern"
+touch "$OUT"/IOKit/{IOLib,IODeviceMemory,IOMemoryDescriptor,IOService}.h "$OUT/kern/clock.h"
+aarch64-linux-gnu-g++ -std=c++20 -O1 -Wall -Wextra -Werror -static -I"$OUT" -Idrivers/common/include drivers/soc/audio-input/tests/capture_hardware.cpp -o "$OUT/t"
+qemu-aarch64 "$OUT/t"
 '''
 
 [[test]]
