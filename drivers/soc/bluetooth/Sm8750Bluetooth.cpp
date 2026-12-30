@@ -1133,7 +1133,6 @@ void Sm8750Bluetooth::pump()
       fObserved = p.rawHave;
       if (failed || fRxDecoder.lost()) {
         note("bt-path1: the controller %s; the radio goes down", failed ? "says that it failed" : "sent what is no packet");
-        noteTraffic();
         tearDownRadio(EIO);
         return false;
       }
@@ -1180,7 +1179,6 @@ void Sm8750Bluetooth::pump()
       if (rc == kBtCancelled) break;                   // the frame goes after the sleep
       if (rc) {
         note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
-        noteTraffic();
         tearDownRadio(EIO);
         return;
       }
@@ -1446,6 +1444,7 @@ void Sm8750Bluetooth::run()
 void Sm8750Bluetooth::tearDownRadio(int err)
 {
   fUartIrq.mask(true);
+  if (err == EIO) noteTraffic();   // the link failed; a system sleep ends it with ENETDOWN
   safeOff(gB, gHw, bringupOptions(4, false));
   gB.port.raw = nullptr;
   gB.port.rawHave = 0;
