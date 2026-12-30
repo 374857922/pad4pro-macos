@@ -533,9 +533,21 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
         board_path.write_text(original)
         base_digests = recipe_digests()
-        modes = plistlib.loads((self.root / 'display-override.plist').read_bytes())['scale-resolutions']
+        override = plistlib.loads((self.root / 'display-override.plist').read_bytes())
+        modes = override['scale-resolutions']
         self.assertEqual([struct.unpack('>II', m) for m in modes],
                          [(3816, 2700), (3392, 2400), (2968, 2100), (2544, 1800), (2120, 1500)])
+        self.assertEqual((override['DisplayRedPointX'], override['DisplayRedPointY']), (0.680, 0.320))
+        self.assertEqual((override['DisplayGreenPointX'], override['DisplayGreenPointY']), (0.265, 0.690))
+        self.assertEqual((override['DisplayBluePointX'], override['DisplayBluePointY']), (0.150, 0.060))
+        self.assertEqual((override['DisplayWhitePointX'], override['DisplayWhitePointY']), (0.3127, 0.3290))
+        board_path.write_text(original.replace('red = [0.680, 0.320]', 'red = [0.679, 0.320]'))
+        s = snap()
+        digests = recipe_digests()
+        self.assertEqual(plistlib.loads((self.root / 'display-override.plist').read_bytes())['DisplayRedPointX'], 0.679)
+        self.assertNotEqual(s['display'], base['display'])
+        self.assertNotEqual(digests['Project'], base_digests['Project'])
+        self.assertEqual(digests['Data'], base_digests['Data'])
         board_path.write_text(original.replace('[1908, 1350], ', ''))
         s = snap()
         digests = recipe_digests()
