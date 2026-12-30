@@ -1376,7 +1376,9 @@ struct TestOps {
     const auto &f=frames[slot];
     CHECK(f.bytes==payload.size() && f.stride*f.height==f.bytes && f.bayer==kSm8750CameraBGGR && f.black==64 && f.turn==2);
     CHECK(f.sensor==result.which->position && f.lineNs==(f.sensor==kSm8750CameraRear ? 10416u : 13333u));
-    CHECK(sm8750Raw10(payload.data(),0)>f.black);
+    uint32_t pixels[4];
+    sm8750Raw10Group(payload.data(),pixels);
+    CHECK(pixels[0]>f.black);
     CHECK(releaseLease(state,frames,{kSm8750CameraLiveVersion,slot,seq}));
     ++liveFrames;
     if (liveFrameDelayUs && (!liveFrameDelayAt || liveFrames == liveFrameDelayAt)) udelay(liveFrameDelayUs);

@@ -38,14 +38,6 @@ static inline void sm8750Raw10Group(const uint8_t *g, uint32_t out[4])
   out[3] = ((uint32_t)g[3] << 2) | ((lo >> 6) & 3u);
 }
 
-// One 10-bit pixel of a MIPI-packed RAW10 line.
-static inline uint32_t sm8750Raw10(const uint8_t *line, uint32_t x)
-{
-  const uint8_t *g = line + (size_t)(x / 4) * 5;
-  const uint32_t k = x & 3u;
-  return (uint32_t)g[k] << 2 | ((uint32_t)(g[4] >> (2 * k)) & 3u);
-}
-
 // Bayer site phase at row y, column x (Sm8750CameraABI.h: 0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR):
 // 0 = R, 1 = G on R-row, 2 = G on B-row, 3 = B.
 static inline uint32_t sm8750BayerPhase(uint32_t bayer, uint32_t y, uint32_t x)
