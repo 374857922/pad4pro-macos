@@ -48,7 +48,7 @@ is described above and in `DpuCold.h`.
 | `DpuAhbVote.h` | portable: `sm8750-dpu-ahb-vote`, the GCC display AHB branch's enable / hardware gating under the GCC vote lock, and its undo |
 | `DpuHw.h` | the facts, each with its source, including the blocks level 1 does not read |
 | `DpuSmmu.h` | portable (B1b): the DPU's SMMU bank in place: geometry and plan (stage 1 or 2 from the bank), the table and windows, the enable and its exact undo, the TLB sync, the window slots |
-| `DpuFlip.h` | portable (B1b): the flip path from the survey, program and latch, the ladder steps and their revert, the `Sm8750DpuFlip` service, the rate-limited log |
+| `DpuFlip.h` | portable (B1b): the flip path from the survey, program and latch, the ladder steps and their revert, the `Sm8750DpuFlip` service |
 | `DpuFlip.cpp`, `DpuFlipKernel.h` | B1b's kernel side: MMIO and SMMU pages, SPI 83, table and surface memory, cache cleans, the test pattern, the watch, the boot arguments |
 | `Sm8750DpuFlipClient.h` | the `Sm8750DpuFlip` request NativeGopDisplay sends (header only, no link dependency) |
 | `tests/dpu_host.cpp` | host tests of level 1 against register models (the gate, what is and is never loaded, decoders, verdicts, SMMU, walk) |

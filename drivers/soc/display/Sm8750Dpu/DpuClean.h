@@ -8,7 +8,6 @@ constexpr uint32_t kSurfaceWriteCombined = 0x400;   // IOSurface's requested mod
 
 enum class CleanReason : unsigned {
   eligible,
-  forced,
   handoff,
   unknownMode,
   mode,
@@ -20,7 +19,7 @@ enum class CleanReason : unsigned {
 
 inline const char *cleanReasonName(CleanReason reason)
 {
-  constexpr const char *names[] = {"eligible", "forced", "handoff", "unknown-mode", "mode", "attrs", "backing", "init-clean"};
+  constexpr const char *names[] = {"eligible", "handoff", "unknown-mode", "mode", "attrs", "backing", "init-clean"};
   static_assert(sizeof names / sizeof names[0] == unsigned(CleanReason::count));
   return names[unsigned(reason)];
 }

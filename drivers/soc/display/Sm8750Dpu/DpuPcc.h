@@ -18,9 +18,8 @@
 //     open-source night-light tools wrote (GammaThingy's data[j + 0x001/0x102/0x203]); fitted only with sm8750-dpu-pcc=2. Three
 //     ramps that are scaled copies of each other are a PCC diagonal exactly (scale of the brightest channel = 1.0).
 // The matrix is linear light (a display pipeline applies it between de-gamma and re-gamma) and the PCC works on the encoded values:
-// encode() converts it (sm8750-dpu-pcc-encode=0: as sent). B1d clamps negative coefficients to 0 unless
-// sm8750-dpu-pcc-negative=1. M4 uses 18-bit two's complement by default. encode() is exact for greys only: location 9's matrix goes to
-// the pipes' UCSC instead (DpuUcsc.h).
+// encode() converts it, exactly for greys only: location 9's matrix goes to the pipes' UCSC instead (DpuUcsc.h). Negative coefficients
+// are clamped to 0 here, and 18-bit two's complement in Night Shift's correction.
 #pragma once
 #include "DpuSlices.h"
 
@@ -51,7 +50,6 @@ inline bool isDiagonal(const Matrix &a, int32_t slack = kOne / 256)
 inline bool isIdentity(const Matrix &a) { return same(a, identity()); }
 inline Matrix diagonal(int32_t r, int32_t g, int32_t b) { return Matrix{{{r, 0, 0}, {0, g, 0}, {0, 0, b}}}; }
 inline int32_t milli(int32_t q16) { return int32_t((int64_t(q16) * 1000 + (q16 >= 0 ? kOne / 2 : -kOne / 2)) / kOne); }
-inline int32_t fromMilli(int32_t m) { return int32_t((int64_t(m) * kOne + (m >= 0 ? 500 : -500)) / 1000); }
 
 // ------------------------------------------------------------------------------------------------- macOS's fixed matrix
 constexpr uint64_t kS3132Limit = 4ull << 32;   // +-4.0, the PCC's range
@@ -361,12 +359,12 @@ class State {
       if ((set_ >> f) & 1u) r = multiply(slots_[f], r);
     return r;
   }
-  // What the PCC gets: the functions' product (encoded, unless encodeLinear is off) times the gamma diagonal.
-  Matrix pcc(bool encodeLinear, bool *approximate) const
+  // What the PCC gets: the functions' product, encoded, times the gamma diagonal.
+  Matrix pcc(bool *approximate) const
   {
     const Matrix l = linear();
-    *approximate = encodeLinear ? !isDiagonal(l, 0) : !isIdentity(l);
-    return multiply(gamma_, encodeLinear ? encode(l) : l);
+    *approximate = !isDiagonal(l, 0);
+    return multiply(gamma_, encode(l));
   }
   unsigned functions() const { return set_; }
 

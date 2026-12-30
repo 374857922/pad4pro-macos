@@ -220,17 +220,16 @@ struct Pair {
     bootState(dpu, 3);
     Survey s;
     survey(s, [&](uint64_t pa) { return dpu.rd(pa); });
-    const SmmuSurvey m = surveySmmu(2, [&](uint32_t off) { return smmu.rd(off); });
+    const SmmuSurvey m = surveySmmu([&](uint32_t off) { return smmu.rd(off); });
     panel.pages = list.data();
     out.pages = list1.data();
     panel.cfg.level = 4;
-    out.cfg.summaryS = panel.cfg.summaryS = 0;
     ext.onVsyncIrq = [this] {
       if (!out.vblank.onVsyncIrq()) return false;
       out.irqEnable(out.intrEn &= ~ExternalOutput::kVsync);
       return true;
     };
-    if (ready) CHECK(panel.ladder(s, m, false) && panel.state == State::ready);
+    if (ready) CHECK(panel.ladder(s, m) && panel.state == State::ready);
     if (ready && external) {
       tables.pa = 0x8c3000000ull;
       tables.alloc(size_t(sm::kExternalTablePages) * 512);

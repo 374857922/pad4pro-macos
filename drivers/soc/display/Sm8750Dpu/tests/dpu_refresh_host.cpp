@@ -228,14 +228,6 @@ static void testArgs()
               return true;
             }
           return false;
-        },
-        [&](const char *name, char *out, int size) {
-          for (auto &kv : set)
-            if (!std::strcmp(kv.first, name)) {
-              std::snprintf(out, size_t(size), "%s", kv.second);
-              return true;
-            }
-          return false;
         });
   };
   CHECK(!args({{"sm8750-dpu", "2"}, {"sm8750-dpu-refresh", "auto"}, {"sm8750-dpu-modes", "144"}}).wanted());

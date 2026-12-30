@@ -313,7 +313,6 @@ struct HostHw {
     if (++misses >= 3) irqDead = true;
   }
   void irqDelivered() { misses = 0; }
-  uint64_t irqCount() const { return handled + strays; }
   uint32_t takeIrqBits()
   {
     const uint32_t b = sticky;
@@ -423,16 +422,16 @@ struct Rig {
     dpu.smmu = &smmu;
     bootState(dpu, variant);
     survey(s, [&](uint64_t pa) { return dpu.rd(pa); });
-    m = surveySmmu(2, [&](uint32_t off) { return smmu.rd(off); });
+    m = surveySmmu([&](uint32_t off) { return smmu.rd(off); });
     smmu.writes.clear();
     dpu.writes.clear();
     f.cfg.holdMs = 100;
     f.cfg.minuteMs = 1000;
   }
-  bool ready(bool identity = false)
+  bool ready()
   {
     f.cfg.level = 4;
-    return f.ladder(s, m, identity) && f.state == State::ready;
+    return f.ladder(s, m) && f.state == State::ready;
   }
   void letGo()
   {
@@ -454,7 +453,6 @@ static Sm8750DpuFlipRequest req(FakeSurface *surface, uint64_t row = 13568, uint
   r.width = 3392;
   r.height = 2400;
   r.format = format;
-  r.copyUs = 39000;
   return r;
 }
 

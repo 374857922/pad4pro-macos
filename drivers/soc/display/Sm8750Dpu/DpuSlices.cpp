@@ -7,9 +7,6 @@
 // functions below only record a request and wake it.
 //   sm8750-dpu-pcc=1|2                    1: the PCC as found (the identity, normally) written once at the start, then macOS's colour
 //                                        matrices (NativeGopDisplay forwards swap_set_color_matrix); 2: also its gamma tables, fitted
-//   sm8750-dpu-pcc-encode=0               matrices as macOS sends them (default: from linear light to the encoded values)
-//   sm8750-dpu-pcc-negative=1             negative coefficients as two's complement S3.15 (default: clamped to 0)
-//   sm8750-dpu-pcc-test=R,G,B             a diagonal in thousandths written as the PCC's values after the start (e.g. 1000,1000,500)
 //   native-gop-display-night-shift=1      the location-9 matrix in the panel pipes' UCSC, the correction in the DSPPs' PCC
 // Platform functions (IOService::callPlatformFunction on the Sm8750Dpu service, registered when a slice is on; no link dependency):
 //   "Sm8750DpuColorMatrix"   p1 = the 72 bytes of an IOMFBColorFixedMatrix (9 uint64_t), p2 = its IOMFBColorMatrixFunction, p3 = the
@@ -81,7 +78,7 @@ bool gArgsRead;
 void readSliceArgs()
 {
   if (gArgsRead) return;
-  gA = readStartupArgs(PE_parse_boot_argn, PE_parse_boot_arg_str);
+  gA = readStartupArgs(PE_parse_boot_argn);
   if (kPanelCommand) gA.pcc = 0;   // the colour goes through Night Shift's transaction, under the flips' lock
   if (gA.level >= 2) gA.ahbVote = 1;
   gArgsRead = true;
@@ -277,7 +274,7 @@ void logMatrix(const char *what, const pcc::Matrix &m)
 
 bool pccApply(const pcc::Matrix &m, const char *why)
 {
-  const pcc::Apply a = pcc::apply(gIo, gPath, m, gA.pccNegative != 0);
+  const pcc::Apply a = pcc::apply(gIo, gPath, m, false);
   ++gPccApplies;
   if (a.ok) {
     gPccLast = m;
@@ -304,7 +301,7 @@ bool pccApply(const pcc::Matrix &m, const char *why)
 pcc::Matrix pccWanted(bool *approximate)
 {
   IOLockLock(gLock);
-  const pcc::Matrix user = gS.color.pcc(gA.pccEncode != 0, approximate);
+  const pcc::Matrix user = gS.color.pcc(approximate);
   gS.colorDirty = false;
   IOLockUnlock(gLock);
   return pcc::multiply(gPccBase, user);
@@ -338,30 +335,21 @@ void pccStart()
     return;
   }
   gPccBase = found[first];
-  note("pcc: sm8750-dpu-pcc=%u, dspp mask %x (LMs %02x), found %s%s; encode %s, negative %s; macOS's matrices go %s it",
+  note("pcc: sm8750-dpu-pcc=%u, dspp mask %x (LMs %02x), found %s%s; macOS's matrices go %s it",
        gA.pcc, gPath.dspps, gPath.lms, enabled[first] ? "on" : "off", enabled[first] && !pcc::isIdentity(gPccBase) ? " (not the identity: kept as the base)" : "",
-       gA.pccEncode ? "linear light to the encoded space" : "as sent", gA.pccNegative ? "two's complement" : "clamped to 0",
        pcc::isIdentity(gPccBase) ? "in place of" : "before");
   logMatrix("base", gPccBase);
-  if (!pccApply(gPccBase, pcc::isIdentity(gPccBase) ? "the identity (no visible change)" : "the found matrix again (no visible change)"))
-    return;
-  if (gA.pccTest) {
-    const pcc::Matrix t = pcc::multiply(gPccBase, pcc::diagonal(pcc::fromMilli(gA.pccTestMilli[0]), pcc::fromMilli(gA.pccTestMilli[1]),
-                                                                 pcc::fromMilli(gA.pccTestMilli[2])));
-    logMatrix("test (sm8750-dpu-pcc-test)", t);
-    pccApply(t, "the test diagonal");
-  }
+  pccApply(gPccBase, pcc::isIdentity(gPccBase) ? "the identity (no visible change)" : "the found matrix again (no visible change)");
 }
 
-void pccUpdate(bool force, const char *why)
+void pccUpdate(const char *why)
 {
   if (gPccBroken || gAsleep) return;
   bool approximate = false;
   const pcc::Matrix m = pccWanted(&approximate);
-  if (!force && gPccLastValid && pcc::same(m, gPccLast)) return;
+  if (gPccLastValid && pcc::same(m, gPccLast)) return;
   if (approximate)
-    note("pcc: the matrix is %s (an approximation)",
-         gA.pccEncode ? "not a diagonal: exact for greys only" : "applied to the encoded values as sent");
+    note("pcc: the matrix is not a diagonal: exact for greys only (an approximation)");
   logMatrix(why, m);
   pccApply(m, why);
 }
@@ -555,7 +543,7 @@ void serve()
     if (want >= 0) panelOk = want ? panelWake() : gAsleep || panelSleep();
     lightUpdate();
 #endif
-    if (colorDirty && gA.pcc && displayPowered()) pccUpdate(false, "macOS's matrices");
+    if (colorDirty && gA.pcc && displayPowered()) pccUpdate("macOS's matrices");
     if (gA.nightShift && displayPowered()) {
       const bool replayWake = (want == 1 && panelOk) || displayWake;
       if (replayWake || modeSet || nightShiftDirty)

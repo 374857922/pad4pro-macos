@@ -22,6 +22,7 @@
 using namespace sm8750dpu;
 using namespace sm8750dpu::pcc;
 static int failures;
+static int32_t fromMilli(int32_t m) { return int32_t((int64_t(m) * kOne + (m >= 0 ? 500 : -500)) / 1000); }
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
 static uint64_t s3132(double v)   // two's complement
@@ -617,24 +618,24 @@ static void testState()
 {
   State s;
   bool approximate = true;
-  CHECK(isIdentity(s.linear()) && isIdentity(s.pcc(true, &approximate)) && !approximate);
+  CHECK(isIdentity(s.linear()) && isIdentity(s.pcc(&approximate)) && !approximate);
   CHECK(s.setMatrix(2, diagonal(kOne, fromMilli(730), fromMilli(450))));   // Night Shift (say)
   Matrix filter = identity();
   filter.m[1][1] = kOne / 2;
   CHECK(s.setMatrix(5, filter) && s.functions() == ((1u << 2) | (1u << 5)));
   CHECK(std::abs(milli(s.linear().m[1][1]) - 365) <= 1 && milli(s.linear().m[2][2]) == 450);
-  const Matrix pc = s.pcc(true, &approximate);
+  const Matrix pc = s.pcc(&approximate);
   CHECK(!approximate && std::abs(milli(pc.m[1][1]) - 633) <= 1);   // 0.365 ^ (1 / 2.2)
   CHECK(s.setMatrix(5, identity()) && s.functions() == (1u << 2));
   CHECK(!s.setMatrix(16, filter));
   Matrix grey{{{kOne / 3, kOne / 3, kOne / 3}, {kOne / 3, kOne / 3, kOne / 3}, {kOne / 3, kOne / 3, kOne / 3}}};
   s.setMatrix(7, grey);
-  s.pcc(true, &approximate);
+  s.pcc(&approximate);
   CHECK(approximate);
   s.setMatrix(7, identity());
   s.setMatrix(2, identity());
   s.setGamma(diagonal(kOne, fromMilli(800), fromMilli(500)));
-  const Matrix g = s.pcc(true, &approximate);
+  const Matrix g = s.pcc(&approximate);
   CHECK(!approximate && milli(g.m[1][1]) == 800 && milli(g.m[2][2]) == 500);   // the gamma fit is encoded already
 }
 

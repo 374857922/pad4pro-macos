@@ -22,7 +22,7 @@
 
 #define kSm8750DpuServiceClass "Sm8750Dpu"
 #define kSm8750DpuFlipFunction "Sm8750DpuFlip"
-#define kSm8750DpuFlipVersion 8u
+#define kSm8750DpuFlipVersion 9u
 
 // The output every request names: the panel, or the display on the USB-C port (Sm8750DpuOutput.h starts and stops it). A board without
 // [display.external] has only the first.
@@ -140,14 +140,12 @@ struct Sm8750DpuFlipRequest {
   uint32_t flagsRowBytes;     // 0: plain rows
   uint32_t format;            // the IOSurface pixel format, e.g. 'BGRA'
   uint32_t planes;            // its plane count (0 or 1 for 'BGRA')
-  uint32_t copyUs;            // the caller's mean copy time so far (0: unknown): what a flip saves, for Sm8750Dpu's log
   // Full-panel source ROI; zero width/height keeps the legacy native request.
   uint32_t sourceX, sourceY, sourceWidth, sourceHeight;
   Sm8750DpuCursorRequest cursor;
   // out
   uint32_t result;            // Sm8750DpuFlipResult
   uint32_t latchUs;           // flush to latch
-  uint32_t workUs;            // the CPU time of the flip itself (map, clean, program)
   uint32_t latched;           // 1 only after a new target latched synchronously; 0 for a reshow or non-blocking pure cursor move
   uint64_t latchTimeAbs;      // mach_absolute_time() of the hardware vsync IRQ that latched this flip (0 if reshow/non-blocking/polled)
   uint64_t latchSeq;          // hardware vsync sequence number at latch (0 if none)

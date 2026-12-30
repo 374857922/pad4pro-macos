@@ -2420,7 +2420,6 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         }
         request->format = own ? gopcompose::kFormatBGRA : format;
         request->planes = planes;
-        request->copyUs = fCopies ? static_cast<uint32_t>(fCopyNs / fCopies / 1000) : 0;
     }
     if (!keepBase && !surface) {
         request->cursor.op = kSm8750DpuCursorHide;

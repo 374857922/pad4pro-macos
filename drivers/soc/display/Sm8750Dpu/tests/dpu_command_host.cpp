@@ -375,7 +375,6 @@ struct HostHw {
   bool irqLive() const { return attached; }
   void irqMiss() { ++misses; }
   void irqDelivered() {}
-  uint64_t irqCount() const { return gen; }
   uint32_t takeIrqBits() { return std::exchange(sticky, 0u); }
   void vsyncArm() { armed = gen; }
   bool waitVsync(uint32_t us)
@@ -497,8 +496,8 @@ struct Rig {
     if (before) before(*this);
     Survey s;
     survey(s, [&](uint64_t pa) { return phone.rd(pa); });
-    const SmmuSurvey m = surveySmmu(2, [&](uint32_t off) { return smmu.rd(off); });
-    CHECK(f.ladder(s, m, false));
+    const SmmuSurvey m = surveySmmu([&](uint32_t off) { return smmu.rd(off); });
+    CHECK(f.ladder(s, m));
   }
   uint32_t show(FakeSurface *s)
   {

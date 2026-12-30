@@ -7,10 +7,6 @@
 //                         lower for 2 s and back; 3: + the DPU's SMMU bank in place (identity + windows), a test pattern through
 //                         window 0 for 2 s, the fault status after a minute, the bank back as found; 4: the bank in place and the
 //                         flips served to NativeGopDisplay (native-gop-display-flip=1)
-//   sm8750-dpu-flush=MASK  the CTL_FLUSH bits of a flip (default 0: the pipes' own bits)
-//   sm8750-dpu-cadence=S   a "cadence N:" line every S s of flips: latched-flip intervals, the clean, the latch wait (default 0: off)
-//   sm8750-dpu-watch=S     the fault/underrun check while a surface is on the panel (default 10, 0 off; nothing wakes while the boot
-//                         framebuffer is)
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
@@ -297,7 +293,6 @@ class KernelHw {
     }
   }
   void irqDelivered() { gBlock.miss.delivered(); }
-  uint64_t irqCount() const { return gBlock.attached ? gBlock.line.count() : 0; }
   uint32_t takeIrqBits() { return __atomic_exchange_n(&sticky, 0u, __ATOMIC_ACQ_REL); }
   void vsyncArm() { seen = waiter.now(); }
   bool waitVsync(uint32_t us)
@@ -567,31 +562,6 @@ void KernelHw::handler(void *)
   deliver<flip::PanelOutput>(gFlipper, gHw, bits, irqTs);
 }
 
-// The boot loader's table memory for the walk of a bank it translates (sm8750-dpu-smmu=3): pages mapped on demand, read only.
-struct TablePage {
-  uint64_t pa;
-  IOMemoryMap *map;
-};
-TablePage gTablePages[16];
-unsigned gTablePageCount;
-uint64_t tableLoad64(uint64_t pa)
-{
-  if (pa & 7u) return 0;
-  const uint64_t base = pa & ~0xfffull;
-  uintptr_t va = 0;
-  for (unsigned i = 0; i < gTablePageCount && !va; ++i)
-    if (gTablePages[i].pa == base) va = uintptr_t(gTablePages[i].map->getVirtualAddress());
-  if (!va && gTablePageCount < 16) {
-    IOMemoryMap *map = mapIo(base, 0x1000);
-    if (map) {
-      gTablePages[gTablePageCount++] = {base, map};
-      va = uintptr_t(map->getVirtualAddress());
-    }
-  }
-  if (!va) return 0;
-  return uint64_t(rd32(va + uintptr_t(pa & 0xfff))) | uint64_t(rd32(va + uintptr_t(pa & 0xfff) + 4)) << 32;
-}
-
 void publish(const char *what)
 {
   if (!gOwner) return;
@@ -655,11 +625,6 @@ IOLock *flipTransactionLock()
   if (__atomic_compare_exchange_n(&gLock, &lock, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fresh;
   IOLockFree(fresh);
   return lock;
-}
-
-void flipInvalidateCleanEpochs()
-{
-  gFlipper.invalidateCleanEpochs();
 }
 
 uint32_t flipRefresh() { return gFlipper.refresh(); }
@@ -805,7 +770,7 @@ static void externalFlip(Sm8750DpuFlipRequest &r, bool producerComplete)
     if (gExternal.watching() && !before) gWatch.kick();
   } else {
     r.result = kSm8750DpuFlipPaused;
-    r.latchUs = r.workUs = 0;
+    r.latchUs = 0;
     r.latched = 0;
     r.latchTimeAbs = r.latchSeq = 0;
   }
@@ -848,8 +813,6 @@ IOReturn outputFunction(Sm8750DpuOutputRequest *r)
       break;
     case kSm8750DpuOutputStart: {
       if (!gExternal.pages) gExternal.pages = static_cast<uint64_t *>(IOMalloc(smmu::kExternalSurfaces.slotPages() * sizeof(uint64_t)));
-      gExternal.cfg.watchS = gFlipper.cfg.watchS;
-      gExternal.cfg.summaryS = gFlipper.cfg.summaryS;
       gExternalHw.underruns = 0;
       externalBandwidth(r->timing);
       if (!externalHeld() || sm8750_bandwidth_settle() || !gExternal.start(r->timing, kExternalMixer, r->dsc)) {
@@ -899,7 +862,7 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
   }
   if (!__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) {   // not serving: nothing on the panel but the boot framebuffer
     r->result = (r->surface || r->keepBase) ? kSm8750DpuFlipOff : kSm8750DpuFlipShown;
-    r->latchUs = r->workUs = 0;
+    r->latchUs = 0;
     r->latched = 0;
     r->latchTimeAbs = r->latchSeq = 0;
     return true;
@@ -908,7 +871,7 @@ bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *
   IOLockLock(lock);
   if (__atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE)) {
     r->result = kSm8750DpuFlipPaused;
-    r->latchUs = r->workUs = 0;
+    r->latchUs = 0;
     r->latched = 0;
     r->latchTimeAbs = r->latchSeq = 0;
     IOLockUnlock(lock);
@@ -1022,25 +985,6 @@ extern "C" void sm8750_display_input(void)
 
 namespace {
 
-int cleanSkipSysctl(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
-{
-  if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;
-  IOLock *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
-  IOLockLock(lock);
-  int value = !gFlipper.cfg.forceFullClean;
-  IOLockUnlock(lock);
-  const int err = sysctl_handle_int(oid, &value, 0, req);
-  if (err || !req->newptr) return err;
-  if (value != 0 && value != 1) return EINVAL;
-  IOLockLock(lock);
-  gFlipper.cfg.forceFullClean = !value;
-  ++gFlipper.st.cleanPolicyWrites;
-  // Restart epoch qualification even for a slot that is idle during the control.
-  flipInvalidateCleanEpochs();
-  IOLockUnlock(lock);
-  return 0;
-}
-
 // What the registry shows of the flipper, copied under the flip lock.
 struct WatchState {
   flip::Stats st;
@@ -1150,34 +1094,23 @@ int misrSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
   return SYSCTL_OUT(req, out, strlen(out) + 1);
 }
 
-void registerCleanSkipSysctl()
+void registerMisrSysctl()
 {
   static struct sysctl_oid oid;
   oid.oid_parent = &sysctl__machdep_children;
   oid.oid_number = OID_AUTO;
-  oid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  oid.oid_name = "sm8750_dpu_clean_skip";
-  oid.oid_handler = cleanSkipSysctl;
-  oid.oid_fmt = "I";
-  oid.oid_descr = "Sm8750Dpu WC-clean policy (0 full clean, 1 conditional)";
+  oid.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2);
+  oid.oid_name = "sm8750_dpu_misr";
+  oid.oid_handler = misrSysctl;
+  oid.oid_fmt = "A";
+  oid.oid_descr = "Sm8750Dpu's mixers' hardware pixel MISR signatures";
   oid.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&oid);
-
-  static struct sysctl_oid oidMisr;
-  oidMisr.oid_parent = &sysctl__machdep_children;
-  oidMisr.oid_number = OID_AUTO;
-  oidMisr.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  oidMisr.oid_name = "sm8750_dpu_misr";
-  oidMisr.oid_handler = misrSysctl;
-  oidMisr.oid_fmt = "A";
-  oidMisr.oid_descr = "Sm8750Dpu's mixers' hardware pixel MISR signatures";
-  oidMisr.oid_version = SYSCTL_OID_VERSION;
-  sysctl_register_oid(&oidMisr);
 }
 
 }  // namespace
 
-void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t smmuLevel)
+void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m)
 {
   using sm8750irq::bootArg;
   gOwner = owner;
@@ -1185,16 +1118,9 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   cfg.level = bootArg("sm8750-dpu-flip", 1);
   if (cfg.level < 1) cfg.level = 1;
   if (cfg.level > 4) cfg.level = 4;
-  cfg.flush = bootArg("sm8750-dpu-flush", 0);
   cfg.underrun = cfg.level < 4;   // serving counts underruns per frame (DpuFlip.h)
-  cfg.summaryS = bootArg("sm8750-dpu-status", 0) ? 60 : 0;
-  cfg.watchS = bootArg("sm8750-dpu-watch", 10);
-  if (cfg.watchS > 3600) cfg.watchS = 3600;
-  cfg.cadenceS = bootArg("sm8750-dpu-cadence", 0);
-  if (cfg.cadenceS > 3600) cfg.cadenceS = 3600;
   stage(6, "B1b: zero-copy flips (docs/drivers/dpu.md section 8)");
-  note("B1b: sm8750-dpu-flip=%u irq=%u flush=%#x underrun-stops-ladder=%u latch=%u ms watch=%u s smmu=%u cadence=%u s", cfg.level,
-       cfg.irq, cfg.flush, cfg.underrun, cfg.latchMs, cfg.watchS, smmuLevel, cfg.cadenceS);
+  note("B1b: sm8750-dpu-flip=%u irq=%u underrun-stops-ladder=%u latch=%u ms", cfg.level, cfg.irq, cfg.underrun, cfg.latchMs);
   IOMemoryMap *mdss = mapIo(kMdss, kDsi[1] + kDsiBytes - kMdss);
   if (!mdss) {
     stage(-6, "B1b: the MDSS/DPU block does not map");
@@ -1203,7 +1129,6 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   }
   gBlock.mdss = uintptr_t(mdss->getVirtualAddress());
   // The SMMU pages: page 0, and the bank the survey found for stream 0x800 (its page is the only one ever stored to).
-  bool identity = false;
   const SmmuEntry *e = nullptr;
   for (unsigned i = 0; i < m.count && !e; ++i)
     if (smrCovers(m.found[i].smr, kStreamDpu)) e = &m.found[i];
@@ -1218,17 +1143,6 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
     }
     gBlock.smmu0 = uintptr_t(p0->getVirtualAddress());
     gBlock.bank = uintptr_t(pb->getVirtualAddress());
-    if (route(m) == Route::bankOn) {
-      if (smmuLevel >= 3) {
-        unsigned walks = 0;
-        uint64_t bad = 0;
-        identity = flip::splashIdentity(e->bank, tableLoad64, &walks, &bad);
-        if (identity) note("B1b: the boot loader's tables map the boot framebuffer to itself (%u walks)", walks);
-        else note("B1b: the boot loader's tables do NOT map the boot framebuffer to itself (first at iova %#llx, %u walks)", (unsigned long long)bad, walks);
-      } else {
-        note("B1b: the DPU's bank translates (the boot loader's tables): sm8750-dpu-smmu=3 walks them before it is taken over");
-      }
-    }
   }
   IOLock *lock = flipTransactionLock();
   const OSSymbol *symbol = OSSymbol::withCStringNoCopy(kSm8750DpuFlipFunction);
@@ -1241,14 +1155,14 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
   }
   __atomic_store_n(&gSymbol, symbol, __ATOMIC_RELEASE);
   __atomic_store_n(&gVsyncSymbol, vsyncSym, __ATOMIC_RELEASE);
-  if (cfg.level == 4) registerCleanSkipSysctl();   // machdep.sm8750_dpu_clean_skip=0: every flip cleans whole
+  if (cfg.level == 4) registerMisrSysctl();
   gFlipper.pages = static_cast<uint64_t *>(IOMalloc(smmu::kSurfaces.slotPages() * sizeof(uint64_t)));   // kept for the boot
   stage(7, cfg.level == 1 ? "B1b step 1: the boot framebuffer's addresses flushed again"
            : cfg.level == 2 ? "B1b step 2: the boot framebuffer shifted by 64 rows and back"
            : cfg.level == 3 ? "B1b step 3: the DPU's SMMU bank in place and a test pattern"
                             : "B1b step 4: the DPU's SMMU bank in place and flips for NativeGopDisplay");
   IOLockLock(lock);
-  const bool ok = gFlipper.ladder(s, m, identity);
+  const bool ok = gFlipper.ladder(s, m);
   const bool ready = gFlipper.state == flip::State::ready;
 #if !SM8750_DPU_COMMAND_PANEL
   if (ready) {
@@ -1283,7 +1197,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
 #if SM8750_DPU_EXTERNAL
   gPathReady.kick();
 #endif
-  // The watch: every sm8750-dpu-watch s while a surface is on the panel, else asleep until one is (an idle desktop on the boot
+  // The watch: every kWatchMs while a surface is on the panel, else asleep until one is (an idle desktop on the boot
   // framebuffer wakes nothing here).
   for (;;) {
     const uint32_t seen = gWatch.now();   // before the look: a surface shown after it wakes the wait below
@@ -1297,7 +1211,7 @@ void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t sm
 #if SM8750_DPU_EXTERNAL
     watching |= watchExternal();
 #endif
-    gWatch.wait(seen, watching ? cfg.watchS * 1000 : 3600u * 1000);
+    gWatch.wait(seen, watching ? flip::kWatchMs : 3600u * 1000);
   }
 }
 

@@ -20,10 +20,9 @@ namespace sm8750dpu {
 // (drivers/common/log/LogLine.h).
 inline void vlog(const char *fmt, va_list ap) { erhai_log::vlogf("Sm8750Dpu: ", fmt, ap); }
 
-// sm8750-dpu=2: B1b's ladder (sm8750-dpu-flip=N, docs/drivers/dpu.md section 8) on the calling thread, after the survey s and m
-// (smmuLevel: sm8750-dpu-smmu, 3 lets a bank the boot loader translates be walked and taken over). Step 4 does not return while
-// it serves: the thread then watches the surface on the panel (sm8750-dpu-watch) and logs the summaries.
-void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m, uint32_t smmuLevel);
+// sm8750-dpu=2: B1b's ladder (sm8750-dpu-flip=N, docs/drivers/dpu.md section 8) on the calling thread, after the survey s and m.
+// Step 4 does not return while it serves: the thread then watches the surface on the panel.
+void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m);
 
 // Sm8750Dpu::callPlatformFunction: true when name is "Sm8750DpuFlip" (Sm8750DpuFlipClient.h), with *result set.
 bool flipFunction(const OSSymbol *name, void *request, void *handoff, IOReturn *result);
@@ -51,8 +50,7 @@ bool displayPowered();           // for its holder: false for good after a wake 
 
 // Serializes timing and PCC transactions with flips.
 IOLock *flipTransactionLock();
-void flipInvalidateCleanEpochs();   // caller holds flipTransactionLock()
-uint32_t flipRefresh();             // Hz, of the mode the panel was last set to
+uint32_t flipRefresh();   // Hz, of the mode the panel was last set to
 
 // The panel worker calls these as a pair after the flip ladder has finished.
 void flipPanelBegin();

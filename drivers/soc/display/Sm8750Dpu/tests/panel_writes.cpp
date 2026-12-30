@@ -17,7 +17,7 @@ struct PanelWalk {
     r.hw.stores = &stores;
     r.hw.onVsyncIrq = [this] { return r.f.vblank.onVsyncIrq(); };
     r.f.cfg.level = level;
-    r.f.ladder(r.s, r.m, false);
+    r.f.ladder(r.s, r.m);
   }
   void flip(FakeSurface *surface, FakeSurface *cursor = nullptr, int32_t x = 0, int32_t y = 0, void (*more)(Sm8750DpuFlipRequest &) = nullptr)
   {
