@@ -1250,7 +1250,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         bsd_c_patch.write_text(orig_bsd_c)
 
         # Conversely, changing a kernel patch that touches a .h / osfmk / iokit header invalidates display_abi_version() and drivers.
-        hdr_patch = repo / 'kernel/patches/xnu-12377.121.6/local/arm64-align-LLCC-ISLAND1-views-with-llcc-qcom.patch'
+        hdr_patch = repo / 'kernel/patches/xnu-12377.121.6/local/arm64-activate-the-system-cache-and-say-what-keeps-the-SoC-a.patch'
         orig_hdr = hdr_patch.read_text()
         hdr_patch.write_text(orig_hdr + '\n')
         self.assertNotEqual(build_mod['display_abi_version'](), base_display_abi)

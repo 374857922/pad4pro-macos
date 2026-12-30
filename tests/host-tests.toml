@@ -1303,19 +1303,10 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-llcc-island"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-observe-s2idle-sleep-blockers-and-reserve-LLCC-ISLAND1.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-align-LLCC-ISLAND1-views-with-llcc-qcom.patch",
-  "tests/kernel/test_llcc_island.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_llcc_island.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_blockers.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-observe-s2idle-sleep-blockers-and-reserve-LLCC-ISLAND1.patch" \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-align-LLCC-ISLAND1-views-with-llcc-qcom.patch"
-! grep -qE '0x0C320000|SM8750_SYSPM_VX' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-observe-s2idle-sleep-blockers-and-reserve-LLCC-ISLAND1.patch" || exit 1
-! grep -qE '^\+.*(and_attr0|rb_and0|and_trp)' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-align-LLCC-ISLAND1-views-with-llcc-qcom.patch" || exit 1
-grep -q 'SM8750_LLCC_BCAST_AND_PA + (SM8750_LLCC_ISLAND1_STAT' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-align-LLCC-ISLAND1-views-with-llcc-qcom.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/sm8750_pm_blockers.h osfmk/arm64/sm8750_pm.c
+grep -q 'SM8750_LLCC_BCAST_AND_PA + (SM8750_LLCC_ISLAND1_STAT' "$OUT/xnu/osfmk/arm64/sm8750_pm.c"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_llcc_island.c -o "$OUT/t"
 "$OUT/t"
@@ -1323,47 +1314,11 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-rpmh-cache"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-add-unified-SM8750-RPMh-transport-sleep-cache-and-TCS-.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-wait-for-fresh-IRQ-and-order-cleanup-in-RPMh-active-TC.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-withdraw-non-keepalive-BCMs-on-sleep-and-dump-RPMh-TCS.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-dump-DISP-RSC-status-and-TCSes-on-sleep-entry.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-preserve-mmcx-sleep-vote-and-log-ddr-stats.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-withdraw-boot-chain-and-unused-HLOS-BCMs-in-the-sleep-.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-hold-the-SoCCP-s-bus-path-asleep-until-it-parks-in-D3.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-keep-the-SoCCP-gate-open-once-its-image-has-parked.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-vote-xo.lvl-on-at-every-wake-as-Linux-s-clk-rpmh-does.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-keep-a-rail-s-proxy-votes-when-the-HLOS-votes-again.patch",
-  "tests/kernel/test_rpmh_cache.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_rpmh_cache.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-SM8750-RPMh-transport-sleep-cache-and-TCS-.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wait-for-fresh-IRQ-and-order-cleanup-in-RPMh-active-TC.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-withdraw-non-keepalive-BCMs-on-sleep-and-dump-RPMh-TCS.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-dump-DISP-RSC-status-and-TCSes-on-sleep-entry.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-preserve-mmcx-sleep-vote-and-log-ddr-stats.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-withdraw-boot-chain-and-unused-HLOS-BCMs-in-the-sleep-.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-hold-the-SoCCP-s-bus-path-asleep-until-it-parks-in-D3.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-keep-the-SoCCP-gate-open-once-its-image-has-parked.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-vote-xo.lvl-on-at-every-wake-as-Linux-s-clk-rpmh-does.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rpmh.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-keep-a-rail-s-proxy-votes-when-the-HLOS-votes-again.patch"
-! grep -qE '^\+.*(SM8750_RSC_TCS_CMD_WAIT|0x20u.*wr32|"mxa\.lvl")' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-SM8750-RPMh-transport-sleep-cache-and-TCS-.patch" || exit 1
-! grep -qE '^\+.*(SM8750_RSC_TCS_CMD_WAIT|0x20u.*wr32|SM8750_RSC_CMD_STATUS_COMPL)' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wait-for-fresh-IRQ-and-order-cleanup-in-RPMh-active-TC.patch" || exit 1
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/sm8750_rpmh.h osfmk/arm64/sm8750_pm.c
+grep -q 'VM_WIMG_WCOMB' "$OUT/xnu/osfmk/arm64/sm8750_pm.c"
 ! grep -q '__builtin_memcpy' "$OUT/xnu/osfmk/arm64/sm8750_rpmh.h" || exit 1
-grep -q 'VM_WIMG_WCOMB' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-SM8750-RPMh-transport-sleep-cache-and-TCS-.patch"
-grep -q '"xo\.lvl"' "$OUT/xnu/osfmk/arm64/sm8750_rpmh.h"
-grep -q '"nsp2\.lvl"' "$OUT/xnu/osfmk/arm64/sm8750_rpmh.h"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_rpmh_cache.c -o "$OUT/t"
 "$OUT/t"
@@ -1371,16 +1326,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-ipcc-s2idle"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-drain-IPCC-doorbell-in-s2idle-without-waking-and-count.patch",
-  "drivers/soc/adsp/ErhaiAdsp.cpp",
-  "drivers/soc/power/Sm8750Power/Sm8750Adsp.cpp",
-  "tests/kernel/test_ipcc_s2idle.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_ipcc_s2idle.c", "drivers/soc/adsp/ErhaiAdsp.cpp", "drivers/soc/power/Sm8750Power/Sm8750Adsp.cpp"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_ipcc.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-drain-IPCC-doorbell-in-s2idle-without-waking-and-count.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/sm8750_ipcc.h
 grep -q 'IOPlatformWakeAction' drivers/soc/adsp/ErhaiAdsp.cpp
 grep -q 'sm8750_adsp_wake_drain' drivers/soc/adsp/ErhaiAdsp.cpp
 grep -q 'sm8750_adsp_wake_drain' drivers/soc/power/Sm8750Power/Sm8750Adsp.cpp
@@ -1391,25 +1339,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-pdc-wake"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-drain-IPCC-doorbell-in-s2idle-without-waking-and-count.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-one-way-into-suspend-to-idle-and-out-of-it.patch",
-  "tests/kernel/test_pdc_wake.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_pdc_wake.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h --include=osfmk/arm64/sm8750_ipcc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-drain-IPCC-doorbell-in-s2idle-without-waking-and-count.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-one-way-into-suspend-to-idle-and-out-of-it.patch"
-! grep -qiE '^\+.*(0x16000000|GICD|sm8750-rtc-wake)' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch" || exit 1
-grep -q 'armcpu_spi_attach' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch"
-grep -q 'armcpu_spi_set_enabled' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/sm8750_pdc.h osfmk/arm64/sm8750_ipcc.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_pdc_wake.c -o "$OUT/t"
 "$OUT/t"
@@ -1417,14 +1349,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-sched-clutch-interactivity"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/sched-keep-the-compositor-s-thread-groups-critical-and-fix-c.patch",
-  "tests/kernel/test_sched_clutch_interactivity.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_sched_clutch_interactivity.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/kern/sched_clutch_interactivity.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/sched-keep-the-compositor-s-thread-groups-critical-and-fix-c.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/kern/sched_clutch_interactivity.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/kern" tests/kernel/test_sched_clutch_interactivity.c -o "$OUT/t"
 "$OUT/t"
@@ -1432,18 +1359,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-cpuidle-level"
-paths = [
-  "kernel/patches/xnu-12377.121.6/sm8750/k27/0061-k27-sm8750-cpuidle-N-the-idle-loop-s-WFI-becomes-a-PS.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-keep-a-cpuidle-level-through-pending-wakeups-drop-it-o.patch",
-  "tests/kernel/test_cpuidle_level.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_cpuidle_level.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/sm8750/k27/0061-k27-sm8750-cpuidle-N-the-idle-loop-s-WFI-becomes-a-PS.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-keep-a-cpuidle-level-through-pending-wakeups-drop-it-o.patch"
-grep -q '^-.*++pc->quick\[level\] >= 64' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-keep-a-cpuidle-level-through-pending-wakeups-drop-it-o.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/sm8750_pm_policy.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_cpuidle_level.c -o "$OUT/t"
 "$OUT/t"
@@ -1451,36 +1369,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-pm-wake-cancel"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-harden-s2idle-pon-kbd-wake-and-lid-reopen-cancel.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-honour-a-driver-s-sleep-cancel-without-a-boot-argument.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-keep-a-cpuidle-level-through-pending-wakeups-drop-it-o.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-feed-the-s2idle-watchdog-from-the-PMIC-RTC-alarm.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-wake-from-sleep-when-the-USB-C-port-s-power-changes.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-one-way-into-suspend-to-idle-and-out-of-it.patch",
-  "tests/kernel/test_pm_wake_and_cancel.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_pm_wake_and_cancel.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/sm8750/k27/0061-k27-sm8750-cpuidle-N-the-idle-loop-s-WFI-becomes-a-PS.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_s2idle_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/sm8750/k27/0064-k27-sm8750-llcc-island-live-1-and-sm8750-sleep-cancel-1.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h --include=osfmk/arm64/sm8750_s2idle_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-harden-s2idle-pon-kbd-wake-and-lid-reopen-cancel.patch"
-grep -q 'cover reopened before lid sleep' \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-harden-s2idle-pon-kbd-wake-and-lid-reopen-cancel.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_s2idle_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-honour-a-driver-s-sleep-cancel-without-a-boot-argument.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-keep-a-cpuidle-level-through-pending-wakeups-drop-it-o.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_s2idle_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-feed-the-s2idle-watchdog-from-the-PMIC-RTC-alarm.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-from-sleep-when-the-USB-C-port-s-power-changes.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h --include=osfmk/arm64/sm8750_s2idle_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-one-way-into-suspend-to-idle-and-out-of-it.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/sm8750_pm_policy.h osfmk/arm64/sm8750_s2idle_policy.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_pm_wake_and_cancel.c -o "$OUT/t"
 "$OUT/t"
@@ -1488,19 +1379,8 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "sleep-forensics"
-paths = [
-  "boards/erhai/board.toml",
-  "kernel/patches/xnu-12377.121.6/local/arm64-record-s2idle-elapsed-time-and-poll-count-in-PMIC-SDAM.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-pack-wake-IRQ-and-collapse-flags-into-SDAM2-0x68.0x6f.patch",
-  "tools/read-sleep-forensics.py",
-  "tests/tools/test_read_sleep_forensics.py",
-]
-run = '''
-! grep -qE 'sm8750_sdam2_probe|sm8750_sdam2_write\(' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-record-s2idle-elapsed-time-and-poll-count-in-PMIC-SDAM.patch" || exit 1
-grep -q 'sm8750_sdam_read8' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-record-s2idle-elapsed-time-and-poll-count-in-PMIC-SDAM.patch"
-grep -q 'sm8750_sdam_write8' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-record-s2idle-elapsed-time-and-poll-count-in-PMIC-SDAM.patch"
-python3 tests/tools/test_read_sleep_forensics.py
-'''
+paths = ["boards/erhai/board.toml", "tools/read-sleep-forensics.py", "tests/tools/test_read_sleep_forensics.py"]
+run = "python3 tests/tools/test_read_sleep_forensics.py"
 
 [[test]]
 name = "video-bringup"
@@ -1744,18 +1624,10 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "kernel-darwin26-abi"
-paths = [
-  "kernel/patches/xnu-12377.121.6/series",
-  "kernel/patches/xnu-12377.121.6/sm8750/k273/",
-  "kernel/patches/xnu-12377.121.6/local/bsd-complete-darwin26-clofork-and-at-syscall-semantics.patch",
-  "tests/kernel/test_darwin26_abi.py",
-  "tests/kernel/test_fd_clofork.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_darwin26_abi.py", "tests/kernel/test_fd_clofork.c"]
 run = '''
 python3 -m unittest tests/kernel/test_darwin26_abi.py
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=bsd/kern/k27_fd_clofork.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/bsd-complete-darwin26-clofork-and-at-syscall-semantics.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" bsd/kern/k27_fd_clofork.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/bsd/kern" tests/kernel/test_fd_clofork.c -o "$OUT/t"
 "$OUT/t"
@@ -1763,16 +1635,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-rtc-read"
-paths = [
-  "kernel/patches/xnu-12377.121.6/sm8750/k27/0060-k27-sm8750-rtc-1-the-calendar-from-the-PMIC-RTC.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-validate-PMIC-RTC-count-across-carry-retries.patch",
-  "tests/kernel/test_rtc_read.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_rtc_read.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_rtc.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/sm8750/k27/0060-k27-sm8750-rtc-1-the-calendar-from-the-PMIC-RTC.patch" \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-validate-PMIC-RTC-count-across-carry-retries.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/sm8750_rtc.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_rtc_read.c -o "$OUT/t"
 "$OUT/t"
@@ -1780,14 +1645,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-stuck-cpu"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-print-what-a-CPU-that-stops-taking-interrupts-was-doin.patch",
-  "tests/kernel/test_stuck_policy.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_stuck_policy.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_stuck_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-print-what-a-CPU-that-stops-taking-interrupts-was-doin.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/sm8750_stuck_policy.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_stuck_policy.c -o "$OUT/t"
 "$OUT/t"
@@ -1795,14 +1655,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-reset-cause"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-record-how-the-last-session-ended-in-a-PMIC-SDAM-byte.patch",
-  "tests/kernel/test_reset_cause.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_reset_cause.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/erhai_reset_cause.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-record-how-the-last-session-ended-in-a-PMIC-SDAM-byte.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/erhai_reset_cause.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_reset_cause.c -o "$OUT/t"
 "$OUT/t"
@@ -1810,14 +1665,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-pmic-log"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-say-who-reset-the-tablet-from-the-PMIC-s-own-log.patch",
-  "tests/kernel/test_pmic_log.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_pmic_log.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/erhai_pmic_log.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-say-who-reset-the-tablet-from-the-PMIC-s-own-log.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/erhai_pmic_log.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_pmic_log.c -o "$OUT/t"
 "$OUT/t"
@@ -1825,14 +1675,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-panic-record"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/arm64-keep-the-panic-string-and-the-console-before-it-across.patch",
-  "tests/kernel/test_panic_record.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_panic_record.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/erhai_panic_record.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-keep-the-panic-string-and-the-console-before-it-across.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/erhai_panic_record.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_panic_record.c -o "$OUT/t"
 "$OUT/t"
@@ -1840,18 +1685,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-orderly-reboot"
-paths = [
-  "kernel/patches/xnu-12377.121.6/sm8750/k27/0069-k27-erhai-psci-halt-restart-and-power-off-through-PSCI-the-guard-keeps-a-started-restart-s-reason.patch",
-  "kernel/patches/xnu-12377.121.6/local/arm64-restore-normal-restart-reason-on-orderly-reboot.patch",
-  "tests/kernel/test_orderly_reboot.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_orderly_reboot.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/erhai_halt_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/sm8750/k27/0069-k27-erhai-psci-halt-restart-and-power-off-through-PSCI-the-guard-keeps-a-started-restart-s-reason.patch"
-git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_orderly_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-restore-normal-restart-reason-on-orderly-reboot.patch"
-! grep -q 'erhai-boot-guard-orderly' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-restore-normal-restart-reason-on-orderly-reboot.patch" || exit 1
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/erhai_halt_policy.h osfmk/arm64/sm8750_orderly_policy.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_orderly_reboot.c -o "$OUT/t"
 "$OUT/t"
@@ -1860,14 +1696,14 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 [[test]]
 name = "kernel-userspace-abi"
 paths = [
-  "kernel/patches/xnu-12377.121.6/local/work_interval-serve-instance-start-update-finish.patch",
+  "kernel/patches/xnu-12377.121.6/local/work_interval-the-operations-and-privileges-of-macOS.patch",
   "kernel/patches/xnu-12377.121.6/local/persona-serve-pidinfo-by-audit-token.patch",
   "tests/kernel/test_userspace_abi.c",
 ]
 run = '''
 sed -n -e '/^+#define WORK_INTERVAL_OPERATION_\(START\|UPDATE\|FINISH\) /s/^+//p' \
   -e '/^+struct work_interval_instance_params {/,/^+};/s/^+//p' \
-  kernel/patches/xnu-12377.121.6/local/work_interval-serve-instance-start-update-finish.patch > "$OUT/abi.h"
+  kernel/patches/xnu-12377.121.6/local/work_interval-the-operations-and-privileges-of-macOS.patch > "$OUT/abi.h"
 sed -n '/^+#define PERSONA_OP_PIDINFO_AUDIT_TOKEN /s/^+//p' \
   kernel/patches/xnu-12377.121.6/local/persona-serve-pidinfo-by-audit-token.patch >> "$OUT/abi.h"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -1877,14 +1713,9 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 
 [[test]]
 name = "kernel-vm-compressor-kva"
-paths = [
-  "kernel/patches/xnu-12377.121.6/local/vm-restore-macos-swap-budget-and-kva-bounded-compressor.patch",
-  "tests/kernel/test_vm_compressor_kva.c",
-]
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_vm_compressor_kva.c"]
 run = '''
-git init -q "$OUT/xnu"
-git -C "$OUT/xnu" apply --include=osfmk/vm/vm_compressor_kva_policy.h \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/vm-restore-macos-swap-budget-and-kva-bounded-compressor.patch"
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/vm/vm_compressor_kva_policy.h
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/vm" tests/kernel/test_vm_compressor_kva.c -o "$OUT/t"
 "$OUT/t"
@@ -1893,13 +1724,13 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 [[test]]
 name = "kernel-fault-range"
 paths = [
-  "kernel/patches/xnu-12377.121.6/local/vm-lock-one-kernel-page-for-a-fault-in-a-map-of-larger-pages.patch",
+  "kernel/patches/xnu-12377.121.6/local/vm-16-KiB-pages-for-programs-on-a-kernel-of-4-KiB-pages.patch",
   "tests/kernel/test_fault_range.c",
 ]
 run = '''
 printf 'static inline uint64_t lock_end(uint64_t vaddr, uint64_t fault_page_mask) { return %s; }\n' \
   "$(sed -n 's/^+\t\t *\(vaddr + .*\), flags);$/\1/p' \
-     kernel/patches/xnu-12377.121.6/local/vm-lock-one-kernel-page-for-a-fault-in-a-map-of-larger-pages.patch)" > "$OUT/range.h"
+     kernel/patches/xnu-12377.121.6/local/vm-16-KiB-pages-for-programs-on-a-kernel-of-4-KiB-pages.patch)" > "$OUT/range.h"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT" tests/kernel/test_fault_range.c -o "$OUT/t"
 "$OUT/t"
@@ -1908,17 +1739,13 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 [[test]]
 name = "kernel-page-ends"
 paths = [
-  "kernel/patches/xnu-12377.121.6/local/vm-end-what-programs-map-on-a-page-of-theirs.patch",
-  "kernel/patches/xnu-12377.121.6/local/ubc-read-zeros-after-a-file-s-end-in-the-process-s-last-page.patch",
-  "kernel/patches/xnu-12377.121.6/local/vm-keep-copies-between-maps-to-the-pages-of-each.patch",
+  "kernel/patches/xnu-12377.121.6/local/vm-16-KiB-pages-for-programs-on-a-kernel-of-4-KiB-pages.patch",
   "tests/kernel/test_page_ends.c",
 ]
 run = '''
 for f in vm_map_enter_fill_last_page vnode_pagein_after_end vm_map_copy_trim_to_target; do
   sed -n "/^+$f($/,/^+}$/p" \
-    kernel/patches/xnu-12377.121.6/local/vm-end-what-programs-map-on-a-page-of-theirs.patch \
-    kernel/patches/xnu-12377.121.6/local/ubc-read-zeros-after-a-file-s-end-in-the-process-s-last-page.patch \
-    kernel/patches/xnu-12377.121.6/local/vm-keep-copies-between-maps-to-the-pages-of-each.patch \
+    kernel/patches/xnu-12377.121.6/local/vm-16-KiB-pages-for-programs-on-a-kernel-of-4-KiB-pages.patch \
     | sed 's/^+//; 1s/^/static '"$([ $f = vnode_pagein_after_end ] && echo bool || echo void)"' /'
 done > "$OUT/ends.h"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

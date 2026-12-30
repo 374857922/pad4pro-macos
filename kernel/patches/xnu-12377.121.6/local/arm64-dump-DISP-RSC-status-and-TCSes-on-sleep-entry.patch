@@ -3,25 +3,26 @@ From: yzddmr6 <46088090+yzddmr6@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 09:50:42 +0800
 Subject: [PATCH] arm64: dump DISP RSC status and TCSes on sleep entry
 
-Pre-map the display RSCC (0x0af20000) and its GCC/DISPCC AHB/reset gate registers at boot, check clock/reset accessibility with interrupts off during s2idle entry, and dump DISP RSC DRV status, TCS state, and cmd-db-decoded slots when powered (or log 'unpowered, not read' safely when gated).
+Print the state of the display's RSC at the entry of a suspend, or that it has
+no power and was not read.
 
 Co-Authored-By: Gemini 4 Carbon <noreply@google.com>
 
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index 1e44190..d7352d1 100644
+index 86fbb91..272e2f8 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
-@@ -212,6 +212,9 @@ static const volatile uint32_t *sm8750_smem;
+@@ -194,6 +194,9 @@ static const volatile uint32_t *sm8750_smem;
  uint32_t sm8750_rpmh_drv2_owner = 0;
  
  static volatile uint8_t *sm8750_rsc_drv2;
 +static volatile uint8_t *sm8750_gcc_disp_ahb;
 +static volatile uint8_t *sm8750_dispcc_gate;
 +static volatile uint8_t *sm8750_disp_rsc;
+ static volatile uint32_t *sm8750_soccp_dstate_reg;   /* TCSR SoCCP D-state (SM8750_SOCCP_DSTATE_PA) */
+ static uint32_t sm8750_soccp_parked_at;              /* the suspend whose entry first read D3, 0 before */
  static uint32_t sm8750_rpmh_ncpt = SM8750_RPMH_MAX_NCPT;
- static struct sm8750_rpmh_cache sm8750_rpmh_cache;
- static uint32_t sm8750_rpmh_init_state; /* 0: uninit, 1: initing, 2: ready */
-@@ -247,6 +250,24 @@ sm8750_rsc_wr32(uint32_t off, uint32_t val)
+@@ -231,6 +234,24 @@ sm8750_rsc_wr32(uint32_t off, uint32_t val)
  	__builtin_arm_dsb(DSB_SY);
  }
  
@@ -46,25 +47,25 @@ index 1e44190..d7352d1 100644
  static inline uint32_t
  sm8750_tcs_off(uint32_t tcs_id, uint32_t reg)
  {
-@@ -295,6 +316,9 @@ sm8750_rpmh_ensure_init(void)
+@@ -281,6 +302,9 @@ sm8750_rpmh_ensure_init(void)
  			sm8750_rpmh_ncpt = ncpt;
  		}
  	}
 +	sm8750_gcc_disp_ahb = (volatile uint8_t *)ml_io_map(SM8750_GCC_DISP_AHB_PA, SM8750_GCC_DISP_AHB_SIZE);
 +	sm8750_dispcc_gate = (volatile uint8_t *)ml_io_map(SM8750_DISPCC_GATE_PA, SM8750_DISPCC_GATE_SIZE);
 +	sm8750_disp_rsc = (volatile uint8_t *)ml_io_map(SM8750_DISP_RSC_PA, SM8750_DISP_RSC_SIZE);
+ 	sm8750_soccp_dstate_reg = (volatile uint32_t *)ml_io_map(SM8750_SOCCP_DSTATE_PA, 0x1000);
  	/* Linux drivers/soc/qcom/cmd-db.c: MEMREMAP_WC on aop-cmd-db@81c60000; map RO unmappable once, then release. */
  	const void *cmddb = (const void *)io_map(SM8750_CMD_DB_PA, SM8750_CMD_DB_SIZE, VM_WIMG_WCOMB, VM_PROT_READ, true);
- 	if (cmddb != NULL) {
-@@ -543,6 +567,7 @@ sm8750_rpmh_flush_irqs_off(void)
+@@ -632,6 +656,7 @@ sm8750_rpmh_flush_irqs_off(void)
  }
  
  static struct sm8750_rpmh_suspend_snap sm8750_rpmh_snap;
 +static struct sm8750_disp_rsc_snap sm8750_disp_rsc_snap;
+ static struct sm8750_ddr_stats_snap sm8750_ddr_stats_entry, sm8750_ddr_stats_wake;
  static bool sm8750_smem_absent_logged;
  
- /* Read back actual APPS DRV2 SLEEP/WAKE TCS slots (sm8750.dtsi apps_rsc@16500000 drv-2) with IRQs off. */
-@@ -582,6 +607,12 @@ sm8750_rpmh_capture_snap_irqs_off(void)
+@@ -672,6 +697,12 @@ sm8750_rpmh_capture_snap_irqs_off(void)
  			    (struct sm8750_rpmh_cache_snap){ e->addr, e->wake_val, e->sleep_val };
  		}
  	}
@@ -74,22 +75,22 @@ index 1e44190..d7352d1 100644
 +	} else {
 +		sm8750_disp_rsc_capture(NULL, NULL, NULL, NULL, &sm8750_disp_rsc_snap);
 +	}
+ 	sm8750_ddr_stats_capture(sm8750_rpmh_stats, &sm8750_ddr_stats_entry);
  }
  
- static void
-@@ -594,6 +625,7 @@ static void
+@@ -685,6 +716,7 @@ static void
  sm8750_rpmh_log_tcs_snap(uint32_t n)
  {
  	sm8750_rpmh_format_tcs_snap(&sm8750_rpmh_cache, &sm8750_rpmh_snap, n, sm8750_rpmh_emit_printf, NULL);
 +	sm8750_disp_rsc_format_snap(&sm8750_rpmh_cache, &sm8750_disp_rsc_snap, n, sm8750_rpmh_emit_printf, NULL);
+ 	sm8750_ddr_stats_capture(sm8750_rpmh_stats, &sm8750_ddr_stats_wake);
+ 	sm8750_ddr_stats_format_delta(&sm8750_ddr_stats_entry, &sm8750_ddr_stats_wake, n, sm8750_rpmh_emit_printf, NULL);
  }
- 
- static inline void
 diff --git a/osfmk/arm64/sm8750_rpmh.h b/osfmk/arm64/sm8750_rpmh.h
-index ebf45b6..3ea1432 100644
+index eeb3e23..cf4a95d 100644
 --- a/osfmk/arm64/sm8750_rpmh.h
 +++ b/osfmk/arm64/sm8750_rpmh.h
-@@ -1254,4 +1254,246 @@ sm8750_rpmh_amc_send_chunk(const struct sm8750_rpmh_io *io, bool stuck[SM8750_RPMH_
+@@ -1502,6 +1502,248 @@ sm8750_rpmh_amc_send_chunk(const struct sm8750_rpmh_io *io, bool stuck[SM8750_RP
  	return done ? KERN_SUCCESS : KERN_OPERATION_TIMED_OUT;
  }
  
@@ -335,4 +336,6 @@ index ebf45b6..3ea1432 100644
 +	sm8750_rpmh_emit_tcs_group(c, n, "disp-rsc-slots", snap->slots, snap->slot_count, emit, ctx);
 +}
 +
- #endif /* _ARM64_SM8750_RPMH_H_ */
+ /*
+  * Three boot lines naming what the SLEEP set takes over from the boot chain: the bus votes it left in DRV-2
+  * (standing until the SoCCP is in D3, then 0 asleep and its word again after the wake), the HLOS BCMs nobody
