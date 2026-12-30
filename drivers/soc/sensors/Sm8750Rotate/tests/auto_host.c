@@ -263,13 +263,30 @@ static void test_rotate(void)
     par_lock(&a, 0);
     CHECK(at(6000).apply == 90);
 
-    // observing only (or the display asleep): wanted, not applied; later applied
+    // observing only (or display asleep / session off-console): wanted, not applied; once blocked, deadline drops to 0
+    // so the agent does not busy-spin until an unlock/wake/console event calls par_step with can_apply=1
     start(&c);
     par_edge(&a, PS_EDGE_BOTTOM, 1000);
-    CHECK(par_step(&a, 1000, 0).apply == -1);
+    CHECK(par_step(&a, 1000, 0).apply == -1 && par_deadline(&a, 1000) == 1600);
+    CHECK(par_step(&a, 1599, 0).apply == -1 && par_deadline(&a, 1600) == 1600);
     d = par_step(&a, 1600, 0);
-    CHECK(d.apply == -1 && d.want == 180);
+    CHECK(d.apply == -1 && d.want == 180 && par_deadline(&a, 1600) == 0 && par_deadline(&a, 1700) == 0);
     CHECK(par_step(&a, 2600, 1).apply == 180);
+    // cover attached while display is asleep: once min_interval passes under can_apply=0, deadline drops to 0 and applies on wake
+    start(&c);
+    turn(PS_EDGE_LEFT, 1000, 90);
+    par_cover(&a, PAR_COVER_ATTACHED, 3000);
+    d = par_step(&a, 3000, 0);
+    CHECK(d.apply == -1 && d.want == 0 && par_deadline(&a, 3000) == 0);
+    CHECK(par_step(&a, 4000, 1).apply == 0);
+    // settle_ms == 0 under can_apply == 0 still reaches d.want without dropping the first observation
+    ParConfig zeroSettle = c;
+    zeroSettle.rot.settle_ms = 0;
+    start(&zeroSettle);
+    par_edge(&a, PS_EDGE_BOTTOM, 2000);
+    CHECK(par_step(&a, 2000, 0).apply == -1 && par_deadline(&a, 2000) == 2000);
+    d = par_step(&a, 2000, 0);
+    CHECK(d.apply == -1 && d.want == 180 && par_deadline(&a, 2000) == 0);
 
     // touch: refused -> told again after touch_retry_ms
     start(&c);

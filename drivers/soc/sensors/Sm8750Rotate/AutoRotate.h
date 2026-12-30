@@ -46,6 +46,7 @@ typedef struct {
     int force;                     /* attached: 0 is wanted */
     int edge;                      /* PS_EDGE_* as last reported */
     int locked;                    /* the user's rotation lock */
+    int blocked;                   /* last par_step wanted to apply but was blocked by !can_apply */
     int shown;                     /* degrees WindowServer shows, -1 before the first reading */
     int asked;                     /* degrees asked for and not read back yet, -1 none */
     uint64_t asked_ms;
