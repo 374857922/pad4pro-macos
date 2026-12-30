@@ -705,6 +705,14 @@ inline AssociationEvents associationEvents(const Association &old, const Associa
   return events;
 }
 
+// A thread's place in the scan list. The framework reads the list to its end in one call of one thread, and airportd reads it on
+// several threads at once. More slots than there are such callers; when all are taken, the first one is taken over.
+constexpr uint32_t kScanReadersMax = 8;
+struct ScanReader {
+  uint64_t thread = 0;
+  uint32_t cursor = 0;            // the next SCAN_RESULT; 0: not in the middle of the list, the slot is free
+};
+
 // The interface's apple80211 state (one per interface; the kext keeps it under its lock). No pointer in it: the kext keeps it in
 // a data allocation.
 struct State {
@@ -713,7 +721,7 @@ struct State {
   Association eventAssociation;   // last notified state: GET polling never consumes an event
   bool eventPower = true;
   LinkEvent linkEvent = {};        // event4 and GET156 agree, including a voluntary leave
-  uint32_t cursor = 0;            // the next SCAN_RESULT
+  ScanReader scanReaders[kScanReadersMax];
   bool cacheCleared = false;      // SCANCACHE_CLEAR since the last SCAN_REQ: no result until the next scan
   ScanSnapshot scan;              // the scan list as of the last refresh
   uint8_t mac[6] = {};
@@ -723,6 +731,7 @@ struct State {
   uint32_t accept = kAcceptDefault;   // kAccept*: how requests without a layout of ours are answered (a runtime switch, M1b)
   uint32_t acceptedUnknown = 0;   // requests answered only because of `accept`
   uint32_t sheng = 0;             // kSheng*: the UniXNU-sheng binding bits above (a runtime switch)
+  uint64_t thread = 0;            // the request's thread (thread_tid)
   uint64_t nowNs = 0;             // the request's time (mach_continuous_time in ns): the scan records' TIMESTAMP
   bool awdlEnabled = false;       // true when Sm8750AirLink has registered a VIRTUAL_IF_CREATE handler
 };
@@ -798,6 +807,7 @@ struct Answer {
   int error = 0;           // the ioctl's result (0 or an errno)
   uint32_t effects = 0;    // kDo*
   uint32_t wrote = 0;      // bytes copied out (the log line's "wrote")
+  uint32_t records = 0;    // at the end of the scan list: the records this reader had of it
   bool accepted = false;   // answered by an accept mode, not by a handler of ours
   bool associationProfile = false;  // SET 20 parsed into associationProfileData below
   bool cipherKeyClear = false;      // kDoCipherKey: keyLength == 0 (invalidate pending PMK)
@@ -1097,6 +1107,33 @@ inline uint32_t fillChannelsInfo(uint8_t *out, uint32_t capacity, const struct s
   return kChannelsInfoBytes;
 }
 
+// The slot of the request's thread, or one for it to begin the list in.
+inline ScanReader &scanReader(State &s)
+{
+  ScanReader *slot = nullptr;
+  for (ScanReader &r : s.scanReaders) {
+    if (r.cursor && r.thread == s.thread) return r;
+    if (!r.cursor && !slot) slot = &r;
+  }
+  if (!slot) slot = &s.scanReaders[0];
+  *slot = {s.thread, 0};
+  return *slot;
+}
+
+inline void forgetScanReaders(State &s)
+{
+  for (ScanReader &r : s.scanReaders) r = {};
+}
+
+// Whether a thread (one other than the request's) is in the middle of the list, which must stay as it is until its end: records
+// that move under a reader are served twice or not at all.
+inline bool scanListHeld(const State &s, bool byOther = false)
+{
+  for (const ScanReader &r : s.scanReaders)
+    if (r.cursor && !(byOther && r.thread == s.thread)) return true;
+  return false;
+}
+
 // One request. `scratch` holds kScratchBytes. The kext refreshes s.scan first for a SCAN_REQ / SCAN_REQ_MULTIPLE set.
 inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const UserIo &io, uint8_t *scratch,
                      const struct sm8750_wifi_reg_channels *regulatory = nullptr)
@@ -1125,7 +1162,7 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
       }
       // Accepted at once; the answer is the whole list, read after the scan's end (ScanEnds). A live scan runs on the radio
       // meanwhile (scanAskLive, scanAskProbes), and the list is read again at its end. The held results are the list now.
-      s.cursor = 0;
+      scanReader(s).cursor = 0;
       s.cacheCleared = false;
       ++s.scanRequests;
       a.effects |= kDoScanStarted;
@@ -1133,7 +1170,7 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
     }
     case kScanCacheClear:
       s.scan.count = 0;
-      s.cursor = 0;
+      forgetScanReaders(s);
       s.cacheCleared = true;
       return a;
     case kCountryCode: {
@@ -1182,7 +1219,8 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
         if ((a.error = copyIn(rq, io, leave, bytes))) return a;
         if (leave[0] != 1) { a.error = kErrInval; return a; }
         if (rq.type == kDisassociate && leave[2]) {
-          s.scan.count = s.cursor = 0;
+          s.scan.count = 0;
+          forgetScanReaders(s);
           s.cacheCleared = true;
         }
       }
@@ -1431,22 +1469,25 @@ inline Answer handle(State &s, const Identity &id, bool set, Req &rq, const User
     return a;
   }
   case kScanResult: {
+    ScanReader &reader = scanReader(s);
     if (!s.power) {
+      reader.cursor = 0;
       a.error = kErrPowerOff;
       return a;
     }
-    if (s.cacheCleared || s.cursor >= s.scan.count) {
-      s.cursor = 0;
+    if (s.cacheCleared || reader.cursor >= s.scan.count) {
+      a.records = reader.cursor;
+      reader.cursor = 0;
       ++s.listEnds;
       a.error = kErrEndOfResults;
       return a;
     }
     ScanResult *r = reinterpret_cast<ScanResult *>(scratch);
-    fillScanResult(*r, s.scan.bss[s.cursor]);
+    fillScanResult(*r, s.scan.bss[reader.cursor]);
     stampScanResult(scratch, s.nowNs);
     a.error = copyOut(rq, io, r, resultBytes(*r), a);
     if (a.error) return a;   // the cursor stays where it is: a faulted record is asked for again (review 2026-11-14 F9)
-    ++s.cursor;
+    ++reader.cursor;
     ++s.resultsServed;
     return a;
   }
@@ -1558,12 +1599,23 @@ struct ScanEnds {
   uint32_t listSeen = 0;                   // the published lists counted at the last look
   bool listKnown = false;
   bool pendingList = false;
+  bool waited = false;                     // the last look left the list to a reader
 
   bool refreshBeforeRead(const State &s) const
   {
-    return pendingList && s.power && !s.cacheCleared && !s.cursor;
+    return pendingList && s.power && !s.cacheCleared && !scanListHeld(s);
   }
 };
+
+// Each association tick: whether the list may be replaced and the ends of its scans go out now. A thread in the middle of the
+// list has until the next tick, a quarter of a second for what takes milliseconds; one that is still there left it unread.
+inline bool scanListFree(ScanEnds &e, State &s)
+{
+  e.waited = !e.waited && scanListHeld(s);
+  if (e.waited) return false;
+  forgetScanReaders(s);
+  return true;
+}
 
 inline ScanEndKind scanEndKind(uint32_t scanType, bool radioAsked)
 {

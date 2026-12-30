@@ -1187,7 +1187,7 @@ int main()
     CHECK(got.elements[0] == 0 && got.elements[6] == 1 && got.elements[16] == 3 && got.elements[17] == 1 && got.elements[18] == 6);
     CHECK(got.elementsLength == 6 + 10 + 3 + 6);
     a = r.ask(false, kScanResult, kScanResultBytes27);
-    CHECK(a.error == kErrEndOfResults && r.st.cursor == 0 && r.st.listEnds == 1);
+    CHECK(a.error == kErrEndOfResults && a.records == 2 && !scanListHeld(r.st) && r.st.listEnds == 1);
     // and again from the first
     a = r.ask(false, kScanResult, kScanResultBytes27);
     std::memcpy(&got, r.at(0), sizeof got);
@@ -1205,6 +1205,54 @@ int main()
     // an empty list: the end at once
     Rig e2;
     CHECK(e2.ask(true, kScanReq, 0x80).error == 0 && e2.ask(false, kScanResult, kScanResultBytes27).error == kErrEndOfResults);
+  }
+
+  // ---- several threads in the list at once: each reads all of it, and it stays as it is until they are through
+  {
+    Rig r;
+    for (uint8_t i = 0; i < 3; ++i) r.st.scan.bss[i] = network(uint8_t(i + 1), "net", 5180, -45, true);
+    r.st.scan.count = 3;
+    constexpr uint64_t kA = 0x1001, kB = 0x2002;
+    // The last byte of the BSSID thread THREAD reads, or minus the error.
+    const auto read = [&](uint64_t thread) -> int {
+      r.st.thread = thread;
+      const Answer a = r.ask(false, kScanResult, kScanResultBytes27);
+      if (a.error) return -a.error;
+      ScanResult got;
+      std::memcpy(&got, r.at(0), sizeof got);
+      return got.bssid[5];
+    };
+    CHECK(read(kA) == 1);
+    r.st.thread = kB;   // B's own scan starts B at the first record, not A
+    CHECK(scanListHeld(r.st, true) && r.ask(true, kScanReq, 0x80).error == 0);
+    CHECK(read(kA) == 2 && read(kB) == 1 && read(kA) == 3 && read(kA) == -kErrEndOfResults);
+    CHECK(scanListHeld(r.st) && read(kB) == 2 && read(kB) == 3 && read(kB) == -kErrEndOfResults && !scanListHeld(r.st));
+
+    // The ends of the radio's scans wait one tick for a reader; one that left in the middle holds the list no longer.
+    ScanEnds ends;
+    ends.pendingList = true;
+    CHECK(read(kA) == 1 && !ends.refreshBeforeRead(r.st) && !scanListFree(ends, r.st) && read(kA) == 2);
+    CHECK(scanListFree(ends, r.st) && ends.refreshBeforeRead(r.st) && scanListFree(ends, r.st) && read(kA) == 1);
+    CHECK(!scanListFree(ends, r.st) && read(kA) == 2 && read(kA) == 3 && read(kA) == -kErrEndOfResults);
+    CHECK(scanListFree(ends, r.st));
+
+    // A record that could not be copied out is no place in the list; with the radio off there is none.
+    r.st.thread = kA;
+    Req bad = {};
+    std::strcpy(bad.name, "en2");
+    bad.type = kScanResult;
+    bad.length = kScanResultBytes27;
+    bad.data = 0x1000;
+    CHECK(handle(r.st, kId, false, bad, r.io, r.scratch.data(), nullptr).error == kErrFault && !scanListHeld(r.st));
+    CHECK(read(kA) == 1);
+    r.st.power = false;
+    CHECK(read(kA) == -kErrPowerOff && !scanListHeld(r.st));
+    r.st.power = true;
+
+    // More threads than slots: the newest is served; a cleared list has no reader.
+    for (uint64_t t = 1; t <= kScanReadersMax + 1; ++t) CHECK(read(t) == 1);
+    CHECK(read(kScanReadersMax + 1) == 2 && read(2) == 2);
+    CHECK(r.ask(true, kScanCacheClear, 0, false).error == 0 && !scanListHeld(r.st));
   }
 
   // ---- the registry's address form; what is not a whole address is refused
@@ -1269,7 +1317,7 @@ int main()
         r.ask(false, t, 64);
         r.ask(true, t, 64);
       }
-    CHECK(r.st.cursor <= r.st.scan.count && r.st.scan.count <= 1);   // (SCANCACHE_CLEAR among the requests empties it)
+    CHECK(!scanListHeld(r.st) && r.st.scan.count <= 1);   // (SCANCACHE_CLEAR among the requests empties it)
     // the largest zero answer is clipped at 64 KiB however long a request says it is
     Rig big;
     big.user.mem.resize(80 * 1024, 0xa5);

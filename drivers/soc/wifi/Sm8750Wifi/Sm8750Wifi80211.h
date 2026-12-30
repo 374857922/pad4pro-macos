@@ -23,6 +23,7 @@
 #include <IOKit/IOLocks.h>
 #include <LogLine.h>
 #include <kern/clock.h>
+#include <kern/thread.h>
 #include <kern/thread_call.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
@@ -97,12 +98,9 @@ class Sm8750Wifi80211 : public Sm8750WifiEthernet {
   uint32_t fUcMode = 0;            // kUc*: the user-client switches (docs/drivers/wifi-menu.md section 7)
   uint64_t fUcOpens = 0, fUcRefused = 0, fUcSelectors = 0;   // newUserClient calls answered / refused, selectors served
   uint32_t fUcClients = 0;         // clients alive now
-  uint32_t fUcScanRecords = 0;     // records in the current selector-0 scan
-  bool fUcScanActive = false;
   uint32_t fUcFailureLogs = 0;     // rate limit for raw user-client failure diagnostics
   uint32_t fScanLines = 0;   // the scans logged one by one (with the asking process), at most kScanLinesMax
   uint64_t fScanSerial = 0;  // every SCAN_REQ gets one (ADOPTION.md 6.1 item 3): the 15 ms CoreWLAN scan is found by it
-  uint32_t fScanRecords = 0; // records served since the serial's scan; printed at its list end
   sm8750wifi::a80211::ScanEnds fScanEnds;   // the scans' ends owed and the lists published (guarded by fLock): the
                                            // association tick posts them
   uint64_t fRadioAskAt = 0;                 // mach_continuous_time of the last ask of the radio (the log)
@@ -723,8 +721,10 @@ errno_t Sm8750Wifi80211::apple80211(bool set, sm8750wifi::a80211::Req &rq, const
   uint32_t probes = 0;
   bool live = false;
   IOLockLock(fLock);
-  // A background publication needs no SCAN_DONE. Pick it up at the next list boundary.
-  if (scanSet || (!set && type == kScanResult && fScanEnds.refreshBeforeRead(*fState))) refreshScanLocked();
+  fState->thread = thread_tid(current_thread());
+  // A background publication needs no SCAN_DONE. Pick it up when no thread is in the middle of the list.
+  if (scanSet && scanListHeld(*fState, true)) fScanEnds.pendingList = true;
+  else if (scanSet || (!set && type == kScanResult && fScanEnds.refreshBeforeRead(*fState))) refreshScanLocked();
   if (scanSet) {
     scanReqInfo(rq, io, ask, fScratch);
     live = scanAskLive(*fState, ask);
@@ -746,7 +746,7 @@ errno_t Sm8750Wifi80211::apple80211(bool set, sm8750wifi::a80211::Req &rq, const
     fPolledResult = result;
   }
   ++fRequests;
-  const uint32_t networks = fState->scan.count, cursor = fState->cursor;
+  const uint32_t networks = fState->scan.count;
   IOLockUnlock(fLock);
   const uint32_t asked = ask.nameCount, askedType = ask.scanType;
   scanAskWipe(ask);   // (the names stay in `probe` until the radio has them)
@@ -836,7 +836,6 @@ errno_t Sm8750Wifi80211::apple80211(bool set, sm8750wifi::a80211::Req &rq, const
   if (first) {
     char extra[64] = "";
     if (scanSet) snprintf(extra, sizeof extra, "; %u network(s)%s", unsigned(networks), asked ? ", a directed scan" : "");
-    else if (type == kScanResult && !set) snprintf(extra, sizeof extra, "; cursor %u of %u", unsigned(cursor), unsigned(networks));
     if (type == kCardCapabilities && !set)
       note80211("%s: Sm8750WifiMixedSecurityCaps advertises TKIP bit 1, WPA bit 13, WPA2 bit 14, MFP bit 48, WPA3-SAE bit 75",
                 fIfName);
@@ -872,22 +871,10 @@ errno_t Sm8750Wifi80211::apple80211(bool set, sm8750wifi::a80211::Req &rq, const
   // Every scan request and every list end, with a serial and the asking process (ADOPTION.md 6.1 item 3): that is how a
   // client's scan through airportd — CoreWLAN's, which came back empty in 15 ms — is told from airportd's own scheduled ones.
   if (scanSet || (!set && type == kScanResult)) {
-    uint64_t serial = 0;
-    uint32_t records = 0;
-    bool end = false;
+    const bool end = !scanSet && a.error == kErrEndOfResults;
     IOLockLock(fLock);
-    if (scanSet) {
-      serial = ++fScanSerial;
-      fScanRecords = 0;
-    } else {
-      serial = fScanSerial;
-      if (a.error == kErrEndOfResults) {
-        end = true;
-        records = fScanRecords;
-      } else if (!a.error) {
-        ++fScanRecords;
-      }
-    }
+    if (scanSet) ++fScanSerial;
+    const uint64_t serial = fScanSerial;
     IOLockUnlock(fLock);
     if ((scanSet || end) && __atomic_fetch_add(&fScanLines, 1u, __ATOMIC_RELAXED) < kScanLinesMax) {
       char proc[32] = "?";
@@ -899,7 +886,7 @@ errno_t Sm8750Wifi80211::apple80211(bool set, sm8750wifi::a80211::Req &rq, const
                   unsigned(networks), asked ? ", a directed scan" : "");
       else
         note80211("%s: scan %llu read to its end by %s[%d]: %u record(s) served, the list end answered %d", fIfName, serial, proc,
-                  proc_selfpid(), unsigned(records), a.error);
+                  proc_selfpid(), unsigned(a.records), a.error);
     }
   }
   // Sm8750WifiLiveScanV1: every live scan, whatever the scan-line budget (counts only, never a name)
@@ -1096,12 +1083,9 @@ void Sm8750Wifi80211::radioScanEnds()
   const uint32_t done = sm8750_wifi_scan_done(&result, &published);
   IOLockLock(fLock);
   const bool changed = scanListChanged(fScanEnds, published);
-  uint32_t due = scanEndsFromRadio(fScanEnds, done);
+  uint32_t due = scanListFree(fScanEnds, *fState) ? scanEndsFromRadio(fScanEnds, done) : 0;
   const uint64_t askedAt = fRadioAskAt;
-  if (due) {
-    refreshScanLocked();
-    fState->cursor = 0;
-  }
+  if (due) refreshScanLocked();
   const bool power = fState->power;
   const uint32_t networks = fState->scan.count;
   IOLockUnlock(fLock);
@@ -1697,27 +1681,7 @@ IOReturn Sm8750Wifi80211::ucRequest(IOExternalMethodArguments *args, bool large,
   ++fUcSelectors;
   IOLockUnlock(fLock);
   // The driver's own errno reaches user space here (which the ioctl path cannot do): 5 ends a scan's result list.
-  if (e == EJUSTRETURN || e == 0) {
-    if (cmd == kUcGetCmd && type == kScanResult) {
-      IOLockLock(fLock);
-      if (fUcScanActive) ++fUcScanRecords;
-      IOLockUnlock(fLock);
-    } else if (cmd == kUcSetCmd && (type == kScanReq || type == kScanReqMultiple)) {
-      IOLockLock(fLock);
-      fUcScanActive = true;
-      fUcScanRecords = 0;
-      IOLockUnlock(fLock);
-    }
-    return kIOReturnSuccess;
-  }
-  if (cmd == kUcGetCmd && type == kScanResult && e == kErrEndOfResults) {
-    uint32_t records = 0;
-    IOLockLock(fLock);
-    records = fUcScanRecords;
-    fUcScanActive = false;
-    IOLockUnlock(fLock);
-    note80211("%s: %u records served through the user client, list end 5", fIfName, unsigned(records));
-  }
+  if (e == EJUSTRETURN || e == 0) return kIOReturnSuccess;
   const IOReturn result = e > 0 ? IOReturn(e) : kIOReturnError;
   if (!(cmd == kUcGetCmd && type == kScanResult && e == kErrEndOfResults))
     noteUcFailure("apple80211 returned an unhandled error", args, cmd, length, data, type, val, result);
