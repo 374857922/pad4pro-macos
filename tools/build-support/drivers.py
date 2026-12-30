@@ -265,8 +265,7 @@ def usb_driver():
     headers = MACOS_SDK / 'System/Library/Frameworks/Kernel.framework/Headers'
     usb = DRIVERS / 'soc/usb'
     compile_driver('Sm8750Dwc3', [usb / 'Sm8750Dwc3/Sm8750Dwc3.cpp', usb / 'Sm8750Dwc3/Sm8750UsbNet.cpp'],
-                   [usb / 'Sm8750Dwc3', DRIVERS / 'soc/bluetooth', DRIVERS / 'soc/power/Sm8750Power',
-                    INCLUDE, headers],
+                   [usb / 'Sm8750Dwc3', DRIVERS / 'soc/bluetooth', INCLUDE, headers],
                    ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', f'ERHAI_USB_NAME="{name}"', f'ERHAI_USB_SERIAL="{name.upper()}DBG"',
                     f'ERHAI_USB_MAC={",".join(map(hex, mac))}'], descriptor=usb / 'Sm8750Dwc3.json')
 
