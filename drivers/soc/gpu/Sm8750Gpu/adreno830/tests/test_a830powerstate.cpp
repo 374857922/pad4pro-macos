@@ -514,13 +514,13 @@ static void testSuspendMachine()
     CHECK(m.votesUpWanted() && !m.wakeWanted() && m.voteFailures==1);
     m.votesUpDone(true);
     CHECK(m.wakeWanted());
-    m.wakeDone(true,150000,100);
+    m.wakeDone(true,150000);
     CHECK(m.sleepWanted() && m.wakes==1 && m.overBound==1);
     /* The votes could not go down: the GPU still is, and only it comes back. */
     m.sleepDone(A830SuspendOk);
     m.votesDownDone(false);
     CHECK(m.wakeWanted() && !m.votesUpWanted());
-    m.wakeDone(false,0,100);
+    m.wakeDone(false,0);
     CHECK(m.sleepWanted() && m.wakeFailures==1 && m.wakes==1);
     m.sleepDone(A830SuspendLost);
     CHECK(m.refusals==1 && !m.votesDownWanted());

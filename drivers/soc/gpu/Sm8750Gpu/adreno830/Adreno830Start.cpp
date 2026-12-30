@@ -53,10 +53,8 @@
 
 /* The board's console lines for a hang verdict; none without the board (the host tests). */
 extern "C" __attribute__((weak)) void adreno830_board_hang_snapshot(const A830HangSnapshot *) {}
-/* The idle policy's board hooks (A830Idle.h): mode 0 and no line without the board (the host tests). */
-extern "C" __attribute__((weak)) void adreno830_board_idle(A830IdleConfig *) {}
+/* The idle policy's console lines (A830Idle.h). */
 extern "C" __attribute__((weak)) void adreno830_board_idle_event(const A830IdleEvent *) {}
-static A830IdleConfig gIdle;   /* sm8750-gpu-idle and its knobs (the board's), filled by bindPower */
 /* The kernel-wide secure-call lock (UniXNU-piano package/include/Sm8750ScmLock.h): the board takes (1) and gives (0) one hold; a
  * no-op without the board (the host tests). Held around every yielding SCM request and once around the ZAP's PAS sequence. */
 extern "C" __attribute__((weak)) void adreno830_board_scm_hold(int) {}
@@ -1745,11 +1743,9 @@ void bindPower(Adreno830Device *d)
     power.ifpc=knobs.ifpc!=0;power.ahbTimeout=knobs.ahbto!=0;power.defaultLevel=d->level;power.defaultBus=d->bus;
     /* pagani-screenoff bit 1: slumber while the display is off (bit 3: the full collapse instead of keeping CX). */
     power.screenSlumber=!(knobs.screenoff&2u)?A830SlumberOff:(knobs.screenoff&8u)?A830SlumberFull:A830SlumberCxKeep;
-    gIdle=A830IdleConfig{};
-    adreno830_board_idle(&gIdle);
     if(!(d->board->flags&(1u<<Adreno830KnobSlumber))) {
         power.slumber=A830SlumberFull;
-        power.idleMs=gIdle.idleMs;
+        power.idleMs=A830IdleSlumberMs;
     }
     d->power_state.init(power,d->power_win,d->power_env,d->power_ops);
     d->power_state.setFaultSink(powerFaultSink,nullptr);
@@ -1814,7 +1810,7 @@ void reportSlumbers(uint64_t now)
     if(!r.periodStart)r.periodStart=now;
     while(r.entries<ps.entries) {
         ++r.entries;++r.periodEntries;
-        A830IdleEvent e{};e.kind=A830IdleEventSlumber;e.count=r.entries;e.us=ps.lastEntryUs;e.ms=gIdle.idleMs;
+        A830IdleEvent e{};e.kind=A830IdleEventSlumber;e.count=r.entries;e.us=ps.lastEntryUs;e.ms=A830IdleSlumberMs;
         if(A830IdleLogged(r.entries))idleEvent(e);
     }
     while(r.wakes<ps.wakes) {
@@ -1863,7 +1859,7 @@ IOReturn stageDcvs(Adreno830Device *d,Adreno830Failure *f)
     config.abVote=d->hfi.abSupported();
     config.initialLevel=d->level;config.initialBus=d->bus;
     const A830DcvsTable table={d->votes.level,d->votes.levels,b->ddr_kbps,b->ddr_levels};
-    config.idleWindowMs=gIdle.windowMs;
+    config.idleWindowMs=A830IdleWindowMs;
     gSlumbers={};
     hostVotesToNeeds();
     A830DcvsOps ops={nullptr,dcvsPerfVote,dcvsPollFaults,dcvsEverySecond};
@@ -2032,15 +2028,15 @@ extern "C" int32_t adreno830_resume_votes(A830SuspendReport *report)
     return r->result;
 }
 
-/* Step 4 (kOn): the gate open, the GPU woken now with `wake` (A830PowerState::resume). */
-extern "C" int32_t adreno830_resume_gpu(bool wake,A830SuspendReport *report)
+/* Step 4 (kOn): the gate open, the GPU woken (A830PowerState::resume). */
+extern "C" int32_t adreno830_resume_gpu(A830SuspendReport *report)
 {
     A830SuspendReport local{};
     A830SuspendReport *r=report?report:&local;
     *r=A830SuspendReport{};
     if(!g830.power_bound) {r->result=kIOReturnNotReady;return r->result;}
     uint32_t us=0;
-    r->result=g830.power_state.resume(wake,&us);
+    r->result=g830.power_state.resume(true,&us);
     g830.irq.kickRetire();     /* what was submitted while the gate was shut */
     r->wakeUs=us;
     r->cx=gCxWake;

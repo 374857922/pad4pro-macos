@@ -16,19 +16,14 @@
  *      on this system, which is why they wait for PreSleep, after the display powered down in its own. CN0 stays (the CPU's config-NoC
  *      keepalive; only a SLEEP set drops it).
  *   3. the platform wake action (PostResume, before any driver's kOn): the rails back to what was held, then the DDR.
- *   4. kOn: the votes again if step 3 did not run or failed, the gate open and, with eagerWake, the GPU woken at once (its first
- *      frame then waits for nothing; the wake's time is reported against wakeBoundMs).
+ *   4. kOn: the votes again if step 3 did not run or failed, the gate open and the GPU woken at once (its first
+ *      frame then waits for nothing; the wake's time is reported against A830SuspendWakeBoundMs).
  * A failed slumber entry in 1 gives the GPU to the recovery (kOff waits for it to finish) and asks the kernel to cancel this sleep
  * (sm8750power::cancelSystemSleep, k27 0064): the GPU is up, so the system must not report itself asleep. The next sleep tries again.
  * A failure in 2 puts back what went down; in 3 it is tried again in 4.
  * The votes stay ACTIVE-only: what persists through the sleep is these lowered values (no SLEEP/WAKE TCS is written here). */
 
-struct A830SuspendConfig {
-    bool enabled=false;          /* sm8750-gpu-suspend=1 */
-    bool eagerWake=true;         /* sm8750-gpu-suspend-wake: wake the GPU in kOn (0: the first submission wakes it) */
-    uint32_t wakeBoundMs=100;    /* sm8750-gpu-suspend-wake-ms: a wake slower than this is reported as over the bound */
-    uint32_t failTest=0;         /* sm8750-gpu-suspend-fail-test=N: suspend N counts as a failed entry, the GPU untouched (a test) */
-};
+constexpr uint32_t A830SuspendWakeBoundMs=100;   /* a wake slower than this is reported as over the bound */
 
 /* Where the suspend is (the board's, one per boot; kOff, PreSleep, PostResume and kOn run one after the other). */
 enum A830SuspendPhase : uint8_t {A830SuspendUp,A830SuspendGpuDown,A830SuspendVotesDown};
@@ -62,13 +57,13 @@ struct A830SuspendMachine {
     /* kOn: the GPU comes back only with its votes back (a GPU powered up on rails that went to 0 is not safe: Sm8750GpuPowerOn
      * needs the host's cx/mx votes held). */
     bool wakeWanted() const {return phase==A830SuspendGpuDown;}
-    void wakeDone(bool ok,uint32_t us,uint32_t boundMs)
+    void wakeDone(bool ok,uint32_t us)
     {
         phase=A830SuspendUp;
         if(!ok) {++wakeFailures;return;}
         ++wakes;lastWakeUs=us;
         if(us>maxWakeUs)maxWakeUs=us;
-        if(boundMs && us>uint64_t(boundMs)*1000u)++overBound;
+        if(us>A830SuspendWakeBoundMs*1000u)++overBound;
     }
 };
 
@@ -152,7 +147,7 @@ extern "C" {
 int32_t adreno830_suspend_gpu(A830SuspendReport *report);
 int32_t adreno830_suspend_votes(A830SuspendReport *report);
 int32_t adreno830_resume_votes(A830SuspendReport *report);
-int32_t adreno830_resume_gpu(bool wake,A830SuspendReport *report);
+int32_t adreno830_resume_gpu(A830SuspendReport *report);
 /* The rails' votes as held now (vlvl). */
 void adreno830_host_votes(uint32_t *cxVlvl,uint32_t *mxVlvl);
 const struct A830RsccSnap *adreno830_last_rscc_snap(void);

@@ -119,7 +119,6 @@ struct LineRing {
   uint32_t head, tail, drops, lock;
 };
 LineRing gRing;
-uint32_t gLoggerPollMs;            // sm8750-gpu-logger-ms: 0 woken by the pushes (default), N poll every N ms (1: before 2026-11-12)
 volatile uint32_t gLoggerWaiting;  // the logger is (about to be) blocked on it: a push wakes it
 
 uintptr_t ringLock()
@@ -257,10 +256,6 @@ void logger(void *, wait_result_t)
       lastLook = now;
       canaryCheck();
       flushHeldRows();
-    }
-    if (gLoggerPollMs) {
-      IOSleep(gLoggerPollMs);
-      continue;
     }
     loggerWait(lastLook + second);
   }
@@ -406,16 +401,6 @@ __attribute__((format(printf, 1, 2))) void gpuLine(const char *format, ...)
 }
 }  // namespace
 
-// The idle GPU (adreno830/A830Idle.h): sm8750-gpu-idle-ms=<ms> (4000, 100..60000): quiet this long -> slumber.
-extern "C" void adreno830_board_idle(A830IdleConfig *config)
-{
-  if (!config) return;
-  // 4 s quiet window avoids slumber/wake churn between interactive taps while still slumbering before idle_power's 5 s settle (A830Idle.h).
-  const uint32_t ms = bootArg("sm8750-gpu-idle-ms", 4000);
-  config->idleMs = ms < 100 ? 100 : ms > 60000 ? 60000 : ms;
-  gpuLine("idle: slumber after %u ms", config->idleMs);
-}
-
 extern "C" void adreno830_board_idle_event(const A830IdleEvent *e)
 {
   if (!e) return;
@@ -528,45 +513,6 @@ void registerBandwidth()
   oid.oid_descr="who needs how much of the DRAM, and the votes for it";
   oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
 }
-// ---- the boost floor (sm8750-gpu-boost, machdep.sm8750_gpu_boost) ----------------------------------------------------------------
-volatile uint32_t gBoostEnabled;   // sm8750-gpu-boost=1 at start; machdep.sm8750_gpu_boost 0/1 at run time
-uint32_t gBoostArg;                // sm8750-gpu-boost=1 on the command line (never changes)
-IOReturn gpuBoost(uintptr_t arg, uintptr_t hold, uintptr_t cap)
-{
-  // Unsupported only without the boot argument (senders stop asking for the boot); switched off at run time: Offline, so the senders
-  // keep asking and the next switch-on works at once (gpu-boost342a: the A/B's first "off" ended the senders for the rest of the boot).
-  if (!gBoostArg) return kIOReturnUnsupported;
-  if (!__atomic_load_n(&gBoostEnabled, __ATOMIC_ACQUIRE)) return kIOReturnOffline;
-  if (!sm8750gpu::boostArgumentsFit(arg, hold, cap)) return kIOReturnBadArgument;
-  const uint32_t mhzOrLevel = uint32_t(arg), holdMs = uint32_t(hold), capMhz = uint32_t(cap);
-  // param4 a cap for the hold (Sm8750Thermal's launch); 0 none
-  if (capMhz ? adreno830_dcvs_boost_capped(mhzOrLevel, holdMs, capMhz) : adreno830_dcvs_boost(mhzOrLevel, holdMs)) return kIOReturnNotReady;
-  const uint32_t n = adreno830_dcvs_boost_requests();
-  if (n <= 3 || n % 1000 == 0)
-    gpuLine("boost #%u: %u%s for %u ms (sm8750-gpu-boost; every ceiling still wins)", n, mhzOrLevel, mhzOrLevel == 0 ? " (input)" :
-            mhzOrLevel <= 16 ? " (GMU level)" : " MHz", holdMs);
-  return kIOReturnSuccess;
-}
-int sysctlGpuBoost(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
-{
-  int value = int(__atomic_load_n(&gBoostEnabled, __ATOMIC_ACQUIRE));
-  const int err = sysctl_handle_int(oidp, &value, 0, req);
-  if (err || !req->newptr) return err;
-  if (value != 0 && value != 1) return EINVAL;
-  if (value && !gBoostArg) return EPERM;   // the boot argument decides whether senders exist at all
-  __atomic_store_n(&gBoostEnabled, uint32_t(value), __ATOMIC_RELEASE);
-  gpuLine("boost %s (machdep.sm8750_gpu_boost; %u requests so far)", value ? "on" : "off", adreno830_dcvs_boost_requests());
-  return 0;
-}
-void registerGpuBoost()
-{
-  static struct sysctl_oid oid;
-  oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
-  oid.oid_kind=int(CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_OID2);
-  oid.oid_name="sm8750_gpu_boost";oid.oid_handler=sysctlGpuBoost;oid.oid_fmt="I";
-  oid.oid_descr="GPU boost floor requests (sm8750-gpu-boost) taken: 1, refused: 0";
-  oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
-}
 // machdep.sm8750_gpu_busy (read-only, gpu-boost342c): the frame-weighted counters an A/B diffs between its marks (A830DcvsStats).
 int sysctlGpuBusy(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
@@ -601,34 +547,6 @@ void registerGpuMemory()
   oid.oid_kind=int(CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED|CTLFLAG_OID2);
   oid.oid_name="sm8750_gpu_memory";oid.oid_handler=sysctlGpuMemory;oid.oid_fmt="A";
   oid.oid_descr="GPU memory held, surfaces, page faults and every client's bytes and unfinished jobs";
-  oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
-}
-// ---- test-only GPU fault injection (sm8750-gpu-fault-test=1, machdep.sm8750_gpu_fault_test; gpu-daily3, from gpu/daily3c 6b890883) ------
-// Inert without the boot argument: the sysctl is then not registered. Root writes 1 (a software-watchdog hang, the class of the
-// gpu-daily1 iconservicesagent hang) or 2 (a CP hang) and the fault is reported to A830Recovery exactly as the fence watchdog or the
-// hang interrupt would report it; the recovery that follows is the real one (on the daily line: the daily recovery, no strict). Nothing
-// stops the GPU: whoever's job happens to be in flight is the "culprit". Read:
-// injections so far.
-uint32_t gFaultTests;
-int sysctlGpuFaultTest(struct sysctl_oid *oidp,void *,int,struct sysctl_req *req)
-{
-  int value=int(__atomic_load_n(&gFaultTests,__ATOMIC_ACQUIRE));
-  const int err=sysctl_handle_int(oidp,&value,0,req);
-  if(err || !req->newptr)return err;
-  if(value!=1 && value!=2)return EINVAL;
-  const uint32_t n=__atomic_add_fetch(&gFaultTests,1u,__ATOMIC_ACQ_REL);
-  gpuLine("fault test #%u: %s reported to the recovery (machdep.sm8750_gpu_fault_test, sm8750-gpu-fault-test=1)",n,
-          value==1?"a watchdog hang":"a CP hang");
-  adreno830_recovery_report(value==1?uint8_t(A830FaultWatchdog):uint8_t(A830FaultHang),0x7E57000000000000ull|n);
-  return 0;
-}
-void registerGpuFaultTest()
-{
-  static struct sysctl_oid oid;
-  oid.oid_parent=&sysctl__machdep_children;oid.oid_number=OID_AUTO;
-  oid.oid_kind=int(CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED|CTLFLAG_OID2);
-  oid.oid_name="sm8750_gpu_fault_test";oid.oid_handler=sysctlGpuFaultTest;oid.oid_fmt="I";
-  oid.oid_descr="Test only (sm8750-gpu-fault-test=1): 1 reports a watchdog hang, 2 a CP hang to the GPU recovery";
   oid.oid_version=SYSCTL_OID_VERSION;sysctl_register_oid(&oid);
 }
 // ---- the recovery's counters: machdep.sm8750_gpu_recovery (read only) ------------------------------------------------------------------
@@ -748,7 +666,7 @@ void registerGpuControls()
 // IOCPUSleepKernel runs them after every driver's kOff and before any kOn). Lines through sm8750_a830_note: all of it is thread context
 // and the logger thread may not run again before the CPUs park.
 namespace {
-A830SuspendConfig gSuspendConfig;
+bool gSuspendEnabled;           // sm8750-gpu-suspend=1
 A830SuspendMachine gSuspend;
 IOService *gService;            // the Sm8750Gpu instance
 thread_call_t gPmCall;
@@ -764,7 +682,7 @@ void suspendPublish()
   char text[160];
   snprintf(text, sizeof text, "suspends %u, refused %u, votes down %u, vote failures %u, wakes %u (failed %u, over %u ms: %u), longest %u us",
            gSuspend.suspends, gSuspend.refusals, gSuspend.voteDowns,
-           gSuspend.voteFailures, gSuspend.wakes, gSuspend.wakeFailures, gSuspendConfig.wakeBoundMs, gSuspend.overBound,
+           gSuspend.voteFailures, gSuspend.wakes, gSuspend.wakeFailures, A830SuspendWakeBoundMs, gSuspend.overBound,
            gSuspend.maxWakeUs);
   gService->setProperty("sm8750-gpu-suspend", text);
 }
@@ -777,9 +695,7 @@ void suspendGpu()
     return;
   }
   A830SuspendReport r{};
-  // sm8750-gpu-suspend-fail-test=N (a test hook, default 0): suspend N counts as a failed entry without touching the GPU.
-  const bool failTest = gSuspendConfig.failTest && n == gSuspendConfig.failTest;
-  const IOReturn result = failTest ? kIOReturnIOError : adreno830_suspend_gpu(&r);
+  const IOReturn result = adreno830_suspend_gpu(&r);
   uint8_t outcome = A830SuspendFailed;
   if (result == kIOReturnSuccess) outcome = A830SuspendOk;
   else if (result == kIOReturnNotReady) outcome = A830SuspendOff;
@@ -802,11 +718,10 @@ void suspendGpu()
     break;
   default: {
     // The recovery has the GPU: it ends (brought back or lost) before this kOff does, so the sleep never freezes a GPU half down.
-    A830PowerState *power = failTest ? nullptr : adreno830_power_state();
+    A830PowerState *power = adreno830_power_state();
     if (power) power->waitSettled();
     const IOReturn c = sm8750power::cancelSystemSleep("Sm8750Gpu", "the GPU's slumber entry failed");
-    sm8750_a830_note("gpu suspend #%u: the slumber entry FAILED (%#x%s); the recovery %s; cancel of the sleep: %s", n, unsigned(result),
-                    failTest ? ", sm8750-gpu-suspend-fail-test" : "",
+    sm8750_a830_note("gpu suspend #%u: the slumber entry FAILED (%#x); the recovery %s; cancel of the sleep: %s", n, unsigned(result),
                     !power ? "was not involved" : power->phase() == A830PowerActive ? "brought the GPU back" : "lost it",
                     c == kIOReturnSuccess ? "taken, nothing is suspended"
                     : c == kIOReturnUnsupported ? "REFUSED by the kernel (no sm8750-sleep): the system sleeps with the GPU up"
@@ -920,18 +835,15 @@ void resumeGpu()
     return;
   }
   A830SuspendReport r{};
-  const IOReturn result = adreno830_resume_gpu(gSuspendConfig.eagerWake, &r);
-  gSuspend.wakeDone(result == kIOReturnSuccess, r.wakeUs, gSuspendConfig.eagerWake ? gSuspendConfig.wakeBoundMs : 0);
+  const IOReturn result = adreno830_resume_gpu(&r);
+  gSuspend.wakeDone(result == kIOReturnSuccess, r.wakeUs);
   if (result != kIOReturnSuccess)
     sm8750_a830_note("gpu resume #%u: the WAKE FAILED (%#x): the recovery has the GPU", gSuspend.wakes + gSuspend.wakeFailures, unsigned(result));
-  else if (gSuspendConfig.eagerWake)
-    sm8750_a830_note("gpu resume #%u: GPU awake in %u.%03u ms (%s the %u ms bound): the first frame waits for nothing", gSuspend.wakes,
-                    r.wakeUs / 1000, r.wakeUs % 1000, r.wakeUs > gSuspendConfig.wakeBoundMs * 1000 ? "OVER" : "within",
-                    gSuspendConfig.wakeBoundMs);
   else
-    sm8750_a830_note("gpu resume #%u: the gate open, the GPU left asleep (sm8750-gpu-suspend-wake=0): the first submission wakes it",
-                    gSuspend.wakes);
-  if (gSuspendConfig.eagerWake) cxWakeNote(gSuspend.wakes + gSuspend.wakeFailures, r.cx);
+    sm8750_a830_note("gpu resume #%u: GPU awake in %u.%03u ms (%s the %u ms bound): the first frame waits for nothing", gSuspend.wakes,
+                    r.wakeUs / 1000, r.wakeUs % 1000, r.wakeUs > A830SuspendWakeBoundMs * 1000 ? "OVER" : "within",
+                    A830SuspendWakeBoundMs);
+  cxWakeNote(gSuspend.wakes + gSuspend.wakeFailures, r.cx);
   suspendPublish();
 }
 
@@ -942,30 +854,19 @@ void pmWork(thread_call_param_t, thread_call_param_t)
   if (gService) gService->acknowledgeSetPowerState();
 }
 
-void suspendConfigure()
-{
-  A830SuspendConfig &c = gSuspendConfig;
-  c = A830SuspendConfig{};
-  c.enabled = bootArg("sm8750-gpu-suspend", 0) == 1;
-  c.eagerWake = bootArg("sm8750-gpu-suspend-wake", 1) != 0;
-  const uint32_t bound = bootArg("sm8750-gpu-suspend-wake-ms", 100);
-  c.wakeBoundMs = bound < 1 ? 1 : bound > 10000 ? 10000 : bound;
-  c.failTest = c.enabled ? bootArg("sm8750-gpu-suspend-fail-test", 0) : 0;
-}
-
 // The starter thread, once the GPU runs: into the power tree (the contract's two states), so IOPMrootDomain takes the GPU down
 // before a system sleep and up after it.
 void suspendJoin()
 {
-  if (!gSuspendConfig.enabled || !gService || gJoined) return;
+  if (!gSuspendEnabled || !gService || gJoined) return;
   while (!__atomic_load_n(&gStartDone, __ATOMIC_ACQUIRE)) IOSleep(10);   // start() always ends with it set
   gPmCall = thread_call_allocate_with_options(pmWork, nullptr, THREAD_CALL_PRIORITY_KERNEL_HIGH, 0);
   gJoined = true;
   const IOReturn r = sm8750power::join(gService);
   sm8750_a830_note("gpu suspend: sm8750-gpu-suspend=1: %s the power tree (%#x): kOff waits for the GPU to be quiet, then the full slumber; "
-                  "PreSleep: DDR to the keepalive minimum, CX/MX let go; PostResume puts them back; kOn %s (bound %u ms)",
+                  "PreSleep: DDR to the keepalive minimum, CX/MX let go; PostResume puts them back; kOn wakes the GPU (bound %u ms)",
                   r == kIOReturnSuccess ? "joined" : "COULD NOT JOIN", unsigned(r),
-                  gSuspendConfig.eagerWake ? "wakes the GPU" : "opens the gate (the first submission wakes it)", gSuspendConfig.wakeBoundMs);
+                  A830SuspendWakeBoundMs);
   if (r != kIOReturnSuccess) gJoined = false;
   suspendPublish();
 }
@@ -980,7 +881,7 @@ void run(void *, wait_result_t)
   sm8750_a830_report(result);
   sm8750_a830_note("bring-up %s", adreno830_running() ? "done: the GPU runs" : "failed");
   if (adreno830_running()) suspendJoin();   // sm8750-gpu-suspend=1: the GPU's part of a system sleep (A830Suspend.h)
-  else if (gSuspendConfig.enabled) sm8750_a830_note("gpu suspend: sm8750-gpu-suspend=1 but the GPU does not run: not in the power tree");
+  else if (gSuspendEnabled) sm8750_a830_note("gpu suspend: sm8750-gpu-suspend=1 but the GPU does not run: not in the power tree");
   // Where the GPU-side streams go, once S3 programmed the SMMU, and again once the session's Metal clients are up. Only while the GPU
   // stays on: sm8750-gpu-slumber would collapse CX, and an unclocked SMMU read can hang the bus.
   const Adreno830Board *board = sm8750_a830_board();
@@ -1057,29 +958,17 @@ bool Sm8750Gpu::start(IOService *provider)
   static bool started;
   if (started) return true;
   started = true;
-  gLoggerPollMs = bootArg("sm8750-gpu-logger-ms", 0);
-  if (gLoggerPollMs > 1000) gLoggerPollMs = 1000;
   nanoseconds_to_absolutetime(10ull * 1000000000ull, &gRowEvery);
   gService = this;
   registerGpuMemory();
-  registerGpuBoost();
   registerBandwidth();
   registerGpuBusy();
-  gBoostArg = bootArg("sm8750-gpu-boost", 0) == 1 ? 1u : 0u;
-  __atomic_store_n(&gBoostEnabled, gBoostArg, __ATOMIC_RELEASE);
-  // sm8750_a830_note: start() runs before the line ring exists (gpu-boost342a lost these two through gpuLine).
-  if (gBoostArg) sm8750_a830_note("boost: sm8750-gpu-boost=1: the input kexts and callPlatformFunction(\"sm8750-gpu-boost\") raise a floor "
-                                 "under every ceiling (machdep.sm8750_gpu_boost)");
   registerGpuRecovery();
-  if (bootArg("sm8750-gpu-fault-test", 0) == 1) {
-    registerGpuFaultTest();
-    sm8750_a830_note("fault test: machdep.sm8750_gpu_fault_test (root, test only) reports a hang to the recovery");
-  }
   gCeilingLock = IOLockAlloc();
   registerGpuControls();
   setProperty("sm8750-gpu-ceiling-clients", sm8750gpu::kCeilingClients, 32);   // docs/policy.md §5.3: one slot per caller
-  suspendConfigure();
-  if (gSuspendConfig.enabled) {
+  gSuspendEnabled = bootArg("sm8750-gpu-suspend", 0) == 1;
+  if (gSuspendEnabled) {
     // The platform sleep and wake actions (the host votes): installed from these properties when start() returns.
     setProperty("IOPlatformSleepAction", kActionPriority, 32);
     setProperty("IOPlatformWakeAction", kActionPriority, 32);
@@ -1094,8 +983,7 @@ bool Sm8750Gpu::start(IOService *provider)
     gRing.text = nullptr;
   } else {
     thread_deallocate(thread);
-    sm8750_a830_note("line ring %u x %u bytes, logger thread running (%s)", RingLines, RingBytes,
-                    gLoggerPollMs ? "polling: sm8750-gpu-logger-ms" : "woken by each line, a look once a second");
+    sm8750_a830_note("line ring %u x %u bytes, logger thread running", RingLines, RingBytes);
   }
   const bool following = gDisplayFollow.start(displayChanged, nullptr);
   sm8750_a830_note("display power: %s", following ? "following NativeGopDisplay's messages" : "NOT followed (no notification)");
@@ -1148,11 +1036,6 @@ IOReturn Sm8750Gpu::callPlatformFunction(const OSSymbol *functionName, bool wait
   // per change of the ceiling in force, the first 8 then every 10th, 100th, ...
   if (functionName && functionName->isEqualTo("sm8750-gpu-ceiling"))
     return ceilingSet(uintptr_t(param2), uintptr_t(param1));
-  // A boost floor (Sm8750GpuBoost.h; boost342 / GPU-DAILY.md): param1 0 = the input boost, 1..16 a GMU level, else MHz; param2 the
-  // hold in ms (0 = the touch hold). From the input kexts and the CPU agent's boost policy; every ceiling still wins. Only with
-  // sm8750-gpu-boost=1 (machdep.sm8750_gpu_boost switches it at run time); otherwise unsupported, so senders stop asking.
-  if (functionName && functionName->isEqualTo("sm8750-gpu-boost"))
-    return gpuBoost(uintptr_t(param1), uintptr_t(param2), uintptr_t(param4));
   if (functionName && functionName->isEqualTo("sm8750-llcc-island-ready")) {
     if (!param1) return kIOReturnBadArgument;
     *static_cast<bool *>(param1) = islandReady();

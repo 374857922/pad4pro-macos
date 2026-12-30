@@ -55,7 +55,6 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
     levelSince_=0;haveSample_=false;lastBusyPermille_=0;khzNs_=0;idle_=false;
     submits_=seenSubmits_=inputEvents_=inputSeen_=0;
     lastSubmitNs_=touchUntil_=0;
-    boostKhz_=boostCapKhz_=0;boostUntilNs_=boostCapUntilNs_=0;
     nextStatus_=nextWatchdog_=0;residencyStart_=lastAccount_=0;statusBusyNs_=statusNs_=0;
     for(auto &ns:residencyNs_)ns=0;
     /* UniXNU-piano: a ceiling set before S10 holds from the first vote (pagani-gpu-dcvs=0's at start included). */
@@ -141,7 +140,6 @@ uint8_t A830Dcvs::ceiling() const
 {
     uint8_t ceiling=knobCeiling_;
     if(externalCeiling_)ceiling=min8(ceiling,externalCeiling_);
-    if(const uint32_t cap=boostCap(env_.nowNs(env_.context)))ceiling=min8(ceiling,levelAtMost(cap));
     return ceiling?ceiling:1;
 }
 
@@ -207,33 +205,6 @@ void A830Dcvs::noteFrame(uint64_t since,uint64_t done,uint64_t due,uint64_t peri
     if(ran && done>since && due>since)
         erhaiTrace(&erhai_trace_gpu,kErhaiTraceGpuFrame,ran/1000,uint32_t((done-since)/1000),uint32_t((due-since)/1000));
 #endif
-}
-
-uint32_t A830Dcvs::boostCap(uint64_t now) const
-{
-    const uint32_t cap=__atomic_load_n(&boostCapKhz_,__ATOMIC_ACQUIRE);
-    return cap && now<__atomic_load_n(&boostCapUntilNs_,__ATOMIC_ACQUIRE)?cap:0;
-}
-
-void A830Dcvs::requestBoost(uint32_t khz,uint32_t holdMs,uint32_t capKhz)
-{
-    if(!khz)khz=config_.touchBoostKhz;
-    if(!holdMs)holdMs=config_.touchHoldMs;
-    if(holdMs>5000)holdMs=5000;
-    const uint64_t now=env_.nowNs(env_.context),until=now+ms(holdMs);
-    if(capKhz) {
-        /* the lowest cap of the caps in force, until the latest of their ends */
-        const uint32_t held=boostCap(now);
-        __atomic_store_n(&boostCapKhz_,held && held<capKhz?held:capKhz,__ATOMIC_RELEASE);
-        if(until>__atomic_load_n(&boostCapUntilNs_,__ATOMIC_ACQUIRE))__atomic_store_n(&boostCapUntilNs_,until,__ATOMIC_RELEASE);
-    }
-    /* Racing callers are benign: at worst a request's floor is the other's for its hold. */
-    const uint64_t end=__atomic_load_n(&boostUntilNs_,__ATOMIC_ACQUIRE);
-    const uint32_t floor=__atomic_load_n(&boostKhz_,__ATOMIC_ACQUIRE);
-    __atomic_store_n(&boostKhz_,now>=end?khz:(khz>floor?khz:floor),__ATOMIC_RELEASE);
-    if(until>end)__atomic_store_n(&boostUntilNs_,until,__ATOMIC_RELEASE);
-    __atomic_fetch_add(&stats_.boostRequests,1u,__ATOMIC_RELAXED);
-    power_->wakeService();
 }
 
 void A830Dcvs::park()
@@ -306,7 +277,6 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
         const auto lookAt=[&](uint64_t when) {if(when>now && when<next)next=when;};
         lookAt(lastSample_+period());
         lookAt(touchUntil_);
-        lookAt(__atomic_load_n(&boostUntilNs_,__ATOMIC_ACQUIRE));
         /* A submission that still saw the GPU busy woke nobody. */
         if(idle_ && __atomic_load_n(&submits_,__ATOMIC_SEQ_CST)!=submits)next=now;
     } else {
@@ -414,7 +384,6 @@ uint8_t A830Dcvs::wanted(uint64_t now) const
     if(!config_.governor)return fixedLevel();
     uint8_t level=idle_?floor_:max8(levelAtLeast(governor_.khz()),floor_);
     if(now<touchUntil_)level=max8(level,levelAtLeast(config_.touchBoostKhz));
-    if(now<__atomic_load_n(&boostUntilNs_,__ATOMIC_ACQUIRE))level=max8(level,levelAtLeast(__atomic_load_n(&boostKhz_,__ATOMIC_ACQUIRE)));
     return min8(level,ceiling());
 }
 
@@ -532,35 +501,6 @@ void A830Dcvs::periodic(uint64_t now)
 extern "C" void adreno830_dcvs_frame(uint64_t since,uint64_t done,uint64_t due,uint64_t period)
 {
     if(A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE))dcvs->noteFrame(since,done,due,period);
-}
-
-extern "C" int adreno830_dcvs_boost(uint32_t mhz_or_level,uint32_t hold_ms)
-{
-    A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE);
-    if(!dcvs)return -1;
-    uint32_t khz=0;
-    if(mhz_or_level && mhz_or_level<=Adreno830LevelMax)khz=dcvs->khz(uint8_t(mhz_or_level));
-    else if(mhz_or_level)khz=mhz_or_level*1000u;
-    dcvs->requestBoost(khz,hold_ms);
-    return 0;
-}
-
-extern "C" int adreno830_dcvs_boost_capped(uint32_t mhz_or_level,uint32_t hold_ms,uint32_t cap_mhz)
-{
-    A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE);
-    if(!dcvs)return -1;
-    if(cap_mhz && (cap_mhz<160 || cap_mhz>1100))return -2;
-    uint32_t khz=0;
-    if(mhz_or_level && mhz_or_level<=Adreno830LevelMax)khz=dcvs->khz(uint8_t(mhz_or_level));
-    else if(mhz_or_level)khz=mhz_or_level*1000u;
-    dcvs->requestBoost(khz,hold_ms,cap_mhz*1000u);
-    return 0;
-}
-
-extern "C" uint32_t adreno830_dcvs_boost_requests(void)
-{
-    A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE);
-    return dcvs?__atomic_load_n(&dcvs->stats().boostRequests,__ATOMIC_RELAXED):0;
 }
 
 extern "C" bool adreno830_dcvs_busy(A830DcvsBusy *out)
