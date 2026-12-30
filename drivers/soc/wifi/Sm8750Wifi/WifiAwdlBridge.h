@@ -1180,23 +1180,26 @@ struct WifiAwdlBridge {
       return false;
     }
     const uint32_t slotCount = reoqDma.bytes / kAwdlReoqBytes;
-    const uint32_t off = (slotCount ? (reoqSlotIdx % slotCount) : 0u) * kAwdlReoqBytes;
     if (subStep == 1) {
+      const uint32_t off = reoqSlotIdx * kAwdlReoqBytes;
       reoQueueInit(reoqDma.va + off, 0, 1, 0);
       dmaWmb();
       const uint32_t n =
           assocBuildReorderQueueSetup(w, wmiScratch, sizeof wmiScratch, kAwdlVdevId, activeBssid, 0, reoqDma.bus + off, 1);
       if (!n || io.sendWmi(io.ctx, wmiScratch, n) != 1) return false;
+      // The QoS address has been submitted, even if non-QoS setup never posts.
+      reoqSlotIdx = (reoqSlotIdx + 1u) % slotCount;
       subStep = 2;
       return false;
     }
     if (subStep == 2) {
+      const uint32_t slot = reoqSlotIdx ? reoqSlotIdx - 1u : slotCount - 1u;
+      const uint32_t off = slot * kAwdlReoqBytes;
       reoQueueInit(reoqDma.va + off + kReoQueueQosBytes, kStaNonQosTid, 1, 0);
       dmaWmb();
       const uint32_t n = assocBuildReorderQueueSetup(w, wmiScratch, sizeof wmiScratch, kAwdlVdevId, activeBssid,
                                                      kStaNonQosTid, reoqDma.bus + off + kReoQueueQosBytes, 1);
       if (!n || io.sendWmi(io.ctx, wmiScratch, n) != 1) return false;
-      if (slotCount) reoqSlotIdx = (reoqSlotIdx + 1u) % slotCount;
       subStep = 3;
       return false;
     }

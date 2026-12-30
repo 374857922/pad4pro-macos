@@ -580,8 +580,31 @@ static void testAuditSafetyGuards()
   t += 1200;  // past 1000 ms backoff
   for (int i = 0; i < 16 && bridge->state != AwdlState::WaitingBssMap; ++i) tick();
   assert(bridge->state == AwdlState::WaitingBssMap);
+  // Start at the ring boundary. No queues have been published in this fixture yet.
+  bridge->reoqSlotIdx = kAwdlReoqSlots - 1u;
+  auto checkQueue = [&](uint32_t tid, uint32_t off) {
+    const auto &msg = radio.wmiPayloads.back();
+    uint32_t bytes = 0;
+    const auto *cmd = wmiFind(msg.data() + 4, uint32_t(msg.size()) - 4, kWmiTagReorderQueueSetupCmd, &bytes);
+    assert(cmd && bytes == kWmiReorderQueueSetupWords * 4 && wmiGet(cmd, 3) == tid);
+    assert((uint64_t(wmiGet(cmd, 5)) << 32 | wmiGet(cmd, 4)) == bridge->reoqDma.bus + off);
+  };
   pushHttPeer(htt, false, kAwdlVdevId, 30, 0x300, 0x1, kAwdlDefaultBssid);
-  for (int i = 0; i < 8 && bridge->state != AwdlState::WaitingStartResp; ++i) tick();
+  tick();  // enter StartingVdev
+  tick();  // peer default routing
+  radio.credits = 0;
+  tick();
+  assert(bridge->reoqSlotIdx == kAwdlReoqSlots - 1u);  // no QoS command posted
+  radio.credits = 1;
+  tick();
+  const uint32_t last = (kAwdlReoqSlots - 1u) * kAwdlReoqBytes;
+  checkQueue(0, last);
+  assert(bridge->reoqSlotIdx == 0u);  // the first posted command reserves the pair
+  tick();  // no credit for non-QoS
+  radio.credits = -1;
+  tick();
+  checkQueue(kStaNonQosTid, last + kReoQueueQosBytes);
+  tick();
   assert(bridge->state == AwdlState::WaitingStartResp);
   tick(kAwdlStepTimeoutMs);
   assert(bridge->state == AwdlState::TeardownPeers && bridge->bringupFailures == 2u);
@@ -598,13 +621,42 @@ static void testAuditSafetyGuards()
   tick();  // WaitingTeardownDelete
   feedVdevDeleteResp(*bridge, kAwdlVdevId, t * 1000);
   tick();
+  assert(bridge->state == AwdlState::Off && bridge->reoqSlotIdx == 0u);
+
+  // Abandon the next setup after only QoS posts. Completing teardown must not undo its reservation.
+  bridge->setDesiredConfig(cfg);
+  for (int i = 0; i < 16 && bridge->state != AwdlState::WaitingBssMap; ++i) tick();
+  pushHttPeer(htt, false, kAwdlVdevId, 30, 0x300, 0x1, kAwdlDefaultBssid);
+  tick();  // enter StartingVdev
+  tick();  // peer default routing
+  radio.credits = 1;
+  tick();  // QoS, exhaust the last credit
+  checkQueue(0, 0);
+  tick(kAwdlStepTimeoutMs);
+  assert(bridge->state == AwdlState::TeardownBssPeer && bridge->reoqSlotIdx == 1u);
+  radio.credits = -1;
+  tick();  // flush
+  tick();  // delete
+  pushHttPeer(htt, true, kAwdlVdevId, 30, 0, 0, kAwdlDefaultBssid);
+  feedPeerDeleteResp(*bridge, kAwdlVdevId, kAwdlDefaultBssid, t * 1000);
+  tick();
+  tick();
+  feedVdevDeleteResp(*bridge, kAwdlVdevId, t * 1000);
+  tick();
   assert(bridge->state == AwdlState::Off && bridge->reoqSlotIdx == 1u);
 
   // Now bring up cleanly to Running.
   bridge->setDesiredConfig(cfg);  // resets bringupFailures
   for (int i = 0; i < 16 && bridge->state != AwdlState::WaitingBssMap; ++i) tick();
   pushHttPeer(htt, false, kAwdlVdevId, 31, 0x301, 0x2, kAwdlDefaultBssid);
-  for (int i = 0; i < 8 && bridge->state != AwdlState::WaitingStartResp; ++i) tick();
+  tick();  // enter StartingVdev
+  tick();  // peer default routing
+  tick();
+  checkQueue(0, kAwdlReoqBytes);
+  tick();
+  checkQueue(kStaNonQosTid, kAwdlReoqBytes + kReoQueueQosBytes);
+  tick();
+  assert(bridge->state == AwdlState::WaitingStartResp);
   feedVdevStartResp(*bridge, kAwdlVdevId, 0, t * 1000);
   for (int i = 0; i < 8 && bridge->state != AwdlState::Running; ++i) tick();
   assert(bridge->state == AwdlState::Running && bridge->reoqSlotIdx == 2u);
