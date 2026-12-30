@@ -45,6 +45,7 @@ extern "C" uint64_t erhai_gpu_irq_diagnostic(unsigned);
 #include "Adreno830Status.h"
 #include "Adreno830Device.h"
 #include "A830Recovery.h"
+#include "Adreno830Scale.h"
 #include "GpuFrame.h"
 #include "GpuUserClient.h"
 #include "Sm8750BandwidthVotes.h"
@@ -1014,6 +1015,46 @@ extern "C" int sm8750_gpu_frame_wait(GpuFrame *frame)
   return status == kIOReturnAborted ? kIOReturnNotResponding : status;
 }
 
+// IOSurface.kext's exported members, as GpuUserClient.cpp takes a program's surfaces.
+IOMemoryDescriptor *surfaceMemory(const OSObject *) __asm("__ZNK9IOSurface19getMemoryDescriptorEv");
+uint64_t surfaceOffset(const OSObject *) __asm("__ZNK9IOSurface14getAllocOffsetEv");
+uint64_t surfaceBytes(const OSObject *) __asm("__ZNK9IOSurface12getAllocSizeEv");
+
+namespace {
+Adreno830Scaler gScaler;   // the copy thread's of the external display (Sm8750GpuScale.h)
+
+IOReturn scaleFrame(const GpuScale *request)
+{
+  if (!request) {
+    gScaler.stop();
+    return kIOReturnSuccess;
+  }
+  GpuDevice *device = GpuStarted();
+  if (!device) return kIOReturnNotReady;
+  if (!gScaler.ready()) {
+    auto *page = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, GpuPageBytes, GpuPageSize);
+    if (!page) return kIOReturnNoMemory;
+    memset(page->getBytesNoCopy(), 0, GpuPageBytes);
+    GpuConnection *connection = device->open(static_cast<GpuPage *>(page->getBytesNoCopy()), page, 0, "external display", true);
+    if (!connection) {
+      page->release();
+      return kIOReturnNoMemory;
+    }
+    if (const IOReturn status = gScaler.start(device, connection)) return status;
+  }
+  auto *surface = static_cast<OSObject *>(const_cast<void *>(request->surface));
+  surface->retain();
+  if (const IOReturn status = gScaler.draw(*request, surface, surfaceMemory(surface), surfaceOffset(surface), surfaceBytes(surface)))
+    return status;
+  // To the clock the frame is all of it: from the start of the job that wrote the surface until now.
+  const uint64_t done = mach_absolute_time();
+  GpuRun written{};
+  if (device->waitSurface(surface, done, &written) == kIOReturnSuccess && written.done)
+    adreno830_dcvs_frame(GpuAbsToNs(written.since), GpuAbsToNs(done), GpuAbsToNs(request->wanted), GpuAbsToNs(request->period));
+  return kIOReturnSuccess;
+}
+}  // namespace
+
 IOReturn Sm8750Gpu::callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1, void *param2, void *param3,
                                          void *param4)
 {
@@ -1021,6 +1062,7 @@ IOReturn Sm8750Gpu::callPlatformFunction(const OSSymbol *functionName, bool wait
   if (functionName && functionName->isEqualTo(kGpuFrameFunction)) {
     return param1 ? sm8750_gpu_frame_wait(static_cast<GpuFrame *>(param1)) : kIOReturnBadArgument;
   }
+  if (functionName && functionName->isEqualTo(kGpuScaleFunction)) return scaleFrame(static_cast<const GpuScale *>(param1));
   // Sm8750Thermal's passive trip (docs/drivers/thermal.md §10.5) and the power profile (Sm8750Policy, docs/policy.md §5.3): a reversible
   // DCVS ceiling, param1 = kHz (0 clears), param2 = the caller's slot (null: 0, thermal; 1 the power profile; 2..3 free). The lowest
   // non-zero slot is the ceiling (Sm8750GpuCeiling.h, adreno830_dcvs_set_ceiling; one set before S10 applies when the DCVS starts). A line

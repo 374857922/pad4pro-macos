@@ -551,10 +551,10 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-rec
 "$OUT/t"
 '''
 
-# The core's own tests on the machine of adreno830/tests/GpuMachine.h, then what only the Adreno 830's rings do.
+# The core's own tests on the machine of adreno830/tests/GpuMachine.h, then what only the Adreno 830's rings do, and the display's scaler.
 [[test]]
 name = "gpu-device"
-paths = ["drivers/soc/gpu/", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py"]
+paths = ["drivers/soc/gpu/", "drivers/common/include/Sm8750GpuScale.h", "pins/turnipmetal.lock.toml", "tools/build-support/turnipmetal.py"]
 needs = ["TURNIPMETAL"]
 run = '''
 t=$(tools/build-support/turnipmetal.py "$OUT")
@@ -562,12 +562,12 @@ a=drivers/soc/gpu/Sm8750Gpu/adreno830
 pm4=drivers/soc/gpu/Sm8750Gpu/kits/AdrenoPM4
 mkdir -p "$OUT/host/IOKit" "$OUT/host/libkern/c++" "$OUT/obj"
 for h in IOKit/{IOTypes,IOReturn,IOLib,IOBufferMemoryDescriptor}.h libkern/c++/OSObject.h; do echo '#include "GpuHost.h"' > "$OUT/host/$h"; done
-flags="-O1 -DGPU_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -I$a/tests -I$t/tests/kernel -I$t -I$t/kernel -I$t/kernel/ArmSmmu4K -Idrivers/soc/gpu -I$a -I$pm4"
+flags="-O1 -DGPU_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -I$a/tests -I$t/tests/kernel -I$t -I$t/kernel -I$t/kernel/ArmSmmu4K -Idrivers/soc/gpu -Idrivers/common/include -I$a -I$pm4"
 for f in "$t"/kernel/ArmSmmu4K/*.c "$pm4/AdrenoPM4.c"; do cc -std=c11 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"; done
 for f in "$t"/kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp "$t/tests/kernel/HostSched.cpp" "$a"/{A830Rings,NativeAdrenoRing,NativeAdrenoSmmuContext}.cpp; do
   c++ -std=c++23 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
 done
-for f in "$t"/tests/kernel/{gpu-device,sparse-memory}.cpp drivers/soc/gpu/tests/a830-rings.cpp; do
+for f in "$t"/tests/kernel/{gpu-device,sparse-memory}.cpp drivers/soc/gpu/tests/{a830-rings,a830-scale}.cpp; do
   c++ -std=c++23 $flags "$f" "$OUT/obj/"*.o -pthread -o "$OUT/t"
   ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 done
