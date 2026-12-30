@@ -1064,6 +1064,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
     console = config['ramoops_base'] + config['console_offset']
     if data:
         # Boot the desktop from the system disk on the macos partition. The firmware keeps the panel state.
+        # sheng-smp starts the CPUs but the first: ArmCpu reads it, whose source the kernel's build fetches.
         args = (f'sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
                 'vm_compressor=4 '
                 'sm8750-usb=2 sm8750-usb-net=1 sm8750-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
