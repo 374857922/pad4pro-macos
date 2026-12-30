@@ -1536,6 +1536,7 @@ class Protocol(unittest.TestCase):
         'done': {'mode': str, 'reboot_in': int, 'reserved': list, 'note': (str, type(None))},
         'error': {'step': str, 'detail': str, 'log': (str, type(None))},
         'host_busy': {},
+        'charging': {'battery': int, 'charging': bool, 'filling': bool},   # from the interface itself (main.c)
     }
     DEVICE = {'model': str, 'ram_gb': int, 'disk_gb': int, 'battery': (int, type(None)), 'charging': bool,
               'systems': list}

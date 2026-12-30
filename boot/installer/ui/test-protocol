@@ -108,6 +108,9 @@ def main():
         *(step for m, label in zip(environment, ('更新安装环境到 0.15.0', '正在更新', '安装环境已更新'))
           for step in (m, {'tap': label})), {'tap': '重启'},
         errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'}, {'tap': '正在关机…'},
+        first['charging'], {'tap': '76%'}, {'tap': '正在充电  ·  Charging'}, {'tap': '按电源键开机  ·  Press the power button to start'},
+        dict(first['charging'], filling=False), {'tap': '已接电源  ·  power connected'},
+        dict(first['charging'], battery=-1, charging=False, filling=False), {'tap': '—'},
         host_busy, {'tap': '电脑正在操作这台平板'}, {'tap': '请在电脑上查看进度，完成前不要关机。'},
         *({'screen': s} for s in ('welcome', 'layouts', 'wifi', 'confirm', 'progress', 'done', 'error', 'bogus')),
         {'screen': 7}, 'not json', '[1,2]',

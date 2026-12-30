@@ -1920,6 +1920,15 @@ run = 'boot/installer/ui/test-protocol "$OUT" "${XDG_CACHE_HOME:-$HOME/.cache}/o
 timeout = 900
 
 [[test]]
+name = "installer-charging"
+paths = ["boot/installer/ui/charging.c", "boot/installer/ui/charging.h", "tests/installer/test_charging.c"]
+run = '''
+cc -std=gnu11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iboot/installer/ui tests/installer/test_charging.c boot/installer/ui/charging.c -o "$OUT/t"
+mkdir "$OUT/sys"
+"$OUT/t" "$OUT/sys"
+'''
+
+[[test]]
 name = "installer-erhai-net"
 paths = ["boot/installer/erhai-net", "tests/installer/test_erhai_net.py"]
 run = "python3 tests/installer/test_erhai_net.py"
