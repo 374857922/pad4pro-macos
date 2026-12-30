@@ -1198,29 +1198,6 @@ extern "C" int native_ufs_store_submit_pages_batch_async (int write, int fua, ui
                                          segments, baseOffset, cb, ctx);
 }
 
-// Per-layer UFS timing counters in mach_absolute_time ticks for diagnostics:
-// out[0]=completions, out[1]=devTicks (submit->IRQ), out[2]=irq2cbCount, out[3]=irq2cbTicks, out[4]=qosHolds, out[5]=qosHeldTicks.
-extern "C" void native_ufs_perf_snapshot (uint64_t out[6])
-{
-  if (!out) return;
-  out[0] = __atomic_load_n (&gAsyncEngine.completions, __ATOMIC_RELAXED);
-  out[1] = __atomic_load_n (&gAsyncEngine.devTicks, __ATOMIC_RELAXED);
-  out[2] = __atomic_load_n (&gAsyncEngine.irq2cbCount, __ATOMIC_RELAXED);
-  out[3] = __atomic_load_n (&gAsyncEngine.irq2cbTicks, __ATOMIC_RELAXED);
-  out[4] = __atomic_load_n (&gCpuQos.holds, __ATOMIC_RELAXED);
-  uint64_t held = __atomic_load_n (&gCpuQos.heldTicks, __ATOMIC_RELAXED);
-  if (gCpuQosLock) {
-    IOSimpleLockLock (gCpuQosLock);
-    held = gCpuQos.heldTicks;
-    if (gCpuQos.handle >= 0) {
-      const uint64_t now = mach_absolute_time ();
-      if (now > gCpuQos.since) held += now - gCpuQos.since;
-    }
-    IOSimpleLockUnlock (gCpuQosLock);
-  }
-  out[5] = held;
-}
-
 extern "C" int native_ufs_store_sync (void)
 {
   if (storeMode () != 2 || !gStoreRegionBlocks) return 0;

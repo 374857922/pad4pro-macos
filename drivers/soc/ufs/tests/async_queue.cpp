@@ -359,7 +359,6 @@ static void testOutOfOrderAsyncCompletion ()
   assert (engine.checkTimeouts (1000) == 0);
   assert (!engine.isDown ());
   assert (engine.completions == 31);
-  assert (engine.devTicks > 0 && engine.irq2cbCount == 31 && engine.irq2cbTicks > 0);
   for (unsigned i = 0; i < 31; ++i) assert (recs[i].called);
 
   // Explicit disarmTimeout() cancels an armed watchdog (suspend / stop).
@@ -395,7 +394,7 @@ static void testDirectWaitWakeAndRecovery ()
     assert (port.deliveryScheduled == 0);
     assert (port.directWakes[2].woken && port.directWakes[2].status == kUfsAsyncOk &&
             port.directWakes[2].ocs == 0 && !port.directWakes[2].live);
-    assert (engine.devTicks == 40 && engine.completions == 1 && engine.irq2cbCount == 0);
+    assert (engine.completions == 1);
   }
 
   // Case 2: a timeout with mixed direct-wait and callback slots in flight: nothing completes, the error handler is scheduled; after
@@ -904,10 +903,10 @@ static void testCpuQosLifecycle ()
   assert (port.releaseCalls == 0 && port.activeHandle >= 0);
   assert (port.armCalls == 2 && port.lastDelayUs == kSm8750CpuQosLingerUs - 2000);
 
-  // Timer fires after full linger idle -> releases hold and accounts heldTicks.
+  // Timer fires after full linger idle -> releases hold.
   port.nowUs += kSm8750CpuQosLingerUs;
   sm8750CpuQosTimer (port, q);
-  assert (port.releaseCalls == 1 && port.activeHandle < 0 && q.heldTicks > 0);
+  assert (port.releaseCalls == 1 && port.activeHandle < 0);
 
   // Re-acquires on next burst, then quiesce immediately releases and suppresses holds during sleep.
   port.nowUs += 50000;

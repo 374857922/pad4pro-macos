@@ -28,10 +28,6 @@ struct Sm8750CpuQos {
   int handle = -1;
   bool armed = false;
   bool quiesced = false;
-  uint64_t holds = 0;
-  uint64_t releases = 0;
-  uint64_t heldTicks = 0;
-  uint64_t since = 0;
 };
 
 template <class Port>
@@ -41,8 +37,6 @@ static inline void sm8750CpuQosTakeLocked (Port &port, Sm8750CpuQos &q)
   const int h = port.hold (q.limitUs);
   if (h < 0) return;
   __atomic_store_n (&q.handle, h, __ATOMIC_SEQ_CST);
-  ++q.holds;
-  q.since = port.now ();
   // The last end may have come before the handle was there to see: nobody else would arm the timer.
   if (!__atomic_load_n (&q.inflight, __ATOMIC_SEQ_CST) && !__atomic_exchange_n (&q.armed, true, __ATOMIC_SEQ_CST))
     port.arm (port.ticks (q.lingerUs));
@@ -55,9 +49,6 @@ static inline void sm8750CpuQosGiveLocked (Port &port, Sm8750CpuQos &q)
   if (h < 0) return;
   __atomic_store_n (&q.handle, -1, __ATOMIC_SEQ_CST);
   port.release (h);
-  ++q.releases;
-  const uint64_t t = port.now ();
-  if (t > q.since) q.heldTicks += t - q.since;
 }
 
 // Command entered flight (thread context). Fast path: one atomic add + one atomic load.
