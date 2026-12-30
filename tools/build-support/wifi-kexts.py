@@ -22,8 +22,8 @@ WORK.mkdir(exist_ok=True)
 subprocess.run([sys.executable, ERHAI / 'board-header.py', driver['BOARD']['TOML'],
                 WORK / 'ErhaiWifiBoard.h'], check=True)
 includes = [WORK, WIFI, ERHAI / 'include', driver['INCLUDE']]
-driver['compile_driver']('Sm8750Wifi', [WIFI / 'Sm8750Wifi.cpp', ERHAI / 'WifiFirmware.cpp', WIFI / 'WifiQrtr.c',
-                        WIFI / 'WifiProfileFile.c'], includes, descriptor=ERHAI / 'Sm8750Wifi.json')
+driver['compile_driver']('Sm8750Wifi', [WIFI / 'Sm8750Wifi.cpp', ERHAI / 'WifiFirmware.cpp', WIFI / 'WifiQrtr.c'],
+                         includes, descriptor=ERHAI / 'Sm8750Wifi.json')
 driver['compile_driver']('Sm8750WifiEthernet', [WIFI / 'Sm8750WifiEthernet.cpp'], includes,
                          descriptor=ERHAI / 'Sm8750WifiEthernet.json')
 

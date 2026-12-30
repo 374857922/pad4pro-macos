@@ -511,10 +511,12 @@ static void testStaProtectedTeardown()
 
 static void testSaeProfile()
 {
-  const char saeText[] = "ssid=wpa3-lab\nsecurity=wpa3-sae\npsk=correct horse battery\n";
   sm8750_wifi_profile p = {};
-  CHECK(sm8750_wifi_profile_parse(reinterpret_cast<const uint8_t *>(saeText), sizeof saeText - 1, &p) == nullptr);
-  CHECK(p.security == Sm8750WifiSecSae && p.psk_len == 21);
+  p.magic = SM8750_WIFI_PROFILE_MAGIC;
+  p.version = SM8750_WIFI_PROFILE_VERSION;
+  p.security = Sm8750WifiSecSae;
+  p.ssid[0] = 'x';
+  p.ssid_len = 1;
   CHECK(std::strcmp(sm8750_wifi_security_name(Sm8750WifiSecSae), "WPA3-SAE") == 0);
   // 64 non-hex ASCII password is valid for SAE
   std::memset(p.psk, 'z', 64);

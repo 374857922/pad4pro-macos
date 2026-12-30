@@ -2895,23 +2895,6 @@ void profileClear()
 // Filled in at run time rather than by SYSCTL_OID's static initializer: its parent and handler are signed pointers on arm64e
 // (the same pattern as Sm8750Policy's).
 
-// Written once by sm8750-wifi-controls, which ends when it reads its 1 back.
-uint32_t gPowerExplicit;
-int sysctlPowerExplicit(struct sysctl_oid *, void *, int, struct sysctl_req *req)
-{
-  int value = int(__atomic_load_n(&gPowerExplicit, __ATOMIC_ACQUIRE));
-  int err = SYSCTL_OUT(req, &value, sizeof value);
-  if (err || !req->newptr) return err;
-  int incoming = 0;
-  if (req->newlen != sizeof incoming) return EINVAL;
-  err = SYSCTL_IN(req, &incoming, sizeof incoming);
-  if (err) return err;
-  if (incoming != 1) return EINVAL;
-  __atomic_store_n(&gPowerExplicit, 1u, __ATOMIC_RELEASE);
-  return 0;
-}
-struct sysctl_oid gOidPowerExplicit;
-
 // machdep.sm8750_wifi_apple80211 (read only): the kernel argument sm8750-wifi-apple80211 as the kexts read it (kern.bootargs
 // does not show the arguments of the device tree's tail), for the airportd kick's gate.
 int sysctlApple80211(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -3014,19 +2997,6 @@ void registerPhySysctls()
   gOidNativeBoot.oid_descr = "airportd owns boot association and the native saved profile";
   gOidNativeBoot.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&gOidNativeBoot);
-}
-
-void registerPsSysctl()
-{
-  gOidPowerExplicit.oid_parent = &sysctl__machdep_children;
-  gOidPowerExplicit.oid_number = OID_AUTO;
-  gOidPowerExplicit.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  gOidPowerExplicit.oid_name = "sm8750_wifi_power_explicit";
-  gOidPowerExplicit.oid_handler = sysctlPowerExplicit;
-  gOidPowerExplicit.oid_fmt = "I";
-  gOidPowerExplicit.oid_descr = "1 once sm8750-wifi-controls has handed Wi-Fi power to the desktop";
-  gOidPowerExplicit.oid_version = SYSCTL_OID_VERSION;
-  sysctl_register_oid(&gOidPowerExplicit);
 }
 
 // ============================================================================================ level 7: the join (WifiSta.h)
@@ -6754,7 +6724,6 @@ bool Sm8750Wifi::start(IOService *provider)
   if (gArgs.level) {
     netRegister();
     portRegister();
-    registerPsSysctl();
     registerPhySysctls();
     // Its kOff stops the radio (Sm8750PowerContract.h).
     const IOReturn rc = sm8750power::join(this);

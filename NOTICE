@@ -340,8 +340,8 @@ WCN7860 Wi-Fi and macOS network services
   drivers/soc/wifi holds the WCN7860 driver promoted from
   3365412ecd7bfe63fd7a7c83e309a25c8bec6119 and renamed to Sm8750Wifi /
   Sm8750WifiEthernet; userland/wifi-services holds the vendored macOS
-  userland services (sm8750-wifi-supplicant, sm8750-wifi-controls,
-  sm8750-wifi-join, sm8750-airportd-kick) under BSD-2-Clause-Patent.
+  userland services (sm8750-wifi-supplicant, sm8750-airportd-kick) under
+  BSD-2-Clause-Patent.
   drivers/soc/wifi adapts board resources, power, firmware delivery, WLAN
   configuration, PMF (802.11w) / BIP-CMAC-128, and WPA3-SAE Group 19 H&P/H2E
   (importing WifiBip.h and WifiSae.h from 8980e9c353acecf7e3165be9b76bea5ffc78d0c4
@@ -350,8 +350,7 @@ WCN7860 Wi-Fi and macOS network services
   userland/wifi-services/sm8750-wifi-supplicant adds BSD-2-Clause-Patent
   AES-128-CMAC, KDF-384, IGTK KDE, and NIST P-256 WPA3-SAE Group 19 H&P/H2E
   support (SaeP256.h, SaeCrypto.h) per IEEE 802.11-2020 section 12.4/12.7,
-  RFC 4493, RFC 5869, and RFC 9380; sm8750-wifi-join adds WPA3-Personal
-  saved-profile provisioning.
+  RFC 4493, RFC 5869, and RFC 9380.
   The local changes in drivers/soc/wifi also carry the upstream fixes 84efb729
   (join receipts scoped to the current association) and fb0c440f (radio OFF
   acknowledgements across a same-cycle ON).

@@ -252,13 +252,12 @@ void Sm8750WifiEthernet::netLink(void *ctx, int state, const uint8_t *mac, uint3
     state = SM8750_WIFI_LINK_DOWN;
   const bool queueOpen = state != SM8750_WIFI_LINK_DOWN;
   const bool dataUp = state == SM8750_WIFI_LINK_DATA;
-  // The station takes en0's address unless a join profile names one of its own (WifiProfile.h, mac=); en0 then takes the
-  // station's, as a Mac's Wi-Fi interface takes a private address, so that its frames carry the source the station joined with.
+  // The frames must carry the address the station joined with: where the two differ, en0 takes the station's.
   if (mac && queueOpen && memcmp(mac, self->fAddress.bytes, sizeof self->fAddress.bytes) != 0) {
     ifnet_t ifp = self->fInterface ? self->fInterface->getIfnet() : nullptr;
     const errno_t rc = ifp ? ifnet_set_lladdr(ifp, mac, sizeof self->fAddress.bytes) : ENXIO;
     if (!rc) memcpy(self->fAddress.bytes, mac, sizeof self->fAddress.bytes);
-    note("the station joined with an address of its own (a join profile names one): the interface %s (%d)",
+    note("the station joined with an address of its own: the interface %s (%d)",
          rc ? "cannot take it, its frames carry the wrong source" : "takes it", rc);
   }
   bool stateChanged = false;
