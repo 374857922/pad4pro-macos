@@ -213,8 +213,8 @@ extern "C" void erhai_power_pump_sync(const PumpStatus *status, bool recheck, Pu
     *out = {};
     out->gaugeAgeMs = UINT32_MAX;
     if (!lock) return;
-    const uint64_t now = uptimeMs();
     IOLockLock(lock);
+    const uint64_t now = uptimeMs();
     // A changed report or the session's request runs the model at once (a refresh cycle, then a decision).
     if (recheck || *status != pumpLink.status) {
         pumpLink.recheck = true;
