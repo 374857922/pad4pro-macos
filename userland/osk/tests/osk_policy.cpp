@@ -22,8 +22,10 @@ static void testDeviceClassification() {
     assert(!erhai_osk_is_external_keyboard(true, 0x1234, 0x5678, "SPI", 1u, 6u, true));
     // Built-In wins over transport and vendor.
     assert(!erhai_osk_is_external_keyboard(true, 0x05ac, 0x029c, "Bluetooth", 1u, 6u, true));
-    // Software/virtual keyboards never suppress OSK.
+    // A program's keyboard is not one to type on: an IOHIDUserDevice, and Karabiner's DriverKit one, which has no transport (#1133).
     assert(!erhai_osk_is_external_keyboard(false, 0x05ac, 0x024f, "Virtual", 1u, 6u, true));
+    assert(!erhai_osk_is_external_keyboard(false, 0x16c0, 0x27db, "", 1u, 6u, true));
+    assert(!erhai_osk_is_external_keyboard(false, 0x16c0, 0x27db, nullptr, 1u, 6u, true));
 
     // Non-keyboard PrimaryUsage values (e.g. BLE styluses, mice, pointers, gamepads,
     // consumer remotes, and digitizers) are rejected by the primary-usage gate.

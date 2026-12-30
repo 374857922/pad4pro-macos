@@ -69,7 +69,9 @@ static inline bool erhai_osk_is_external_keyboard(bool builtIn,
     }
     // ErhaiKeyboard says whether the cover is in use, attached or over Bluetooth.
     if (vendorId == 0x22d9u && productId == 0x3869u) return false;
-    return !erhai_osk_streq(transport, "Virtual");
+    // A real keyboard has the transport of its bus, its own or its parent's. A program's is "Virtual" (IOHIDUserDevice) or has
+    // none (a DriverKit one below IOUserResources, as Karabiner's).
+    return transport && *transport && !erhai_osk_streq(transport, "Virtual");
 }
 
 enum ErhaiOskState { ERHAI_OSK_LEAVE, ERHAI_OSK_ON, ERHAI_OSK_OFF };
