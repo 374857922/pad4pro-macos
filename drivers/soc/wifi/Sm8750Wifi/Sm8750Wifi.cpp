@@ -324,11 +324,6 @@ void readArgs()
   // at a wake or after the firmware died skips them and joins the network of the last open port directly (its access point and
   // channel); a fast join that does not open the port ends the pass, and the next restart scans.
   gArgs.fastRestart = bootArg("sm8750-wifi-fastrestart", 1);
-  // sm8750-wifi-haltwatch=1 (a probe; off by default since boot 10o answered it: 0 services unacknowledged and 0 power changes
-  // at +8 s and +20 s): from this driver's shutdown notice, a helper thread names at
-  // +8 s and +20 s the services whose shutdown is not acknowledged yet and those with a power change in progress: macOS's own
-  // "Halt/Restart Timed Out" (30 s, every reboot of the 27.3 line, with or without this driver) names nothing.
-  gArgs.haltWatch = bootArg("sm8750-wifi-haltwatch", 0);
   // Station power save (Linux ath12k/wifi7/hw.c supports_sta_ps on WCN7850/7860, ath12k/mac.c ath12k_mac_vif_setup_ps,
   // and cfg80211 WIPHY_FLAG_PS_ON_BY_DEFAULT): enabled by default once the port is open (dozing between beacons after
   // sm8750-wifi-psidle=MS without traffic, default 200 ms) and paused while concurrent AWDL (vdev 1) is active.
@@ -7932,87 +7927,6 @@ int level7(IOService *owner)
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------------------ the service
-// ---- the shutdown's watch (sm8750-wifi-haltwatch) ----
-// macOS's "Halt/Restart Timed Out" (IOPlatformExpert's panic 30 s after a halt or restart began) ends every reboot of the 27.3
-// line, with this driver or without it (a run of 2026-11-13 had no Sm8750Wifi at all), and names nothing. From this driver's own
-// shutdown notice a helper thread names, at +8 s and +20 s, the services whose shutdown is not acknowledged yet (the power
-// manager's halt worker leaves its "PMShutdown" property on a service while its handler runs) and the power-plane services
-// with a power change in progress (the power manager's own record, IOPowerManagement, carries MachineState then): what holds
-// the halt. Reads only.
-static const char *findText(const char *text, const char *word)   // the kernel has no strstr
-{
-  for (; text && *text; ++text) {
-    const char *a = text, *b = word;
-    while (*a && *b && *a == *b) ++a, ++b;
-    if (!*b) return text;
-  }
-  return nullptr;
-}
-
-static void haltWatchReport(unsigned atS)
-{
-  char pending[320] = "", changing[320] = "";
-  unsigned nPending = 0, nChanging = 0, nPower = 0;
-  size_t pAt = 0, cAt = 0;
-  if (IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively)) {
-    while (IORegistryEntry *entry = it->getNextObject()) {
-      if (!entry->propertyExists("PMShutdown")) continue;
-      ++nPending;
-      if (pAt + 48 < sizeof pending)
-        pAt += size_t(snprintf(pending + pAt, sizeof pending - pAt, "%s%s (%#llx)", pAt ? ", " : "", entry->getName(),
-                               (unsigned long long)entry->getRegistryEntryID()));
-    }
-    it->release();
-  }
-  erhai_log::logf("Sm8750Wifi: ",
-                  "halt watch +%u s: the halt has not ended; %u service(s) with the shutdown not acknowledged%s%s", atS,
-                  nPending, nPending ? ": " : "", pending);
-  if (IORegistryIterator *it = IORegistryIterator::iterateOver(gIOPowerPlane, kIORegistryIterateRecursively)) {
-    while (IORegistryEntry *entry = it->getNextObject()) {
-      OSObject *pm = entry->copyProperty("IOPowerManagement");
-      if (!pm) continue;
-      ++nPower;
-      OSSerialize *text = OSSerialize::withCapacity(512);
-      if (text && pm->serialize(text)) {
-        const char *t = text->text();
-        const char *m = t ? findText(t, "MachineState") : nullptr;
-        if (m) {
-          ++nChanging;
-          // the number after the key: <key>MachineState</key><integer size="32">0x..</integer>
-          const char *v = findText(m, "<integer");
-          v = v ? strchr(v, '>') : nullptr;
-          char value[16] = "?";
-          if (v) {
-            unsigned i = 0;
-            for (++v; *v && *v != '<' && i + 1 < sizeof value; ++v) value[i++] = *v;
-            value[i] = 0;
-          }
-          if (cAt + 56 < sizeof changing)
-            cAt += size_t(snprintf(changing + cAt, sizeof changing - cAt, "%s%s (%#llx, state %s)", cAt ? ", " : "",
-                                   entry->getName(), (unsigned long long)entry->getRegistryEntryID(), value));
-        }
-      }
-      OSSafeReleaseNULL(text);
-      pm->release();
-    }
-    it->release();
-  }
-  erhai_log::logf("Sm8750Wifi: ",
-                  "halt watch +%u s: %u of %u power-plane service(s) with a power change in progress%s%s", atS, nChanging,
-                  nPower, nChanging ? ": " : "", changing);
-}
-
-static volatile uint32_t sHaltWatching;   // a watch is running (a later shutdown notice arms another once it has ended)
-static void haltWatch(void *, wait_result_t)
-{
-  thread_set_thread_name(current_thread(), "sm8750-wifi-haltwatch");
-  IOSleep(8000);
-  haltWatchReport(8);
-  IOSleep(12000);
-  haltWatchReport(20);
-  __atomic_store_n(&sHaltWatching, 0u, __ATOMIC_RELEASE);
-}
-
 constexpr int kPassEnd = 0, kPassUnmap = 1;   // how a pass of the ladder ended (Sm8750Wifi::runPass)
 
 class Sm8750Wifi : public IOService {
@@ -8251,17 +8165,6 @@ void Sm8750Wifi::systemWillShutdown(IOOptionBits specifier)
   if (!__atomic_load_n(&hardwareWorkerStarted, __ATOMIC_ACQUIRE)) {
     IOService::systemWillShutdown(specifier);
     return;
-  }
-  uint32_t idle = 0;
-  if (gArgs.haltWatch && (specifier == kIOMessageSystemWillPowerOff || specifier == kIOMessageSystemWillRestart) &&
-      __atomic_compare_exchange_n(&sHaltWatching, &idle, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-    thread_t t = nullptr;
-    if (kernel_thread_start(&haltWatch, nullptr, &t) != KERN_SUCCESS) __atomic_store_n(&sHaltWatching, 0u, __ATOMIC_RELEASE);
-    else {
-      thread_deallocate(t);
-      IOLog("Sm8750Wifi: halt watch: armed (+8 s and +20 s from this driver's shutdown notice; sm8750-wifi-haltwatch=1 asked for it "
-            "here)\n");
-    }
   }
   if (specifier == kIOMessageSystemWillPowerOff || specifier == kIOMessageSystemWillRestart) stopRadio("shutdown");
   IOService::systemWillShutdown(specifier);
