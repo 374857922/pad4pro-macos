@@ -317,15 +317,15 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "camera"
-paths = ["drivers/soc/camera/", "drivers/common/rpmh/CmdDb.h", "boards/erhai/board.toml"]
+paths = ["drivers/soc/camera/", "drivers/board/erhai/camera/", "drivers/common/rpmh/CmdDb.h", "boards/erhai/board.toml"]
 run = '''
 make -s -C drivers/soc/camera test OUT="$OUT" CXX="c++ -fsanitize=address,undefined -fno-sanitize-recover=all"
 '''
 
 [[test]]
 name = "camera-extension-isp"
-paths = ["userland/camera/", "userland/camera-extension/", "drivers/soc/camera/CameraIsp.h", "drivers/soc/camera/ErhaiCameraIsp.h", "drivers/soc/camera/ErhaiCameraShading.h", "drivers/soc/camera/Sm8750CameraABI.h"]
-run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Idrivers/soc/camera -Iuserland/camera -Iuserland/camera-extension userland/camera-extension/tests/isp_host.c -lm -o $OUT/t && $OUT/t"
+paths = ["userland/camera/", "userland/camera-extension/", "drivers/board/erhai/camera/", "drivers/soc/camera/CameraIsp.h", "drivers/soc/camera/ErhaiCameraIsp.h", "drivers/soc/camera/Sm8750CameraABI.h", "drivers/soc/camera/tests/isp_frame.h"]
+run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Idrivers/soc/camera -Idrivers/soc/camera/tests -Idrivers/board/erhai/camera -Iuserland/camera userland/camera-extension/tests/isp_host.c -lm -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "camera-focus"
@@ -408,11 +408,13 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-rec
 
 [[test]]
 name = "audio-sequence"
-paths = ["drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.", "drivers/soc/audio/Sm8750Audio/Sm8750Gpr.", "drivers/soc/audio/board-header.py", "boards/erhai/board.toml", "drivers/soc/audio/Sm8750Audio/AudioSequence.", "drivers/soc/audio/Sm8750Audio/tests/sequence_host.c"]
+paths = ["drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.", "drivers/soc/audio/Sm8750Audio/Sm8750Gpr.", "drivers/soc/audio/board-header.py", "boards/erhai/board.toml", "drivers/soc/audio/Sm8750Audio/AudioSequence.", "drivers/soc/audio/Sm8750Audio/tests/sequence_host.c", "drivers/soc/audio/tests/protected.toml"]
 run = '''
-python3 drivers/soc/audio/board-header.py boards/erhai/board.toml "$OUT/ErhaiAudioBoard.h"
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" drivers/soc/audio/Sm8750Audio/tests/sequence_host.c drivers/soc/audio/Sm8750Audio/AudioSequence.c drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.c drivers/soc/audio/Sm8750Audio/Sm8750Gpr.c -o "$OUT/t"
-"$OUT/t"
+for board in boards/erhai/board.toml drivers/soc/audio/tests/protected.toml; do
+  python3 drivers/soc/audio/board-header.py $board "$OUT/ErhaiAudioBoard.h"
+  cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT" drivers/soc/audio/Sm8750Audio/tests/sequence_host.c drivers/soc/audio/Sm8750Audio/AudioSequence.c drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.c drivers/soc/audio/Sm8750Audio/Sm8750Gpr.c -o "$OUT/t"
+  "$OUT/t"
+done
 '''
 
 [[test]]
@@ -427,10 +429,12 @@ run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 
 [[test]]
 name = "audio-aw88261-sysst"
-paths = ["drivers/soc/audio/AwSysst.h", "drivers/soc/audio/AwRegisters.h", "drivers/soc/audio/Aw88261.cpp", "drivers/soc/audio/tests/aw88261_sysst.cpp"]
+paths = ["drivers/soc/audio/AwSysst.h", "drivers/soc/audio/AwRegisters.h", "drivers/soc/audio/AmpChip.h", "drivers/soc/audio/Aw88261.cpp", "drivers/soc/audio/SpeakerAmps.cpp", "drivers/soc/audio/board-header.py", "boards/erhai/board.toml", "drivers/soc/audio/tests/aw88261_sysst.cpp"]
 run = '''
-grep -q 'aw88261_sysst_ready(value)' drivers/soc/audio/Aw88261.cpp
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio drivers/soc/audio/tests/aw88261_sysst.cpp -o "$OUT/t"
+grep -q 'aw88261_ready, aw88261_ready' drivers/soc/audio/Aw88261.cpp
+grep -q 'ampReady(value,mask)' drivers/soc/audio/SpeakerAmps.cpp
+python3 drivers/soc/audio/board-header.py boards/erhai/board.toml "$OUT/ErhaiAudioBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio -I"$OUT" drivers/soc/audio/tests/aw88261_sysst.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -454,6 +458,16 @@ F="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all 
 for f in AudioSequence Sm8750AudioReach Sm8750Gpr; do cc -std=c11 $F -c "drivers/soc/audio/Sm8750Audio/$f.c" -o "$OUT/$f.o"; done
 c++ -std=c++17 $F drivers/soc/audio/tests/playback.cpp "$OUT/AudioSequence.o" "$OUT/Sm8750AudioReach.o" "$OUT/Sm8750Gpr.o" -o "$OUT/t"
 "$OUT/t"
+'''
+
+[[test]]
+name = "audio-speaker-protection"
+paths = ["drivers/soc/audio/SpeakerProtection.h", "drivers/soc/audio/Sm8750Audio/AudioSequence.h", "drivers/soc/audio/Sm8750Audio/Sm8750AudioReach.h", "drivers/soc/audio/board-header.py", "drivers/soc/audio/speaker-parameters.py", "drivers/soc/audio/tests/protected.toml", "drivers/soc/audio/tests/speaker_protection.cpp", "drivers/soc/audio/tests/test_speaker_parameters.py"]
+run = '''
+python3 drivers/soc/audio/board-header.py drivers/soc/audio/tests/protected.toml "$OUT/ErhaiAudioBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio -Idrivers/soc/audio/Sm8750Audio -I"$OUT" drivers/soc/audio/tests/speaker_protection.cpp -o "$OUT/t"
+"$OUT/t"
+python3 drivers/soc/audio/tests/test_speaker_parameters.py
 '''
 
 [[test]]
@@ -707,6 +721,11 @@ run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OU
 name = "power-wired"
 paths = ["drivers/soc/power/"]
 run = "python3 drivers/soc/power/compile.py --header drivers/soc/power/tests/wired/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/soc/power/wired -Idrivers/soc/power/protocol -Idrivers/soc/power/Sm8750Power drivers/soc/power/tests/wired/wired.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "power-adsp-pump"
+paths = ["drivers/soc/power/"]
+run = "python3 drivers/soc/power/compile.py --header drivers/soc/power/tests/wired/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/soc/power/wired -Idrivers/soc/power/protocol drivers/soc/power/tests/wired/adsp_pump.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-erhai-gauge"

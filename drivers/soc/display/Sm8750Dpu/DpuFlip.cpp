@@ -491,8 +491,8 @@ constinit flip::Flipper<KernelHw> gFlipper(gHw, gShared);
 constinit KernelHw gExternalHw;    // its tableMemory: the external output's
 constinit flip::Flipper<KernelHw, flip::ExternalOutput> gExternal(gExternalHw, gShared);
 IOLock *volatile gExternalLock;    // the external output's flips, start and stop; taken alone or before gLock
-volatile bool gExternalHeld;       // the DisplayPort driver works on hardware the display's power feeds; set only under gLock
-sm8750irq::Waiter gPathReady;      // the panel's path serves (again)
+volatile bool gExternalHeld;       // the DisplayPort driver works on hardware the display's power feeds; set only by that power's holder
+sm8750irq::Waiter gPathReady;      // the panel's path serves
 #endif
 IOLock *volatile gLock;
 const OSSymbol *volatile gSymbol;
@@ -664,13 +664,6 @@ void flipInvalidateCleanEpochs()
 
 uint32_t flipRefresh() { return gFlipper.refresh(); }
 
-uint32_t flipPendingUnderruns(bool clear)
-{
-  const uint32_t bits = clear ? __atomic_fetch_and(&gHw.sticky, ~flip::kUnderrunBits, __ATOMIC_ACQ_REL)
-                              : __atomic_load_n(&gHw.sticky, __ATOMIC_ACQUIRE);
-  return bits & flip::kUnderrunBits;
-}
-
 #if !SM8750_DPU_COMMAND_PANEL
 namespace {
 struct TimingIo {
@@ -753,9 +746,6 @@ void flipPanelEnd(bool paused)
     }
     IOLockUnlock(lock);
     gWatch.kick();
-#if SM8750_DPU_EXTERNAL
-    if (!paused) gPathReady.kick();
-#endif
   }
 }
 
@@ -763,7 +753,7 @@ void flipPanelEnd(bool paused)
 bool PanelLink::stop()
 {
   IOLockLock(gLock);
-  if (gFlipper.link.ready() && gFlipper.link.stop(gFlipper.wholeFlush())) return true;
+  if (gFlipper.link.ready() && gFlipper.link.stop()) return true;
   IOLockUnlock(gLock);
   return false;
 }
@@ -780,8 +770,7 @@ void PanelLink::dark()
 bool PanelLink::show()
 {
   IOLockLock(gLock);
-  const bool sent = gFlipper.link.show(gFlipper.wholeFlush());
-  return gFlipper.link.stop(gFlipper.wholeFlush()) && sent;
+  return gFlipper.link.show();
 }
 void PanelLink::setTeCount(uint32_t clocks) { gFlipper.link.setTeCount(clocks); }
 void PanelLink::beforeFlush() { gFlipper.beforeFlush(gFlipper.programmed); }
@@ -826,24 +815,22 @@ static void externalFlip(Sm8750DpuFlipRequest &r, bool producerComplete)
 static bool externalRunning() { return gExternal.state == flip::State::ready; }
 bool externalHeld() { return __atomic_load_n(&gExternalHeld, __ATOMIC_ACQUIRE); }
 
-// Once the panel's path serves and is not asleep: the display's power stays from here on (sleepScanoutPreSleep looks after it paused
-// the path). The caller asks again for as long as it has a display to show.
+// Once the panel's path serves: the display's power stays on from here on. The caller asks again for as long as it has a display to show.
 static IOReturn holdPath(uint32_t ms)
 {
   const uint64_t until = nowUs() + uint64_t(ms) * 1000;
   for (;;) {
     const uint32_t seen = gPathReady.now();
-    if (__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) {
-      IOLockLock(gLock);
-      const bool held = !gPanelPaused;
-      if (held) __atomic_store_n(&gExternalHeld, true, __ATOMIC_RELEASE);
-      IOLockUnlock(gLock);
-      if (held) return kIOReturnSuccess;
-    }
+    if (__atomic_load_n(&gServing, __ATOMIC_ACQUIRE)) break;
     const uint64_t now = nowUs();
     if (now >= until) return kIOReturnNotReady;
     gPathReady.wait(seen, uint32_t((until - now + 999) / 1000));
   }
+  displayPowerTake();
+  const bool held = displayPowered();
+  if (held) __atomic_store_n(&gExternalHeld, true, __ATOMIC_RELEASE);
+  displayPowerGive();
+  return held ? kIOReturnSuccess : kIOReturnNotReady;
 }
 
 IOReturn outputFunction(Sm8750DpuOutputRequest *r)
@@ -1116,7 +1103,7 @@ int misrSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
   IOLockLock(lock);
   if (!gBlock.mdss || __atomic_load_n(&gPanelPaused, __ATOMIC_ACQUIRE)) {
     IOLockUnlock(lock);
-    return EAGAIN;
+    return ENXIO;   // XNU runs the handler again for as long as it returns EAGAIN, and nothing can kill the caller
   }
   unsigned mixers = cursor::kMixers;
 #if SM8750_DPU_EXTERNAL

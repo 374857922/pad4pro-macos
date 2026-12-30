@@ -92,8 +92,11 @@ constexpr uint32_t kCtlTop = 0x014, kCtlFlush = 0x018, kCtlStart = 0x01c, kCtlSw
                    kCtlIntfFlush = 0x110, kCtlPeriphFlush = 0x128, kCtlPipeActive = 0x12c, kCtlLayerActive = 0x130,
                    kCtlIntfMaster = 0x134, kCtlDspp0Flush = 0x13c;
 // CTL_TOP: bit 17 command mode (else video), bits 31:28 the VM group id (msm writes 0xf). CTL_FLUSH: LM0..7 bits 6,7,8,9,10,20,21,27;
-// bit 17 the CTL itself; 22 DSC, 23 MERGE_3D, 29 DSPP, 31 INTF (the sub-flush registers say which instance).
+// bit 17 the CTL itself; 22 DSC, 23 MERGE_3D, 29 DSPP, 30 PERIPH, 31 INTF (the sub-flush registers say which instance; bit 4 of a
+// DSPP's is PCC). The hardware clears a bit when its registers latched, at the next frame start in video mode.
 constexpr unsigned kLmFlushBit[8] = {6, 7, 8, 9, 10, 20, 21, 27};
+constexpr uint32_t kFlushCtl = 1u << 17, kFlushDsc = 1u << 22, kFlushMerge3d = 1u << 23, kFlushDspp = 1u << 29, kFlushPeriph = 1u << 30,
+                   kFlushIntf = 1u << 31, kDsppFlushPcc = 1u << 4;
 
 // --------------------------------------------------------------------------------------------------------------------- LM
 // LM0..7 at 0x44000 + 0x1000 n, pairs 0/1 2/3 4/5 6/7; LM n feeds PINGPONG n; LM0..3 have DSPP0..3 (msm catalog).
@@ -125,6 +128,35 @@ inline int32_t pccSignedQ15(uint32_t raw)
 {
   const int32_t word = int32_t(raw & kPccWordMask);
   return word & 0x20000 ? word - 0x40000 : word;
+}
+
+// Everything a CTL's path is made of, for its next frame to take: the sub-flush registers written, the CTL_FLUSH word returned. A
+// block missing here keeps what it had, which after a power-off is nothing.
+template <class Io, class Store>
+uint32_t armPath(Io &io, unsigned ctl, Store wr)
+{
+  const uint64_t b = kMdp + kCtlBase + kCtlStride * ctl;
+  const uint32_t pipes = io.rd(b + kCtlPipeActive) | io.rd(b + kCtlFetchActive), lms = io.rd(b + kCtlLayerActive);
+  uint32_t flush = kFlushIntf | kFlushCtl;
+  for (const Pipe &p : kPipes)
+    if (pipes & (1u << p.activeBit)) flush |= 1u << p.flushBit;
+  for (unsigned m = 0; m < kLmCount; ++m)
+    if (lms & (1u << m)) flush |= 1u << kLmFlushBit[m];
+  if (const uint32_t dsc = io.rd(b + kCtlDscActive)) {
+    wr(b + kCtlDscFlush, dsc);
+    flush |= kFlushDsc;
+  }
+  if (const uint32_t merge = io.rd(b + kCtlMerge3dActive)) {
+    wr(b + kCtlMerge3dFlush, merge);
+    flush |= kFlushMerge3d;
+  }
+  for (unsigned d = 0; d < kDsppCount; ++d)
+    if (lms & (1u << d)) {
+      wr(b + kCtlDspp0Flush + 4 * d, kDsppFlushPcc);
+      flush |= kFlushDspp;
+    }
+  wr(b + kCtlIntfFlush, io.rd(b + kCtlIntfActive));
+  return flush;
 }
 
 // ---------------------------------------------------------------------------------------------------------- MERGE_3D, DSC

@@ -596,10 +596,9 @@ class Flipper {
   }
 
   // ------------------------------------------------------------------------------------- around a flush (DpuCommand.h)
-  uint32_t wholeFlush() const { return path.flushMask | (cursorReady ? cursor::flushMask(plane, {}, false, {}) : 0u); }
   void beforeFlush(const Target &next)
   {
-    if constexpr (Out::kCommand) link.prepare(!next.surface, wholeFlush());
+    if constexpr (Out::kCommand) link.prepare(!next.surface);
   }
   void afterFlush()
   {
@@ -612,7 +611,7 @@ class Flipper {
     Latch l = waitLatch(beforeSeq, mask);
     if constexpr (Out::kCommand)
       if (!l.ok && link.demand) {
-        link.fallBack(mask | pendingFlushMask);
+        link.fallBack();
         l = waitLatch(beforeSeq, mask);
       }
     return l;
@@ -1480,7 +1479,7 @@ class Flipper {
   void watch()
   {
     if constexpr (Out::kCommand)
-      if (link.overdue()) link.settle(wholeFlush());
+      if (link.overdue()) link.settle();
     if (state == State::ready && (slots.shown >= 0 || cursorSlots.shown >= 0)) {
       noteSmmuFault("while a surface was shown");
       if (const uint32_t u = underruns()) noteUnderrun(u, "while a surface was shown");
@@ -1645,7 +1644,7 @@ class Flipper {
     programmedValid = false;
     programBase(Target{});
     if (cursorReady) cursor::program(hw, plane, path.ctlPa(), {}, false, {}, cursorDefaults);
-    link.crashShow(wholeFlush());
+    link.crashShow();
     return true;
   }
 

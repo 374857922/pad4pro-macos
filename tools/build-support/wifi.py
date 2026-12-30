@@ -171,7 +171,7 @@ def build_services(output, inputs, build, root):
     subprocess.run(['docker', 'run', '--rm', '--platform', 'linux/amd64', '--network=none',
                     '--memory', '14g', '--memory-swap', '20g', '--cpus', jobs, '--user', f'{os.getuid()}:{os.getgid()}',
                     '-v', f'{output}:/build', '-v', f'{PROJECT}:/project:ro', '-v', f'{sdk}:/sdk:ro',
-                    *build['compile_cache_args'](inputs),
+                    *build['compile_cache_args'](inputs), *board()['docker_args'](),
                     '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', f'JOBS={jobs}', image,
                     'python3', '/project/tools/build-support/wifi.py'], check=True)
 

@@ -256,13 +256,19 @@ def usb_host():
 
 
 def usb_driver():
+    config = BOARD['CONFIG']['usb']
     (INCLUDE / 'ErhaiUsbRepeater.inc').write_text(''.join(
-        f'{{0x{reg:02x}, 0x{value:02x}}},\n' for reg, value in BOARD['CONFIG']['usb']['repeater']['tuning']))
+        f'{{0x{reg:02x}, 0x{value:02x}}},\n' for reg, value in config['repeater']['tuning']))
+    name, mac = config['gadget']['name'], bytes.fromhex(config['gadget']['mac'].replace(':', ''))
+    if len(mac) != 5:
+        raise ValueError('[usb.gadget] mac is the first five bytes')
     headers = MACOS_SDK / 'System/Library/Frameworks/Kernel.framework/Headers'
     usb = DRIVERS / 'soc/usb'
     compile_driver('Sm8750Dwc3', [usb / 'Sm8750Dwc3/Sm8750Dwc3.cpp', usb / 'Sm8750Dwc3/Sm8750UsbNet.cpp'],
                    [usb / 'Sm8750Dwc3', DRIVERS / 'soc/bluetooth', DRIVERS / 'soc/power/Sm8750Power',
-                    INCLUDE, headers], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=usb / 'Sm8750Dwc3.json')
+                    INCLUDE, headers],
+                   ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', f'ERHAI_USB_NAME="{name}"', f'ERHAI_USB_SERIAL="{name.upper()}DBG"',
+                    f'ERHAI_USB_MAC={",".join(map(hex, mac))}'], descriptor=usb / 'Sm8750Dwc3.json')
 
     usb_host()
 
@@ -351,7 +357,7 @@ def extra_driver(name):
     camera = DRIVERS / 'soc/camera'
     stage_common_headers()
     run(sys.executable, camera / 'board-header.py', BOARD['TOML'], INCLUDE / 'ErhaiCameraBoard.h')
-    compile_driver('Sm8750Camera', [camera / 'Sm8750Camera.cpp'], [camera, INCLUDE],
+    compile_driver('Sm8750Camera', [camera / 'Sm8750Camera.cpp'], [camera, BOARD['DRIVERS'] / 'camera', INCLUDE],
                    ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=camera / 'Sm8750Camera.json')
 
 

@@ -36,8 +36,8 @@ int ss_accel_wanted(const SsConditions *c)
 
 const char *ss_accel_blocker(const SsConditions *c)
 {
-    return !c || !c->accel_consumer ? "no consumer" : c->display == 0 ? "display off"
-           : c->attached == 1 && !c->accel_with_cover ? "cover attached" : 0;
+    return c && c->accel_always ? 0 : !c || !c->accel_consumer ? "no consumer" : c->display == 0 ? "display off"
+           : c->attached == 1 ? "cover attached" : 0;
 }
 
 void ss_defaults(SsConfig *c)

@@ -926,18 +926,12 @@ namespace {
 A830SuspendConfig gSuspendConfig;
 A830SuspendMachine gSuspend;
 IOService *gService;            // the Sm8750Gpu instance
-IOService *gDpu;                // Sm8750Dpu, looked up at kOff (retained until kOn)
 thread_call_t gPmCall;
 unsigned long gPmTarget;
 bool gJoined;
 uint32_t gStartDone;
 constexpr uint32_t kActionPriority = 100000;   // late in PreSleep, early in PostResume (the wake queue runs in reverse)
 constexpr uint32_t kPmBudgetUs = 10 * 1000 * 1000;
-
-const char *scanoutName(sm8750power::Scanout s)
-{
-  return s == sm8750power::Scanout::stopped ? "stopped" : s == sm8750power::Scanout::running ? "running" : "unknown (running)";
-}
 
 void suspendPublish()
 {
@@ -957,10 +951,6 @@ void suspendGpu()
     sm8750_a830_note("gpu suspend #%u: not taking part (its votes are still down): the GPU and its votes stay as they are", n);
     return;
   }
-  if (gDpu) gDpu->release();
-  OSDictionary *matching = IOService::serviceMatching("Sm8750Dpu");
-  gDpu = matching ? IOService::copyMatchingService(matching) : nullptr;
-  OSSafeReleaseNULL(matching);
   A830SuspendReport r{};
   // sm8750-gpu-suspend-fail-test=N (a test hook, default 0): suspend N counts as a failed entry without touching the GPU.
   const bool failTest = gSuspendConfig.failTest && n == gSuspendConfig.failTest;
@@ -1005,22 +995,12 @@ void suspendGpu()
 void votesDown()
 {
   if (!gSuspend.votesDownWanted()) return;
-  sm8750power::Scanout scanout = sm8750power::displayScanout(gDpu);
-  // Sm8750Dpu's panel sleep runs on its own thread after the display went off: give it displayWaitMs to finish.
-  uint32_t waited = 0;
-  while (gDpu && scanout == sm8750power::Scanout::running && waited < gSuspendConfig.displayWaitMs) {
-    IOSleep(10);
-    waited += 10;
-    scanout = sm8750power::displayScanout(gDpu);
-  }
   A830SuspendReport r{};
-  const IOReturn result = adreno830_suspend_votes(uint8_t(scanout), &gSuspendConfig, &r);
+  const IOReturn result = adreno830_suspend_votes(&r);
   gSuspend.votesDownDone(result == kIOReturnSuccess);
   if (result == kIOReturnSuccess)
-    sm8750_a830_note("gpu suspend: votes down in %u us (scanout %s%s): DDR %u -> %u MB/s%s, CX %#x -> %#x, MX %#x -> %#x%s", r.votesUs,
-                    scanoutName(scanout), waited ? " after waiting for the panel" : "", r.ddrBefore / 1000, r.ddrAfter / 1000,
-                    r.ddrAfter ? " (the display's)" : " (keepalive minimum)", r.cxBefore, r.cxAfter, r.mxBefore, r.mxAfter,
-                    r.cxAfter ? "" : " (the rails' votes gone)");
+    sm8750_a830_note("gpu suspend: votes down in %u us: DDR %u -> %u MB/s, CX %#x -> %#x, MX %#x -> %#x", r.votesUs, r.ddrBefore / 1000,
+                    r.ddrAfter / 1000, r.cxBefore, r.cxAfter, r.mxBefore, r.mxAfter);
   else
     sm8750_a830_note("gpu suspend: votes NOT lowered (rpmh %d, %#x): put back as they were; the GPU stays down", r.rpmh, unsigned(result));
   suspendPublish();
@@ -1127,10 +1107,6 @@ void resumeGpu()
     sm8750_a830_note("gpu resume #%u: the gate open, the GPU left asleep (sm8750-gpu-suspend-wake=0): the first submission wakes it",
                     gSuspend.wakes);
   if (gSuspendConfig.eagerWake) cxWakeNote(gSuspend.wakes + gSuspend.wakeFailures, r.cx);
-  if (gDpu) {
-    gDpu->release();
-    gDpu = nullptr;
-  }
   suspendPublish();
 }
 
@@ -1146,13 +1122,9 @@ void suspendConfigure(unsigned level)
   A830SuspendConfig &c = gSuspendConfig;
   c = A830SuspendConfig{};
   c.enabled = level >= 2 && bootArg("sm8750-gpu-suspend", 0) == 1;
-  // 0 once the scanout is known stopped (A830SuspendRailVlvl).
-  c.railVlvl = bootArg("sm8750-gpu-suspend-rails", 0);
   c.eagerWake = bootArg("sm8750-gpu-suspend-wake", 1) != 0;
   const uint32_t bound = bootArg("sm8750-gpu-suspend-wake-ms", 100);
   c.wakeBoundMs = bound < 1 ? 1 : bound > 10000 ? 10000 : bound;
-  const uint32_t display = bootArg("sm8750-gpu-suspend-display-ms", 300);
-  c.displayWaitMs = display > 2000 ? 2000 : display;
   c.failTest = c.enabled ? bootArg("sm8750-gpu-suspend-fail-test", 0) : 0;
 }
 
@@ -1166,10 +1138,8 @@ void suspendJoin()
   gJoined = true;
   const IOReturn r = sm8750power::join(gService);
   sm8750_a830_note("gpu suspend: sm8750-gpu-suspend=1: %s the power tree (%#x): kOff waits for the GPU to be quiet, then the full slumber; "
-                  "PreSleep: DDR to the keepalive minimum (the display's need while it scans), CX/MX to %#x%s; PostResume "
-                  "puts them back; kOn %s (bound %u ms)", r == kIOReturnSuccess ? "joined" : "COULD NOT JOIN", unsigned(r),
-                  gSuspendConfig.railVlvl,
-                  gSuspendConfig.railVlvl ? " (at least the panel's while it scans)" : " (the votes gone; the panel's while it scans)",
+                  "PreSleep: DDR to the keepalive minimum, CX/MX let go; PostResume puts them back; kOn %s (bound %u ms)",
+                  r == kIOReturnSuccess ? "joined" : "COULD NOT JOIN", unsigned(r),
                   gSuspendConfig.eagerWake ? "wakes the GPU" : "opens the gate (the first submission wakes it)", gSuspendConfig.wakeBoundMs);
   if (r != kIOReturnSuccess) gJoined = false;
   suspendPublish();

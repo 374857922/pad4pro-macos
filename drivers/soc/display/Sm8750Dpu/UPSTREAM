@@ -1,7 +1,7 @@
 PianoDpu is new code for UniXNU-piano (BSD-2-Clause-Patent, LICENSE). Level 1: a read-only survey; level 2 (B1b): the zero-copy
 flips (DpuSmmu.h, DpuFlip.h, DpuFlip.cpp, PianoDpuFlipClient.h, tests/dpu_flip_host.cpp; provenance in the B1b paragraph at the end);
-the opt-in writing slices B1d (Night Light), B1e (panel sleep) (DpuSlices.h/.cpp, DpuPcc.h, DpuPanel.h,
-tests/dpu_model.h and dpu_{pcc,panel}_host.cpp; their facts below). What it takes from other work, and from where:
+the writers: Night Light, DCS to the panel (DpuSlices.h/.cpp, DpuPcc.h, DpuPanel.h,
+tests/dpu_model.h and dpu_pcc_host.cpp; their facts below). What it takes from other work, and from where:
 
 UniXNU-piano (this repository), BSD-2-Clause-Patent:
   package/PianoAudio/PianoAudio.cpp (sha256 cb0499f7fa02dec2919101843c70a1d3d7b9eed389c77625ac032782321f6a8a): the kext's shape
@@ -30,8 +30,8 @@ UniXNU community code (facts only, no code copied; read for what other SM8x50 po
 UniXNU-sm8750-common (BSD-2-Clause-Patent) kits/Sm8750Platform/PeripheralIO.h (sha256
   d014288207411510edaf12d5b2a16a45413d7183d81b80f7bac56d7facc5c8ce): the DSI command FIFO route on SM8750 (dsi_panel_packet_mode:
   the busy check, the FIFO words and the short-packet header, TEST_PATTERN_GEN_CTRL 0x30006, CMD_DMA_CTRL bits 31/30/28/26, the
-  +0x390 word, the length, the trigger, the done bit, the restore with the +0x1ec pulse), re-written for both links of a video-mode
-  panel in DpuPanel.h (no code copied).
+  +0x390 word, the length, the trigger, the done bit, the restore with the +0x1ec pulse), re-written for one or two links in
+  DpuPanel.h (no code copied).
 
 The writing slices' facts (specifications only, nothing copied):
   Project-SunUEFI patches/linux/7.3/0002-display.patch (GPL-2.0; sha256

@@ -361,9 +361,9 @@ def _recipe_volume_digests(profile_path):
             h.update(json.dumps(cfg.get('project_mounts', [])).encode() + b'\0')
         if vol == 'Data':
             h.update(json.dumps(cfg.get('settings', {}), sort_keys=True).encode() + b'\0')
-            # seed_settings.py reads [desktop] (keyboard types) from the board file.
             board = runpy.run_path(str(PROJECT / 'tools/board.py'))['CONFIG']
-            h.update(json.dumps(board['desktop'], sort_keys=True).encode() + b'\0')
+            values = runpy.run_path(str(PROJECT / 'image/seed_settings.py'))['board_values'](board)
+            h.update(json.dumps(values, sort_keys=True).encode() + b'\0')
             # Everything that decides the seed's contents: a change to any of them rebuilds it.
             for rel in ('image/seed_settings.py', 'image/disabled-jobs', 'image/data-template.sh',
                         'image/build_volumes.py'):

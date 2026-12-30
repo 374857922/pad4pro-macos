@@ -89,44 +89,15 @@ constexpr IOReturn kAckNow = kIOPMAckImplied;
 // Votes other blocks depend on (2026-11-11, Sm8750Gpu's sm8750-gpu-suspend=1): the GPU's host CX/MX/DDR votes on apps DRV-2 are the
 // only HLOS votes for those resources (the DDR's by what the display and the CPU say they need, Sm8750Bandwidth.h), and the power
 // tree's drivers go down in no fixed order. So Sm8750Gpu powers the GPU down in its kOff and lowers those votes only in an IOPlatformSleepAction (IOCPUSleepKernel's
-// PreSleep, after every driver of the power tree acknowledged kOff), puts them back in its IOPlatformWakeAction (PostResume, before any
-// driver's kOn), and keeps CX/MX where the lit panel needs them unless told otherwise (sm8750-gpu-suspend-rails): a driver that needs CX while suspended is
-// covered by that floor; at 0 the rails' votes go and only blocks already off in their kOff are safe.
+// PreSleep, after every driver of the power tree acknowledged kOff and after Sm8750Dpu's own action powered the display down), and puts
+// them back in its IOPlatformWakeAction (PostResume, before any driver's kOn). In between CX and MX are gone, and MMCX with them: only
+// blocks already off in their kOff or their PreSleep are safe.
 // Refusing a suspend: a driver that cannot go down puts itself back up as it was (never half down: no gated clock with its users still
 // running, no vote dropped that its hardware still needs) and acknowledges; the suspend goes on without its saving (Sm8750Gpu does so
 // and stops taking part for the boot after a failed entry). With k27 0064 and sm8750-sleep-cancel=1 it may also cancel the whole suspend
 // (cancelSystemSleep below, from its kOff or its PreSleep platform action): nothing is suspended, PostResume and every driver's kOn
 // follow at once (a normal wake, reason "erhai_board.cancelled"). Only for a state the system must not sleep in (a disk link that would not
 // come back, data not yet safe), not for a lost saving: a cancelled sleep costs the whole suspend.
-
-// The display's scanout (who reads the framebuffer from DDR while suspended): stopped only when Sm8750Dpu's panel slice put the panel to
-// sleep with the timing engines stopped (its "sm8750-dpu-panel" property "asleep", and sm8750-dpu-panel-engines not 0); running when the
-// slice is there and awake, or Sm8750Dpu says so with a "sm8750-display-scanout" boolean (preferred when present: true while an engine
-// fetches); unknown without Sm8750Dpu's slice: the boot framebuffer then scans as ABL left it, so treat unknown as running.
-enum class Scanout : uint8_t { unknown = 0, running = 1, stopped = 2 };
-
-inline Scanout
-displayScanout(IOService *dpu)
-{
-	if (dpu == nullptr) {
-		return Scanout::unknown;
-	}
-	if (OSBoolean *b = OSDynamicCast(OSBoolean, dpu->getProperty("sm8750-display-scanout"))) {
-		return b->isTrue() ? Scanout::running : Scanout::stopped;
-	}
-	OSString *panel = OSDynamicCast(OSString, dpu->getProperty("sm8750-dpu-panel"));
-	if (panel == nullptr) {
-		return Scanout::unknown;
-	}
-	if (!panel->isEqualTo("asleep")) {
-		return Scanout::running;
-	}
-	uint32_t engines = 1;
-	if (!PE_parse_boot_argn("sm8750-dpu-panel-engines", &engines, sizeof(engines))) {
-		engines = 1;
-	}
-	return engines != 0 ? Scanout::stopped : Scanout::running;
-}
 
 // Whether the ADSP's slice of the system cache (ISLAND1, SCID 12) is reserved, which releasing the LPASS votes needs. The kernel
 // reserves it at boot; Sm8750Gpu reads it. False without Sm8750Gpu. Lock-free, any thread.

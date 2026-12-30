@@ -362,13 +362,16 @@ def bluetooth_version():
 
 
 def extra_version(name):
-    # Each extra driver counts only what it reads of board.toml: whether there is an external display for dp, [camera] for camera.
-    spec = None
+    # Each extra driver counts only what it reads of the board: whether there is an external display for dp, [camera] and the
+    # board's own sensors for camera, the lamp's channels for torch.
+    spec, own = None, []
     if name == 'camera':
-        spec = board()['camera']
+        spec, own = board()['camera'], [board_files()['DRIVERS'] / 'camera']
     elif name == 'dp':
         spec = 'external' in board()['display']
-    return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu')
+    elif name == 'torch':
+        spec = board()['adt']['chosen']['erhai-torch']['u64']['channel-mask']
+    return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu', *own)
 
 
 # The shared drivers, by what is compiled together: the key of the sources and the modules.

@@ -45,9 +45,8 @@ void startJob(bool on) {
 }
 void sendStep(ArSeq &s,uint64_t now,bool allow) {
     if(s.state==ArSeqWaiting && now>=deadline) ar_seq_timeout(&s);
-    if(!allow) return;
     uint8_t message[GPR_MAX_PACKET];
-    unsigned size=ar_seq_next(&s,message,sizeof(message));
+    unsigned size=ar_seq_next(&s,allow?message:nullptr,sizeof(message));
     if(size) {
         deadline=now+answerMs;
         if(sm8750_adsp_send(channel,message,size)) ar_seq_timeout(&s);

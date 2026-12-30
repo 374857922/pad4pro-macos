@@ -15,7 +15,7 @@
 //   sm8750-sensors=4  + the streams (SensorsStream.c, sensors.md §5c): the ambient light on change and the accelerometer at 10 Hz,
 //                    each on a QRTR port (a QMI client) of its own, only while a consumer needs it (the light: native
 //                    IOHIDEventService clients, the display on, the lid open; the accelerometer: sm8750-rotated, the display on, the
-//                    cover detached); sm8750-sensors-lux, -edge, -seq published; joins the power tree: a system sleep
+//                    cover detached, or a streaming camera); sm8750-sensors-lux, -edge, -seq published; joins the power tree: a system sleep
 //                    disables both first (a port closed if the hub does not answer in time).
 // Other arguments: sm8750-sensors-delay=S, -settle=S (0; optional diagnostic delay), -rpc-pa=ADDR (the arena; default the sensors' slice of the CDSP carveout,
 // Sm8750DspMemory.h; 0: no file service), -bank=N (3),
@@ -54,6 +54,7 @@
 #include "SensorsFaultObserve.h"
 #include <Sm8750AdspContract.h>
 #include <Sm8750PowerContract.h>
+#include <Sm8750SensorsContract.h>
 #include "SensorsWatch.h"
 #include "SensorsColour.h"
 extern "C" {
@@ -401,6 +402,7 @@ int partitionRead(void *context, uint64_t offset, void *to, size_t length)
 
 uint8_t *gPack;
 uint32_t gPackBytes, gPackBits;
+SspPack gPackTable;
 volatile int32_t gPackState = -1;   // -1 not yet, else SL_*
 char gPackText[160] = "not read";
 
@@ -433,13 +435,12 @@ void loadPack()
     } else if (!(gPack = static_cast<uint8_t *>(IOMallocData(f.size)))) {
       rc = SL_READ;
     } else {
-      SspPack table;
       uint32_t size = 0;
-      rc = sl_load(volume, SL_PATH, gPack, f.size, &size, &table);
+      rc = sl_load(volume, SL_PATH, gPack, f.size, &size, &gPackTable);
       if (rc == SL_OK) {
         gPackBytes = size;
-        gPackBits = sl_contents(&table);
-        snprintf(gPackText, sizeof gPackText, "ok: %u entries, %u bytes;%s%s%s%s; from the ESP", table.count, gPackBytes,
+        gPackBits = sl_contents(&gPackTable);
+        snprintf(gPackText, sizeof gPackText, "ok: %u entries, %u bytes;%s%s%s%s; from the ESP", gPackTable.count, gPackBytes,
                  gPackBits & SL_HAS_REG_CONFIG ? " sns_reg_config" : " NO sns_reg_config",
                  gPackBits & SL_HAS_JSON_LIST ? " json.lst" : " NO json.lst",
                  gPackBits & SL_HAS_REGISTRY ? " registry" : " NO registry (stock defaults)",
@@ -604,6 +605,8 @@ const ScOps kScOps = {nullptr, scNow, scSend, scMayRequest, scResult, scTrace, s
 
 // ------------------------------------------------------------------------------------------------------------ level 4: the streams
 SsEngine *gEngine;
+int gEdge = PS_EDGE_NONE;   // ssPublish's, for sm8750_sensors_edge()
+bool gEdgeWanted;           // sm8750_sensors_want_edge()
 int gStreamPort[SS_STREAMS] = {-1, -1};
 Sm8750QrtrServer gStreamServer[SS_STREAMS];
 IOService *gSelf;
@@ -656,6 +659,7 @@ void ssPublish(void *, const SsOutputs *o)
   // the values first, the sequence last: a consumer that sees the new sequence reads the new values
   gSelf->setProperty("sm8750-sensors-lux", uint64_t(o->lux), 32);
   gSelf->setProperty("sm8750-sensors-edge", ps_edge_name(o->edge));
+  __atomic_store_n(&gEdge, o->edge, __ATOMIC_RELAXED);
   gSelf->setProperty("sm8750-sensors-light-valid", bool(o->light_valid));
   gSelf->setProperty("sm8750-sensors-light-session", uint64_t(o->light_session), 32);
   if (OSDictionary *d = OSDictionary::withCapacity(5)) {
@@ -741,15 +745,15 @@ SsConditions readConditions()
   }
   // The accelerometer: sm8750-rotated reads the edge (sm8750-rotate>=1) unless it tests with its own edges (sm8750-rotate-test=1).
   c.accel_consumer = gArgs.rotate >= 2 || (gArgs.rotate == 1 && gArgs.rotateAgent >= 1 && gArgs.rotateTest != 1);
-  c.accel_with_cover = gArgs.accelCover;
+  c.accel_always = gArgs.accelCover || __atomic_load_n(&gEdgeWanted, __ATOMIC_RELAXED);
   gAccelWhy = gArgs.rotate == 0 ? "sm8750-sensors-rotate=0" : gArgs.rotate >= 2 ? "sm8750-sensors-rotate=2"
               : c.accel_consumer ? "sm8750-rotated" : "no rotation agent (sm8750-rotate=0 or sm8750-rotate-test=1)";
   static int lastDisplay = -2, lastLid = -2, lastAttached = -2, lastWanted = -1;
   const int wanted = ss_accel_wanted(&c);
   if (gArgs.conditionTrace && (c.display != lastDisplay || c.lid != lastLid || c.attached != lastAttached || wanted != lastWanted)) {
-    note("conditions: display=%d lid=%d attached=%d consumer=%d accel=%s (%s) bench-cover=%d", c.display, c.lid, c.attached,
-         c.accel_consumer, wanted ? "wanted" : "off", wanted ? "display on/cover permitted" : ss_accel_blocker(&c),
-         c.accel_with_cover);
+    note("conditions: display=%d lid=%d attached=%d consumer=%d accel=%s (%s) always=%d", c.display, c.lid, c.attached,
+         c.accel_consumer, wanted ? "wanted" : "off", wanted ? "permitted" : ss_accel_blocker(&c),
+         c.accel_always);
     lastDisplay = c.display; lastLid = c.lid; lastAttached = c.attached; lastWanted = wanted;
   }
   return c;
@@ -774,6 +778,25 @@ void fileServiceStopped()
 }
 
 }  // namespace
+
+extern "C" int sm8750_sensors_edge(void) { return __atomic_load_n(&gEdge, __ATOMIC_RELAXED); }
+extern "C" void sm8750_sensors_want_edge(bool on)
+{
+  __atomic_store_n(&gEdgeWanted, on, __ATOMIC_RELAXED);
+  wake(&gMainEvents, kEvConditions);
+}
+
+extern "C" bool sm8750_sensors_file(const char *path, const uint8_t **bytes, uint32_t *size)
+{
+  if (__atomic_load_n(&gPackState, __ATOMIC_ACQUIRE) != SL_OK) return false;
+  const int index = ssp_find(&gPackTable, path);
+  SspEntry file;
+  if (index < 0) return false;
+  ssp_entry(&gPackTable, uint32_t(index), &file);
+  *bytes = gPack + file.offset;
+  *size = uint32_t(file.size);
+  return !(file.flags & SSP_DIRECTORY);
+}
 
 OSDefineMetaClassAndStructors(Sm8750AlsService, IOHIDEventService)
 

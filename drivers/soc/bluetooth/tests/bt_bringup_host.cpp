@@ -49,12 +49,13 @@ struct Rails {
       mv[t.cmd_db] = t.min_mv;
       byPpid[uint16_t(t.sid << 8 | (t.smps ? sm8750_wcn_smps_page(t.smps) : sm8750_wcn_ldo_page(t.ldo)))] = t.cmd_db;
     }
+    enabled[SM8750_WCN_REF_CLOCK] = false;
   }
   bool allOn() const
   {
     for (const Sm8750WcnRail &t : sm8750_wcn_rail_table)
       if (t.order && !enabled.at(t.cmd_db)) return false;
-    return true;
+    return enabled.at(SM8750_WCN_REF_CLOCK);
   }
 };
 
@@ -584,10 +585,10 @@ static void testLevels()
 static void testWifiFirst()
 {
   Board b;
-  CHECK(sm8750_wcn_rails_get(&b.wifi, SM8750_WCN_WLAN) == Sm8750WcnOk && b.rails.txs == 6);
+  CHECK(sm8750_wcn_rails_get(&b.wifi, SM8750_WCN_WLAN) == Sm8750WcnOk && b.rails.txs == 7);
   const Hw hw = hwFor(b);
   const Options o = options(4);
-  CHECK(bringUp(gB, hw, o, fwFor(b), gNvm, sizeof gNvm) == kBtOk && b.rails.txs == 6);   // a read-back, no vote
+  CHECK(bringUp(gB, hw, o, fwFor(b), gNvm, sizeof gNvm) == kBtOk && b.rails.txs == 7);   // a read-back, no vote
   CHECK(b.railState == (SM8750_WCN_WLAN | SM8750_WCN_BT | SM8750_WCN_UP | (0x3fu << SM8750_WCN_ADDED_SHIFT)));
   safeOff(gB, hw, o);   // Bluetooth sleeps: Wi-Fi still owns the rails, nothing withdrawn
   CHECK(b.rails.allOn() && b.railState == (SM8750_WCN_WLAN | SM8750_WCN_UP | (0x3fu << SM8750_WCN_ADDED_SHIFT)) && !b.powered);
@@ -602,7 +603,7 @@ static void testWifiFirst()
 static void testUartSuspendResume()
 {
   Board b;
-  CHECK(sm8750_wcn_rails_get(&b.wifi, SM8750_WCN_WLAN) == Sm8750WcnOk && b.rails.txs == 6);
+  CHECK(sm8750_wcn_rails_get(&b.wifi, SM8750_WCN_WLAN) == Sm8750WcnOk && b.rails.txs == 7);
   const Hw hw = hwFor(b);
   const Options o = options(4);
   CHECK(bringUp(gB, hw, o, fwFor(b), gNvm, sizeof gNvm) == kBtOk);

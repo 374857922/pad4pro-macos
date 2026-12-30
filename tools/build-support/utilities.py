@@ -87,7 +87,8 @@ def stage_erhaistatus(work, root, signer):
 def version():
     """Content key covering every source, header, pin and tool that builds the native utilities."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
-    board = runpy.run_path(str(PROJECT / 'tools/board.py'))['CONFIG']
+    files = runpy.run_path(str(PROJECT / 'tools/board.py'))
+    board = files['CONFIG']
     layout = runpy.run_path(str(PROJECT / 'tools/installer/layout.py'))
     meta = {
         'container': pin['container'],
@@ -98,6 +99,7 @@ def version():
             'esp_label': board.get('boot', {}).get('menu', {}).get('esp_label') or layout['ESP_NAME'],
         },
         'erhaistatus': erhaistatus_pin(),
+        'product': board['adt']['product']['string']['product-name'],
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
@@ -113,6 +115,7 @@ def version():
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         PROJECT / 'drivers/common/include/Sm8750BoardServices.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
+        files['DRIVERS'] / 'camera',
         # The video service's Info.plist is the video driver's decoder list, built from its sources.
         PROJECT / 'drivers/soc/video',
     ]

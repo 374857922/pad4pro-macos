@@ -22,9 +22,9 @@
 //                level 1, all to GCC_DISP_AHB_CBCR, undone after the survey unless a later stage reads MDSS.
 //   sm8750-dpu=2  level 1, then B1b, the zero-copy flips (DpuFlip.cpp: sm8750-dpu-flip=N, the ladder of docs/drivers/dpu.md section 8);
 //                the service is registered so that NativeGopDisplay (native-gop-display-flip=1) finds its "Sm8750DpuFlip" function.
-// The writing slices B1d (sm8750-dpu-pcc) and B1e (sm8750-dpu-panel) are DpuSlices.cpp's: their own thread,
-// page maps and store guard, started here after the survey's thread and waiting for it (at any level >= 1); their platform functions
-// come through callPlatformFunction below. Without their arguments nothing of them runs.
+// The writers (Night Light, a command-mode panel, the display through system sleep) are DpuSlices.cpp's: their own thread, page maps and
+// store guard, started here after the survey's thread and waiting for it (at any level >= 1); their platform functions come through
+// callPlatformFunction below.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOLib.h>
@@ -41,6 +41,7 @@
 #endif
 #include "DpuFlipKernel.h"
 #include "DpuPanel.h"
+#include "SleepScanout.h"
 #include "Sm8750DpuFlipClient.h"
 #include "Sm8750DpuOutput.h"
 #include "Sm8750DpuSteady.h"
@@ -53,7 +54,6 @@ bool dpuSlicesWanted();
 void dpuSlicesReadArgs();
 void dpuSlicesStart(IOService *dpu);
 bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p3, IOReturn *result);
-void dpuSlicesSleepStatus(bool *started, bool *displayOff, bool *panelManaged, const char **panelState, bool *scanout);
 
 extern "C" {
 // Post-mortem breadcrumb (also in the console log): the last stage reached, negative when it failed there.
@@ -94,6 +94,13 @@ void sm8750dpu::externalBandwidth(const Sm8750DpuTiming &t)
   sm8750_bandwidth(SM8750_BANDWIDTH_EXTERNAL, kbps, kbps ? kScanoutPeakKbps : 0);
 }
 #endif
+
+static IOLock *gPowerLock;
+static bool gPowered = true;
+void sm8750dpu::displayPowerTake() { IOLockLock(gPowerLock); }
+void sm8750dpu::displayPowerGive() { IOLockUnlock(gPowerLock); }
+void sm8750dpu::displayPowerSet(bool on) { __atomic_store_n(&gPowered, on, __ATOMIC_RELEASE); }
+bool sm8750dpu::displayPowered() { return __atomic_load_n(&gPowered, __ATOMIC_ACQUIRE); }
 
 namespace {
 
@@ -238,55 +245,6 @@ uint64_t nowNs()
   uint64_t ns = 0;
   absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
   return ns;
-}
-
-constexpr uint64_t kSleepPages[] = {
-    (kGcc + kGccDispAhb) & ~0xfffull,
-    (kDispCc + kCcAhb) & ~0xfffull,
-    (kDispCc + kCcMdssGdsc) & ~0xfffull,
-    panel::intfReg(1, 0) & ~0xfffull,
-    panel::intfReg(2, 0) & ~0xfffull,
-};
-constexpr unsigned kSleepPageCount = sizeof(kSleepPages) / sizeof(kSleepPages[0]);
-Page gSleepPages[kSleepPageCount];
-uint32_t gSleepSeq;
-
-void mapSleepPages()
-{
-  for (unsigned i = 0; i < kSleepPageCount; ++i) {
-    if (gSleepPages[i].va) continue;
-    IODeviceMemory *m = IODeviceMemory::withRange(kSleepPages[i], 0x1000);
-    IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-    if (m) m->release();
-    if (map) gSleepPages[i] = {kSleepPages[i], map, uintptr_t(map->getVirtualAddress())};
-  }
-}
-
-uint32_t sleepLoad(uint64_t pa)
-{
-  const uint64_t base = pa & ~0xfffull;
-  for (unsigned i = 0; i < kSleepPageCount; ++i) {
-    if (gSleepPages[i].pa == base && gSleepPages[i].va) return rd32(gSleepPages[i].va + uintptr_t(pa & 0xfffull));
-  }
-  return 0xffffffffu;
-}
-
-void logSleepEntry()
-{
-  const unsigned seq = __atomic_add_fetch(&gSleepSeq, 1u, __ATOMIC_RELAXED);
-  bool started = false, displayOff = false, panelManaged = false, scanoutFlag = true;
-  const char *panelState = "unmanaged";
-  dpuSlicesSleepStatus(&started, &displayOff, &panelManaged, &panelState, &scanoutFlag);
-  const panel::SleepStatus st = panel::readSleepStatus(sleepLoad);
-  const char *displayPower = panelManaged ? (displayOff ? "off" : "on")
-                                          : (displayOff ? "off" : "unmanaged");
-  const char *scanoutState = "unknown";
-  if (started) scanoutState = scanoutFlag ? "running" : "stopped";
-  else if (st.intfRead) scanoutState = ((st.intfEn[0] & 1u) || (st.intfEn[1] & 1u)) ? "running" : "stopped";
-  else if (st.gccOk && st.dispccRead && !st.gdscPowered) scanoutState = "stopped";
-  char body[245];
-  panel::formatSleepStatus(body, sizeof(body), seq, displayPower, panelState, scanoutState, st);
-  note("%s", body);
 }
 
 // ------------------------------------------------------------------------------------------------------------- the report
@@ -755,7 +713,8 @@ bool Sm8750Dpu::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
   gBandwidthLock = IOLockAlloc();
-  if (!gBandwidthLock) return false;
+  gPowerLock = IOLockAlloc();
+  if (!gBandwidthLock || !gPowerLock) return false;
   note("start: sm8750-dpu=%u smmu=%u measure=%u ms delay=%u repeat=%u samples=%u (MDSS %#llx, DPU %#llx, DSI %#llx/%#llx)", gArgs.level,
        gArgs.smmu, gArgs.measure, gArgs.delay, gArgs.repeat, gArgs.samples, (unsigned long long)kMdss, (unsigned long long)kMdp,
        (unsigned long long)kDsi[0], (unsigned long long)kDsi[1]);
@@ -766,8 +725,8 @@ bool Sm8750Dpu::start(IOService *provider)
          gArgs.level >= 2 ? "; then B1b (sm8750-dpu=2): the flips of sm8750-dpu-flip" : "");
   else note("level 1: loads only, nothing written%s", gArgs.level >= 2 ? "; then B1b (sm8750-dpu=2): the flips of sm8750-dpu-flip" : "");
   setProperty("sm8750-dpu", gArgs.level, 32);
-  mapSleepPages();
-  setProperty("IOPlatformSleepAction", 90000u, 32);
+  setProperty("IOPlatformSleepAction", sleep_scanout::kPlatformActionPriority, 32);
+  setProperty("IOPlatformWakeAction", sleep_scanout::kPlatformActionPriority, 32);
 #if SM8750_DPU_COMMAND_PANEL
   setProperty("IOPlatformPanicAction", 90000u, 32);   // the boot framebuffer on a panel that shows only what it is sent
 #endif
@@ -788,7 +747,7 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
   IOReturn result = kIOReturnUnsupported;
 #if SM8750_DPU_COMMAND_PANEL
   if (name && name->isEqualTo("IOPlatformPanicAction")) {
-    if (uint32_t(uintptr_t(p1)) == kPEPanicBegin) flipCrash();
+    if (uint32_t(uintptr_t(p2)) == kPEPanicBegin) flipCrash();   // p1 is the action's priority
     return kIOReturnSuccess;
   }
 #endif
@@ -803,12 +762,6 @@ IOReturn Sm8750Dpu::callPlatformFunction(const OSSymbol *name, bool wait, void *
 #if SM8750_DPU_EXTERNAL
   if (name && name->isEqualTo(kSm8750DpuOutputFunction)) return outputFunction(static_cast<Sm8750DpuOutputRequest *>(p1));
 #endif
-  if (name && name->isEqualTo("IOPlatformSleepAction")) {
-    IOReturn r = kIOReturnSuccess;
-    dpuSlicesPlatformFunction(name, p1, p2, p3, &r);
-    logSleepEntry();
-    return r;
-  }
   if (dpuSlicesPlatformFunction(name, p1, p2, p3, &result)) return result;
   return IOService::callPlatformFunction(name, wait, p1, p2, p3, p4);
 }
@@ -875,11 +828,6 @@ void Sm8750Dpu::run()
     reportRefresh(s, r);
     reportPath(s, m, r, summary, sizeof summary);
     if (r.milliHz[0]) setProperty("sm8750-dpu-refresh-mhz", r.milliHz[0], 64);
-    if (!dpuSlicesWanted()) {
-      const panel::SleepStatus st = panel::readSleepStatus(load);
-      const bool active = st.intfRead && ((st.intfEn[0] & 1u) || (st.intfEn[1] & 1u));
-      setProperty("sm8750-display-scanout", active ? kOSBooleanTrue : kOSBooleanFalse);
-    }
   }
   setProperty("sm8750-dpu-survey", summary);
   note("summary: %s", summary);

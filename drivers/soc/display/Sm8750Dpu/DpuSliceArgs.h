@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "ErhaiDpuBoard.h"
 
 namespace sm8750dpu::slices {
 
@@ -12,11 +13,9 @@ struct SliceArgs {
   bool nightShift = false;
   bool pccTest = false;
   int32_t pccTestMilli[3] = {1000, 1000, 1000};
-  unsigned panel = 0, panelEngines = 1, panelHs = 0, panelTest = 0;
-  bool panelTrace = false, panelVideoOnly = false;
   unsigned ahbVote = 0;   // sm8750-dpu-ahb-vote: 1 = the gate's Linux rule for GCC's display AHB (DpuAhbVote.h)
 
-  bool wanted() const { return pcc || panel || nightShift; }
+  bool wanted() const { return pcc || kPanelCommand || nightShift; }
 };
 
 template <class ReadNumber, class ReadString>
@@ -35,11 +34,7 @@ SliceArgs readStartupArgs(ReadNumber readNumber, ReadString readString)
   readNumber("native-gop-display-night-shift", &nightShift, sizeof nightShift);
   args.nightShift = nightShift == 1;
   if (args.nightShift) args.pcc = 0;   // the two experiments share one PCC
-  const unsigned panelArg = argNumber("sm8750-dpu-panel", 0, 0, UINT32_MAX);
-  args.panel = panelArg != 0;
-  args.panelTrace = panelArg == 1;
-  args.panelVideoOnly = argNumber("sm8750-dpu-panel-video-only", 0, 0, UINT32_MAX) == 1;
-  args.ahbVote = argNumber("sm8750-dpu-ahb-vote", (args.nightShift || args.panel) && args.level >= 2 ? 1 : 0, 0, 2);
+  args.ahbVote = argNumber("sm8750-dpu-ahb-vote", (args.nightShift || kPanelCommand) && args.level >= 2 ? 1 : 0, 0, 2);
   args.pccEncode = argNumber("sm8750-dpu-pcc-encode", 1, 0, 1);
   args.pccNegative = argNumber("sm8750-dpu-pcc-negative", 0, 0, 1);
   if (readString("sm8750-dpu-pcc-test", s, sizeof s)) {
@@ -66,9 +61,6 @@ SliceArgs readStartupArgs(ReadNumber readNumber, ReadString readString)
     }
     args.pccTest = ok && k == 3;
   }
-  args.panelEngines = argNumber("sm8750-dpu-panel-engines", 1, 0, 1);
-  args.panelHs = argNumber("sm8750-dpu-panel-hs", 0, 0, 1);
-  args.panelTest = argNumber("sm8750-dpu-panel-test", 0, 0, 1000);
   return args;
 }
 

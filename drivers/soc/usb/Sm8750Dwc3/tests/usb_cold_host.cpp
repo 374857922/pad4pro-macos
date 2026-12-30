@@ -20,6 +20,7 @@
 //   the arguments' parsing, the voted set point, the link watch's schedule, the reasons' text.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. usb_cold_host.cpp -o /tmp/usb_cold_host && /tmp/usb_cold_host [v]
 #include "UsbCold.h"
+#include "UsbTestBoard.h"
 #include "Dwc3Gadget.h"
 #include <cstdarg>
 #include <cstdio>

@@ -804,6 +804,7 @@ void reportSmmu()
 // What levels 2 and up need from level 1: each rail's RPMh address (cmd-db) and the PPID its regulator answered on (the SPMI
 // survey, which also settles the LDO page rule). 0 means "not found", and a rail without both is never voted.
 uint32_t gRailAddress[kRailCount];
+uint32_t gRefClockAddress;
 uint16_t gRailPpid[kRailCount];
 int gRailApid[kRailCount];   // Valid only with the corresponding nonzero PPID.
 // The PCIe NoC's bus clock manager (WifiHw.h, kNocBcmName): its RPMh address and aux data from cmd-db, and whether our vote stands.
@@ -839,12 +840,13 @@ void reportCmdDb()
   map->release();
   char line[360];
   size_t n = 0;
-  static const char *const kExtra[] = {"rfclka1", "SN4"};   // the RF reference clock of mainline's MTP, the PCIe NoC BCM (PAGANI)
+  static const char *const kExtra[] = {SM8750_WCN_REF_CLOCK, "SN4"};   // SN4: the PCIe NoC BCM (PAGANI)
   for (unsigned i = 0; i < kRailCount + 2 && n < sizeof line; ++i) {
     const char *name = i < kRailCount ? kRails[i].cmdDb : kExtra[i - kRailCount];
     uint32_t address = 0;
     const int rc = cmdDbFind(copy, kCmdDbBytes, name, &address);
     if (i < kRailCount) gRailAddress[i] = rc ? 0 : address;
+    else if (i == kRailCount) gRefClockAddress = rc ? 0 : address;
     n += size_t(rc ? snprintf(line + n, sizeof line - n, "%s%s none (%d)", i ? ", " : "", name, rc)
                    : snprintf(line + n, sizeof line - n, "%s%s %#x", i ? ", " : "", name, address));
   }
@@ -1305,6 +1307,7 @@ int wcnVrm(void *, const char *resource, const Sm8750WcnVrmCmd *cmds, unsigned c
   VrmCmd c[3];
   if (!cmds || !count || count > 3) return -22;
   for (unsigned i = 0; i < count; ++i) c[i] = {cmds[i].reg, cmds[i].value};
+  if (!strcmp(resource, SM8750_WCN_REF_CLOCK)) return rpmhSend(resource, gRefClockAddress, c, count);
   return hwVrm(nullptr, resource, c, count, nullptr);
 }
 SM8750_WCN_KERNEL_RAILS(gWcn, Sm8750WcnTagWifi, "Sm8750Wifi", wcnVrm, hwPmic, nullptr);

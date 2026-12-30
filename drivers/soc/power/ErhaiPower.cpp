@@ -12,6 +12,7 @@
 #include "AppleSMCBridge.h"
 #include "SmcChargeLimit.h"
 #include "PumpLink.h"
+#include "AdspPump.h"
 #include "PenLink.h"
 #include "UsbcWake.h"
 #include <Sm8750PowerContract.h>
@@ -72,6 +73,9 @@ struct PumpLinkState {
     uint32_t powerSeen;             // status and power arrive separately on the same pump thread
 };
 static PumpLinkState pumpLink;
+// With kFirmwarePump, in place of a pump driver (AdspPump.h). The worker's alone.
+static AdspPump adspPump;
+static uint8_t adspPumpAnswers;    // of USB property 15 until the one read after the last notification
 // The pen charger driver's side (PenLink.h). Wake callback uses lock-free atomics like pumpLink;
 // bridge state lives under runtime.lock and is driven solely by worker().
 struct PenLinkState {
@@ -322,9 +326,11 @@ static void reset(uint32_t epoch, uint32_t pd, bool ready) {
     otg.reset(pd != session.pd);
     bzero(&session, offsetof(Session, model));
     relinkAt = 0;
+    adspPump.reset(); adspPumpAnswers = 0;
     session.epoch = epoch; session.pd = pd; session.ready = ready;
     erhai_battery_init(&session.battery);
     session.battery.external = gaugeAddress ? gaugeFields() : 0;
+    if (!kFirmwarePump) session.battery.external |= pagani_bm_bit(PbmUsbVooc);
     if (gaugeAddress) session.battery.external |= gaugeAuthFields();
     gaugeAuth.publish(session.battery);
     sm8750_contract_init(&session.contract);
@@ -359,6 +365,8 @@ static const struct { const char *name; int id; bool signedValue; } measurements
     {"PackVoltageUV", PbmVoltage, false},
     {"PackDischargeCurrentUA", PbmCurrent, true},
     {"PackChargeCounterUAH", PbmChargeCounter, false},
+    {"PackFullUAH", PbmFull, false},
+    {"PackDesignUAH", PbmDesign, false},
     {"PackTemperatureCentiC", PbmTemperature, true},
     {"BatteryStatus", PbmStatus, false},
     {"BatteryHealth", PbmHealth, false},
@@ -472,6 +480,41 @@ static void dispatchPen(const Frame &f) {
     if (notify) wakePen();
 }
 
+static void adspPumpNotified(uint32_t what) {
+    if (what == PBM_NOTIFY_VOOC_STATUS) {
+        const PbmState &b = session.battery;
+        adspPumpAnswers = b.in_flight && b.cursor == PbmUsbVooc ? 2 : 1;
+    } else if (what == PBM_NOTIFY_VOOC_BUCK_OFF) {
+        adspPump.buckOff();
+    } else return;
+    session.refresh = 0;
+}
+static void adspPumpAnswer(uint64_t now) {
+    if (!adspPumpAnswers || --adspPumpAnswers) return;
+    const uint32_t raw = uint32_t(session.battery.value[PbmUsbVooc]);
+    if (raw != adspPump.lastEvent) IOLog("ErhaiPower: fast charge event %#x\n", raw);
+    adspPump.event(raw, now);
+}
+// The session's step before a decision, on the same facts.
+static void stepAdspPump(Facts &f, uint64_t now) {
+    AdspPump::Input in;
+    in.qualified = f.battery.qualified;
+    in.temp = f.battery.temp; in.soc = int(f.battery.capacity / 100); in.mv = f.battery.mv;
+    const uint64_t *at = session.readAt;
+    const uint64_t age = now - (at[PbmTemperature] < at[PbmVoltage] ? at[PbmTemperature] : at[PbmVoltage]);
+    in.ageMs = age < UINT32_MAX ? uint32_t(age) : UINT32_MAX;
+    f.pump = adspPump.step(in, session.model.pumpWant, kAdspPump, kCell.overvoltageMv, now);
+    f.pumpInput = {f.pump.seen, 0, 0};
+    if (f.pump.delivering && f.usb.ibusKnown && f.usb.ibusUA > 0) {
+        f.pumpInput.mv = f.usb.vbusUV / 1000; f.pumpInput.ma = uint32_t(f.usb.ibusUA) / 1000;
+    }
+    IOLockLock(runtime.lock);
+    pumpLink.status = f.pump;
+    pumpLink.power = {f.pumpInput.mv, f.pumpInput.ma, 0};
+    pumpLink.powerSeen = f.pump.seen;
+    IOLockUnlock(runtime.lock);
+}
+
 static void dispatch(const Frame &f, uint64_t now) {
     if (f.epoch != session.epoch || f.pd != session.pd || !session.ready) return;
     if (pbat_le32(f.bytes) == kPenHboostOwner) {
@@ -507,7 +550,12 @@ static void dispatch(const Frame &f, uint64_t now) {
             session.readAt[asked] = now;
             if (asked == PbmUsbVoltage && otg.vbus(uint32_t(b.value[asked]) / 1000, now)) pagani_bm_refresh(&b, 0);
         }
-        if (result == PbmNotified) { session.notified = true; otg.notified(b.last_notification, now); }
+        if (result == PbmNotified) {
+            session.notified = true;
+            otg.notified(b.last_notification, now);
+            if (kFirmwarePump) adspPumpNotified(b.last_notification);
+        }
+        if (asked == PbmUsbVooc && session.readAt[asked] == now) adspPumpAnswer(now);
         if (result == PbmEnabled) session.awaitingSubscription = false;
         if (!responses && b.responses) {
             flag("FirstScalarReply", true); number("FirstReplyUptimeMS", now, 64);
@@ -631,6 +679,7 @@ static void telemetry(uint64_t clock) {
     if (want.ppsLimitMa) {
         put("PPSMinMV", want.ppsMinMv); put("PPSMaxMV", want.ppsMaxMv); put("PPSLimitMA", want.ppsLimitMa);
     }
+    if (kFirmwarePump) { put("FastChargeEvent", adspPump.lastEvent); put("FastChargeRestarts", adspPump.restarts); }
     put("BackoffMS", m.supply.backoffUntil > clock ? m.supply.backoffUntil - clock : 0);
     put("Rearms", m.cell.rearms);
     put("PumpOpenTimeouts", m.pumpOpenTimeouts);
@@ -691,6 +740,11 @@ static void supplyPort(uint64_t now) {
     if (step && !pagani_bm_set(&b, PBM_OP_USB_SET, OtgSource::property(step), otg.value(step), kOtgTag)) otg.sent(step, now);
     publishOtg();
 }
+static void answered(int32_t result, uint64_t now) {
+    ChargeModel &m = session.model;
+    if (m.levers.pumped) adspPump.answered(m.levers.pending, !result, now);
+    m.ack(result, now);
+}
 
 /* One decision per finished battery manager cycle, never with a write in
  * flight, and only on a cycle that started after the last write ended. */
@@ -704,21 +758,25 @@ static void charge(uint64_t now) {
         const LeverAddress &a = leverAddress[m.levers.pending.lever];
         const bool ours = m.levers.inFlight && w.tag == m.levers.pending.lever + 1 &&
             w.opcode == a.opcode && w.property == a.property && w.value == m.levers.pending.value;
-        if (ours) m.ack(b.last_set_result, now);
+        if (ours) answered(b.last_set_result, now);
         s.decideAfter = b.cycles_done + (b.refresh_wanted ? 2 : 1);
     }
     if (m.levers.inFlight || b.queued || b.set_in_flight || s.readingPdos ||
         b.cycles_done == s.decided || b.cycles_done < s.decideAfter) return;
     s.decided = b.cycles_done;
-    const Facts f = facts(now);
+    Facts f = facts(now);
+    if (kFirmwarePump) stepAdspPump(f, now);
     const bool wasOnline = m.online;
-    const Write w = m.decide(f, now);
+    Write w = m.decide(f, now);
+    if (kFirmwarePump && !w.valid) w = m.take(adspPump.next(now));
     if (f.usb.known) { usbDecided = true; s.stopped = f.stop; }
     if (w.valid) {
         const LeverAddress &a = leverAddress[w.lever];
-        if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) m.ack(-1, now);
+        if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) answered(-1, now);
     }
-    keepAwake(!f.stop && !f.inputSuspend && m.online && !m.computerPort(f) && !m.full() && !m.held);
+    // Asleep, nothing gives the firmware the temperature: its fast charge is off first.
+    keepAwake(adspPump.status.end == PumpStatus::Running ||
+              (!f.stop && !f.inputSuspend && m.online && !m.computerPort(f) && !m.full() && !m.held));
     if (wasOnline && !m.online) publishLastCharge(m.lastCharge);
     telemetry(now);
 }
@@ -1036,6 +1094,7 @@ static void worker(void *, wait_result_t) {
         if (dropped) number("DroppedMessages", dropped);
     }
 }
+#ifdef ERHAI_GAUGE_PINS
 // A board whose live device tree has the gauge: DarwinLoader's /chosen/erhai-battery-gauge, its 7-bit address. Its
 // fields are the gauge's from then on, unknown when the bus cannot be taken.
 static void gaugeStart() {
@@ -1053,6 +1112,7 @@ static void gaugeStart() {
     else IOLog("ErhaiPower: battery gauge at %#x: the I2C pins do not map; the battery stays unknown\n", address);
     number("BatteryGaugeAddress", address);
 }
+#endif
 static bool start(IOService *service) {
     if (runtime.service) return false;
     runtime.lock = IOLockAlloc();
@@ -1061,7 +1121,9 @@ static bool start(IOService *service) {
     PE_parse_boot_argn("erhai-charge-limit", &bootLimit, sizeof(bootLimit));
     chargeState = packSmcChargeState(validSmcChargeLimit(bootLimit) ? bootLimit : 0, 0);
     runtime.service = service;
+#ifdef ERHAI_GAUGE_PINS
     gaugeStart();
+#endif
     session.model.fixedMv = ERHAI_FIXED_PD_MV;
     session.model.maxInputUA = ERHAI_PD_INPUT_MAX_UA;
     session.model.pumpSourceUA = ERHAI_PUMP_SOURCE_5V_UA;

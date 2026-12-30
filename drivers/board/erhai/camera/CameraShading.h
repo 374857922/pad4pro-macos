@@ -8,7 +8,7 @@
 #pragma once
 
 // com.qti.tuned.erhaimain.bin at 0x2584bf, 1 to 10000 K.
-static const float kErhaiShadingRear[4][13][17] = {
+static const float kShadingRear[4][13][17] = {
   {
     {5.187f, 3.937f, 3.264f, 2.824f, 2.562f, 2.351f, 2.202f, 2.119f, 2.084f, 2.106f, 2.202f, 2.357f, 2.569f, 2.832f, 3.264f, 3.969f, 5.273f},
     {4.192f, 3.342f, 2.857f, 2.517f, 2.246f, 2.034f, 1.871f, 1.783f, 1.747f, 1.774f, 1.871f, 2.022f, 2.231f, 2.498f, 2.857f, 3.377f, 4.248f},
@@ -72,12 +72,12 @@ static const float kErhaiShadingRear[4][13][17] = {
 };
 
 // {lux index, share of (gain - 1) that the stock tables keep}, rear.
-static const float kErhaiShadingRearLux[8][2] = {
+static const float kShadingRearLux[8][2] = {
   {230.f, 1.000f}, {250.f, 0.768f}, {340.f, 0.768f}, {350.f, 0.416f}, {400.f, 0.416f}, {410.f, 0.320f}, {440.f, 0.320f}, {460.f, 0.000f},
 };
 
 // com.qti.tuned.erhaifront.bin at 0x1536ef, 4800 to 5200 K.
-static const float kErhaiShadingFront[4][13][17] = {
+static const float kShadingFront[4][13][17] = {
   {
     {4.027f, 3.518f, 3.067f, 2.697f, 2.428f, 2.233f, 2.101f, 2.022f, 1.991f, 2.024f, 2.111f, 2.249f, 2.448f, 2.692f, 3.036f, 3.455f, 3.886f},
     {3.656f, 3.149f, 2.717f, 2.393f, 2.147f, 1.955f, 1.816f, 1.731f, 1.707f, 1.737f, 1.827f, 1.971f, 2.165f, 2.416f, 2.727f, 3.129f, 3.581f},
@@ -141,7 +141,7 @@ static const float kErhaiShadingFront[4][13][17] = {
 };
 
 // com.qti.tuned.erhaifront.bin at 0x15129f, 2750 to 3100 K.
-static const float kErhaiShadingFrontWarm[4][13][17] = {
+static const float kShadingFrontWarm[4][13][17] = {
   {
     {4.630f, 4.093f, 3.584f, 3.116f, 2.786f, 2.518f, 2.344f, 2.234f, 2.182f, 2.202f, 2.293f, 2.449f, 2.668f, 2.961f, 3.342f, 3.820f, 4.373f},
     {4.242f, 3.682f, 3.156f, 2.743f, 2.427f, 2.177f, 1.990f, 1.872f, 1.826f, 1.845f, 1.937f, 2.095f, 2.316f, 2.604f, 2.965f, 3.420f, 3.949f},
@@ -205,6 +205,6 @@ static const float kErhaiShadingFrontWarm[4][13][17] = {
 };
 
 // {lux index, share of (gain - 1) that the stock tables keep}, front.
-static const float kErhaiShadingFrontLux[4][2] = {
+static const float kShadingFrontLux[4][2] = {
   {280.f, 1.000f}, {310.f, 0.801f}, {400.f, 0.801f}, {440.f, 0.000f},
 };

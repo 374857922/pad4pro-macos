@@ -646,7 +646,7 @@ private:
     // The Sm8750Dpu callouts (docs/drivers/dpu.md §4.3-4.5), each off without its boot argument (and then nothing of this runs):
     //   sm8750-dpu-pcc=1|2       swap_set_color_matrix / set_gamma_table: logged (their raw bytes, B1d-0) and handed to Sm8750Dpu's
     //                           PCC (Sm8750DpuColorMatrix / Sm8750DpuGammaTable); 2 also lets Sm8750Dpu read a whole 0xc0c-byte table
-    //   sm8750-dpu-panel=1       each display power change handed to Sm8750Dpu (Sm8750DpuPanel: the panel's light sleep)
+    //   sm8750-dpu-panel=1       each display power change handed to Sm8750Dpu (Sm8750DpuPanel: a command-mode panel off and on)
     // The service is found by class like the backlight's (no link dependency), retained once found, in fields of their own.
     static constexpr unsigned kColorFunctions = gopcolor::kSwapColorFunctions, kGammaWords = 771;
     uint32_t fDpuPcc;
@@ -4041,7 +4041,9 @@ bool NativeGopDisplay::createDisplayAttributes()
         // QuartzCore (AppleDisplay::update_display_limits) defaults IOMFBSupportsICC to true when absent;
         // neither NativeGopDisplay nor Sm8750Dpu implements IOMFB per-layer ICC LUT/matrix hooks yet.
         setProperty("IOMFBSupportsICC", kOSBooleanFalse);
-        char uuid[37] = "4E474F50-4449-5350-0000-000000008750";
+        char uuid[37];
+        static_assert(sizeof(uuid) == sizeof(sm8750dpu::kPanelUuid));
+        memcpy(uuid, sm8750dpu::kPanelUuid, sizeof(uuid));
         if (isExternal())
             gopexternal::uuid(fExternal, uuid);
         setProperty("IOMFBUUID", uuid);

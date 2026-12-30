@@ -38,13 +38,21 @@ IOReturn steadyFunction(bool on);                           // Sm8750DpuSteady.h
 IOReturn outputFunction(Sm8750DpuOutputRequest *request);   // Sm8750DpuOutput.h
 bool externalHeld();         // it needs the display's power
 void externalBandwidth(const Sm8750DpuTiming &timing);      // Sm8750Dpu.cpp; no timing, none
+#else
+inline bool externalHeld() { return false; }
 #endif
+
+// The display's power (Sm8750Dpu.cpp). Whoever works on the display without the flips' lock holds it meanwhile. System sleep takes it
+// before it turns the display off and gives it back once the display is rebuilt, so that everyone else waits for that.
+void displayPowerTake();
+void displayPowerGive();
+void displayPowerSet(bool on);   // system sleep's
+bool displayPowered();           // for its holder: false for good after a wake that could not rebuild the display
 
 // Serializes timing and PCC transactions with flips.
 IOLock *flipTransactionLock();
 void flipInvalidateCleanEpochs();   // caller holds flipTransactionLock()
 uint32_t flipRefresh();             // Hz, of the mode the panel was last set to
-uint32_t flipPendingUnderruns(bool clear);   // underruns acknowledged by the interrupt handler
 
 // The panel worker calls these as a pair after the flip ladder has finished.
 void flipPanelBegin();

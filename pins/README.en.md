@@ -6,7 +6,6 @@
 Git inputs are pinned by URL and commit; downloaded files by SHA-256. SDK settings hashes cover only SDKSettings.json, not the entire SDK. Apple inputs stay outside this repository.
 
 - [apple.lock.toml](apple.lock.toml)
-- [audio.lock.toml](audio.lock.toml)
 - [erhaistatus.lock.toml](erhaistatus.lock.toml)
 - [firmware.lock.toml](firmware.lock.toml)
 - [image-tools.lock.toml](image-tools.lock.toml)
