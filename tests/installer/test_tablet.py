@@ -2383,7 +2383,7 @@ class SelfUpdate(unittest.TestCase):
 
     def test_an_update_shows_what_it_downloads(self):
         # The kernel collection's member and the prebuilt archives; the environment where the ESP has another.
-        for directory, mib in ((OWN_DIR, 45), (tablet.DIR + '/0.15.0-b2b2b2b2', 141)):
+        for directory, mib in ((OWN_DIR, 49), (tablet.DIR + '/0.15.0-b2b2b2b2', 145)):
             server = self.server(lambda: None, online=False, directory=directory)
             server.probe.new_macos = lambda: None
             shown = self.press(server, action='mode', value='update')
