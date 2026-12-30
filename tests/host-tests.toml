@@ -1976,7 +1976,7 @@ name = "aop-audio-plugin"
 paths = ["userland/aop-audio-plugin/", "drivers/soc/audio/Sm8750Audio/AudioTiming.h"]
 run = '''
 p=userland/aop-audio-plugin
-grep -q '(s == kProp_AVTC || s == kProp_AVTE) && !erhai_aop_platform_client(inClientPID)' "$p/ErhaiAOPAudioPlugin.m"
+grep -q '(s == kProp_AVTC || s == kProp_AVTE || s == kProp_DPEL) && !erhai_aop_platform_client(inClientPID)' "$p/ErhaiAOPAudioPlugin.m"
 for t in aop_ring_host platform_client; do
     cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$p" -Idrivers/soc/audio/Sm8750Audio "$p/tests/$t.c" -lm -o "$OUT/$t"
     "$OUT/$t"
