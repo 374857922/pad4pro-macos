@@ -190,9 +190,8 @@ void ErhaiPenService::post(const erhaitouch::stylus::PenEvent &pen) {
         point.buttons = (axes.flags & kTip ? NX_TABLET_BUTTON_PENTIPMASK : 0) |
                         (axes.flags & kBarrel ? NX_TABLET_BUTTON_PENLOWERSIDEMASK : 0);
         point.pressure = UInt16(axes.pressure * 65535 / kPressureMax);
-        // The full range is the pen's; y grows away from the user, unlike the panel's.
-        point.tilt.x = SInt16(axes.tiltX * 32767 / kTiltMax);
-        point.tilt.y = SInt16(-axes.tiltY * 32767 / kTiltMax);
+        point.tilt.x = tabletTilt(axes.tiltX);
+        point.tilt.y = tabletTilt(-axes.tiltY);
         point.deviceID = device;
         out.payload.location.x = SInt32(unitFloat(uint32_t(pen.sample.point.x), kXMax));
         out.payload.location.y = SInt32(unitFloat(uint32_t(pen.sample.point.y), kYMax));
