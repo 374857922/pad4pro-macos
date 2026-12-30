@@ -1115,7 +1115,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # Publish the SM8750 Iris VPU 3.5 decoder to VideoToolbox at boot (allocates ~6 MiB core UC/SMMU
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.
-        args += ' sm8750-video=6 sm8750-video-vt=1 sm8750-sensors=4'
+        args += ' sm8750-video=1 sm8750-video-vt=1 sm8750-sensors=1'
         args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=1'
         args = merge_boot_args(args, board['boot'].get('arguments', ()))
     else:
