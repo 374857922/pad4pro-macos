@@ -17,7 +17,7 @@
 //   - every register write goes through Hw::write with what it is and is read back where a read-back means anything;
 //   - every poll is bounded and its timeout is an error, never a retry loop; a failed step stops the ladder there and leaves the
 //     hardware as safe as it can: WLAN_EN low and PERST# asserted (`safeOff`);
-//   - nothing is written to a block whose power domain or interface clocks are off (level 1's gates, WifiSurvey.h).
+//   - nothing is written to a block whose power domain or interface clocks are off.
 #pragma once
 #include <stdint.h>
 #include "WifiHw.h"
@@ -104,7 +104,7 @@ struct Hw {
 };
 
 struct RailVote {
-  uint16_t ppid = 0;                   // filled by the owner from level 1's survey (0: the regulator was not found)
+  uint16_t ppid = 0;                   // filled by the owner (WifiSurvey.h findRegulators; 0: not found)
   uint32_t address = 0;                // the RPMh VRM address from cmd-db (the owner fills it; 0: not found)
   int rc = 0;
   bool read = false, readAfter = false;
@@ -450,7 +450,7 @@ inline bool wifiOffPins(const Hw &hw)
 }
 
 // ---- level 2 ----------------------------------------------------------------------------------------------------------------
-// The owner fills p.rails[i].ppid and .address (from level 1's PMIC survey and cmd-db lookup) before calling this.
+// The owner fills p.rails[i].ppid and .address (WifiSurvey.h) before calling this.
 inline int powerUp(PowerState &p, const Hw &hw, const Options &opt)
 {
   using namespace detail;
@@ -526,7 +526,7 @@ inline int powerUp(PowerState &p, const Hw &hw, const Options &opt)
   p.perstIo = rd(hw, kWinTlmm, kPins[kPinPerst].gpio * kTlmmStride + 4);
   p.clkreqCfg = rd(hw, kWinTlmm, kPins[kPinClkReq].gpio * kTlmmStride);
   p.clkreqIo = rd(hw, kWinTlmm, kPins[kPinClkReq].gpio * kTlmmStride + 4);
-  if (decodePin(p.perstCfg, p.perstIo).out) return failed(kStepPerst, kErrPin);
+  if (p.perstIo & kPinOutHigh) return failed(kStepPerst, kErrPin);
   p.step = kStepPerst;
   if (opt.stopAfter == kStepPerst) return p.error = kErrStopped, kErrStopped;
 
@@ -540,7 +540,7 @@ inline int powerUp(PowerState &p, const Hw &hw, const Options &opt)
   p.wlanEnCfg = rd(hw, kWinTlmm, kPins[kPinWlanEn].gpio * kTlmmStride);
   p.wlanEnIo = rd(hw, kWinTlmm, kPins[kPinWlanEn].gpio * kTlmmStride + 4);
   p.swCtrlIo = rd(hw, kWinTlmm, kPins[kPinSwCtrl].gpio * kTlmmStride + 4);
-  if (!decodePin(p.wlanEnCfg, p.wlanEnIo).out) return failed(kStepWlanEn, kErrPin);
+  if (!(p.wlanEnIo & kPinOutHigh)) return failed(kStepWlanEn, kErrPin);
   p.step = kStepWlanEn;
   if (opt.stopAfter == kStepWlanEn) return p.error = kErrStopped, kErrStopped;
   return kErrNone;
@@ -633,7 +633,7 @@ inline int linkUp(LinkState &l, PowerState &p, const Hw &hw, const Options &opt)
 
   // The controller's and the PHY's block resets, pulsed.
   announce(hw, kStepResets, "the PCIe0 and PCIe0 PHY block resets, pulsed");
-  const uint32_t bcrs[2] = {kResets[kResetPcie0].bcr, kResets[kResetPcie0Phy].bcr};
+  const uint32_t bcrs[2] = {kGccPcie0Bcr, kGccPcie0PhyBcr};
   for (unsigned i = 0; i < 2; ++i) {
     setBits(hw, kWinGcc, bcrs[i], kBcrAssert, "GCC block reset asserted");
     hw.udelay(hw.ctx, 1000);
