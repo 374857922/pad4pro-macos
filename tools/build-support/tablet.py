@@ -440,7 +440,7 @@ def base_collection(kernelcache, output):
                    check=True, stdout=subprocess.DEVNULL)
 
 
-def boot_files(build, output, anchor, inventory, seed, trust, project, layout, destination, product=None):
+def boot_files(build, output, anchor, inventory, seed, trust, project, layout, destination, product):
     """BOOT.BIN and the boot_a image of the ESP route (tools/build pack_boot --esp, the parts from the prebuilt archives)."""
     names = runpy.run_path(str(REPO / 'tools/boot-build-kc.py'))
     abl = output / 'boot-inputs/erhai-abl.dtb'
@@ -454,7 +454,7 @@ def boot_files(build, output, anchor, inventory, seed, trust, project, layout, d
                     '--root-image', anchor, '--trust-inventory', inventory, '--root-volume-uuid', system['uuid'],
                     '--data-seed', seed, '--trust-cache', trust, '--project-image', project,
                     '--boot-args', build['boot_arguments'](output, True, reset_after=0),
-                    *(['--product', product] if product else []),
+                    '--product', product,
                     '--output', destination / 'boot.img', '--esp-bundle', destination / 'BOOT.BIN'],
                    check=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'), stdout=subprocess.DEVNULL)
     return destination / 'BOOT.BIN', destination / 'boot.img'
@@ -536,7 +536,7 @@ def scratch_filesystem(partition, offset, size, directory, key):
         detach(device)
 
 
-def make_system(disk, size, grown, logical, layout, recipe, downloads, progress, out, stats, *, model=None, product=None,
+def make_system(disk, size, grown, logical, layout, recipe, downloads, progress, out, stats, *, product, model=None,
                 prebuilt_source=None, sums=SUMS, apple_mirror=None, module=MODULE, programs=PROGRAMS):
     """Download into DOWNLOADS (the scratch filesystem) and make the system disk of SIZE bytes on the block device DISK (GROWN:
     build_volumes.system's), then the files that go with it on the ESP and in boot_a for a tablet whose system disk has LOGICAL
@@ -648,9 +648,10 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, modu
     account. DOWNLOADS: an empty directory where the scratch filesystem is mounted. PROGRESS(step, done, total): 'download' in
     bytes, then 'assemble' in its steps. MODULE: apfs.ko for this kernel; PROGRAMS: the directory of mkapfs, apfsck and
     macho-inventory. OUT (a new directory in memory by default) receives esp/, every file the ESP holds, and the boot_a parts.
-    SOURCES: MODEL, the tablet's (its Wi-Fi firmware; None: the board's); PREBUILT_SOURCE, the release's download URL by
-    default, and SUMS its digests; APPLE_MIRROR, a directory of the IPSW members, for a test. Returns {'esp': that tree,
-    'files': {'stage0', 'uefi_esp'}, 'version': EFI/DARWIN/VERSION's record, 'stats': what it measured}."""
+    SOURCES: PRODUCT, the tablet's name in the boot menu and macOS; MODEL, the tablet's (its Wi-Fi firmware; None: the board's);
+    PREBUILT_SOURCE, the release's download URL by default, and SUMS its digests; APPLE_MIRROR, a directory of the IPSW members,
+    for a test. Returns {'esp': that tree, 'files': {'stage0', 'uefi_esp'}, 'version': EFI/DARWIN/VERSION's record, 'stats':
+    what it measured}."""
     began = time.monotonic()
     partition, out, downloads = device, _out(out), Path(downloads)
     partition_bytes = system_disk.size_of(partition)
@@ -730,7 +731,7 @@ def update_bytes():
     return PREBUILT_BYTES + members['KernelCache']['compressed']
 
 
-def update(esp, layout, downloads, progress=None, *, out=None, model=None, product=None, prebuilt_source=None, sums=SUMS,
+def update(esp, layout, downloads, progress=None, *, product, out=None, model=None, prebuilt_source=None, sums=SUMS,
            apple_mirror=None, module=MODULE, programs=PROGRAMS):
     """An update that keeps macOS: only the kernel collection member and the prebuilt archives are downloaded, into DOWNLOADS
     (memory); the trust cache is the installed system's scan (ESP's EFI/DARWIN/scan, with the installation's recipe) with the

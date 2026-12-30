@@ -559,7 +559,7 @@ class UpdateStagingCleanup(unittest.TestCase):
                 mock.patch.object(TABLET['trust_gate'], 'scan', lambda *_a, **_kw: dict(records=[])), \
                 mock.patch.object(TABLET['trust_gate'], 'make_trust', lambda *_a: b'trust'), \
                 mock.patch.object(TABLET['macos_release'], 'version_record', lambda *_a: dict(version='1.0.0')):
-            return TABLET['update'](esp, 'macos', downloads, out=out), downloads, out
+            return TABLET['update'](esp, 'macos', downloads, product='a tablet', out=out), downloads, out
 
     def test_update_removes_work_and_build_on_failure_and_keeps_downloads(self):
         with tempfile.TemporaryDirectory() as folder:
