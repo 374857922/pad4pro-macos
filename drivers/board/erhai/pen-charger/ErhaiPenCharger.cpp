@@ -39,7 +39,7 @@ using sm8750tlmm::kCtlPullUp;
 // Thread wait bounds matched to ErhaiPump.cpp and Sm8750Irq.h.
 constexpr uint32_t kSleepAckUs = 5000000u;    // covers the two kHboostTimeoutMs (512 ms) windows of Session::beginSuspend
 constexpr uint32_t kTelemetryMs = 1000u;      // ErhaiPump.cpp kTelemetryMs: 1 Hz IORegistry publish cap
-constexpr uint32_t kIdleWaitMs = 60000u;      // Sm8750Irq.h wakeLogMs / ErhaiPump.cpp kIdleWaitMs: 60 s bounded idle
+constexpr uint32_t kIdleWaitMs = 60000u;      // Sm8750Irq.h kWakeLogMs / ErhaiPump.cpp kIdleWaitMs: 60 s bounded idle
 
 uint64_t uptimeMs()
 {
@@ -355,7 +355,7 @@ void ErhaiPenCharger::sleepUntil(uint32_t seen, uint64_t deadline)
     } else {
         const uint64_t now = mach_absolute_time();
         const uint64_t waitTicks = ticks(uint64_t(kIdleWaitMs) * 1000000ULL);
-        // Idle wait capped by Sm8750Irq.h wakeLogMs (60 s) with 1/8 leeway for timer coalescing.
+        // Idle wait capped by Sm8750Irq.h kWakeLogMs (60 s) with 1/8 leeway for timer coalescing.
         assert_wait_deadline_with_leeway(event, THREAD_UNINT,
                                          TIMEOUT_URGENCY_SYS_NORMAL | TIMEOUT_URGENCY_LEEWAY,
                                          now + waitTicks, waitTicks / 8);

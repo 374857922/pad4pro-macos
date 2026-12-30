@@ -67,7 +67,6 @@ using sm8750smmu::planSmmuStream;
 #include "HidInput.h"
 #include "UsbHidDescriptors.h"   // package/ErhaiKeyboard: the keyboard (+ consumer) and pointer report descriptors, shared
 #include "UsbNet.h"           // the network function's macOS side (Sm8750UsbNet.cpp)
-#include "ErhaiBacklightClient.h"   // package/ErhaiBacklight: brightness keys to the backlight (erhai-backlight-keys=1)
 #include "UsbIdle.h"          // the USB thread's wait tiers
 #include "UsbSleep.h"         // a system sleep's steps and the QSCRATCH guard
 #include "UsbDomain.h"
@@ -2147,7 +2146,7 @@ void usbThread(void *prepared, wait_result_t)
   gHal.note("cold: link watch: no bus reset within %u s of a computer or a charger on the port: a cold start (the wait doubles; at most "
             "%u cold starts this boot, %u so far)", cold::kWatchDefaultS, cold::kColdTries, gWatch.colds);
   uint64_t lastReport = nowNs();
-  sm8750irq::WakeStats wakes = sm8750irq::wakeStats(sm8750irq::wakeLogMs());
+  sm8750irq::WakeStats wakes = sm8750irq::wakeStats(sm8750irq::kWakeLogMs);
   uint32_t taken = 0;
   bool timedOut = false;
   for (;;) {
@@ -2366,7 +2365,6 @@ void hidCounts(const char *why)
 void hidThread(void *, wait_result_t)
 {
   LineAssembler lines;
-  erhaibacklight::KeyWatch brightness;
   bool keys = false, consumer = false, buttons = false;
   uint64_t last = nowNs(), reported = 0;
   uint32_t reportedCommands = 0;
@@ -2416,13 +2414,6 @@ void hidThread(void *, wait_result_t)
         ++gHid.errors;
         hidReply("err %s", c.error ? c.error : "?");
         continue;
-      }
-      // erhai-backlight-keys=1: the brightness usages and Right Ctrl + 1/2 also step the panel backlight (ErhaiBacklightClient.h);
-      // the reports went to macOS as always.
-      if (erhaibacklight::keysEnabled()) {
-        if (c.op == HidOp::release) brightness = erhaibacklight::KeyWatch();
-        erhaibacklight::step(c.op == HidOp::consumer ? brightness.consumer(uint16_t(c.report[1] | c.report[2] << 8))
-                             : c.op == HidOp::keyboard ? brightness.keyboard(c.report) : 0, "the Mac's keyboard (Sm8750Dwc3 HID)");
       }
       ++gHid.commands;
       if (sent) hidReply("ok %u", gHid.commands);

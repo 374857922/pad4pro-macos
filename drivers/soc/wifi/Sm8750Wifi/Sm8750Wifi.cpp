@@ -6874,7 +6874,7 @@ void Sm8750Wifi::run()
     findSupplies();
     sm8750_wcn_pmu_lock(&gWcn.rails, 0);
   }
-  gWakeStats.windowMs = sm8750irq::wakeLogMs();
+  gWakeStats.windowMs = sm8750irq::kWakeLogMs;
   for (unsigned i = 0; i < kRailCount; ++i) {
     gPower.rails[i].ppid = gRailPpid[i];
     gPower.rails[i].address = gRailAddress[i];

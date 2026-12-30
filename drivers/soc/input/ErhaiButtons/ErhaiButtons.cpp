@@ -465,7 +465,7 @@ void ErhaiButtons::keyThread(void *self, wait_result_t)
 {
   ErhaiButtons *input = static_cast<ErhaiButtons *>(self);
   uint64_t nextDescribe = 15000;
-  sm8750irq::WakeStats wakes = sm8750irq::wakeStats(sm8750irq::wakeLogMs());
+  sm8750irq::WakeStats wakes = sm8750irq::wakeStats(sm8750irq::kWakeLogMs);
   input->fInterrupt = input->arm();
   for (;;) {
     const uint32_t seen = input->fWake.now();

@@ -1029,7 +1029,7 @@ bool leds(uint64_t generation,bool target,bool output) {
     } else ++session.ledFailures;
     return true;
 }
-// Bounded idle wait when unpowered and waiting on TLMM IRQs (Sm8750Irq.h wakeLogMs / ErhaiPenCharger.cpp kIdleWaitMs).
+// Bounded idle wait when unpowered and waiting on TLMM IRQs (Sm8750Irq.h kWakeLogMs / ErhaiPenCharger.cpp kIdleWaitMs).
 constexpr unsigned kIdleWaitMs = 60000;
 IONotifier *gHidMatchedNotifier;
 

@@ -56,7 +56,7 @@ constexpr uint64_t kSleepWait5VMs = 10000;        // a PPS session closes and re
 constexpr uint32_t kSleepAckUs = 16000000;        // the answer to a sleep notification comes within this: a retried stop, the wait
 constexpr uint64_t kStopWaitMs = 6000;            // a failed stop is retried after the pumps' watchdog, 5 s in a PPS session
 constexpr uint32_t kTelemetryMs = 1000;
-// Bounded idle wait when no pump or telemetry deadline is active (Sm8750Irq.h wakeLogMs 60 s window).
+// Bounded idle wait when no pump or telemetry deadline is active (Sm8750Irq.h kWakeLogMs 60 s window).
 constexpr uint32_t kIdleWaitMs = 60000;
 // The highest fixed priority a kernel thread gets: the kernel task's base (BASEPRI_KERNEL 81) plus this importance
 // reaches its maximum, MAXPRI_KERNEL 95 (thread_policy.c thread_recompute_priority clamps there).

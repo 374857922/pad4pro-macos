@@ -234,7 +234,7 @@ bool setupPins(IOService *owner) {
         return fail();
     }
     wakeWord=&detectPin.s->gen[detectPin.slot];
-    waits=sm8750irq::wakeStats(sm8750irq::wakeLogMs());
+    waits=sm8750irq::wakeStats(sm8750irq::kWakeLogMs);
     if(owner){
         owner->setProperty("DetectIrqAttached",kOSBooleanTrue);
         owner->setProperty("HallIrqAttached",kOSBooleanTrue);
