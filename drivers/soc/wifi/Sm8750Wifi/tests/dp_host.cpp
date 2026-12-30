@@ -714,7 +714,7 @@ int main()
     reoEntry(dp, slot, rx.refillBus[63], 63, uint32_t(rfc1042.size()), kDpMsduFirst);
     slot = (slot + 1) % dp.reo.entries;
     *dp.reo.theirs = slot * dp.reo.words;
-    CHECK(dpPoll(dp, io, deliver) == 1 && got.empty() && !dp.rxAmsduActive);
+    CHECK(dpPoll(dp, io, deliver) == 1 && got.empty() && dp.rxAmsdu.owner == kDpAmsduNone);
     reoEntry(dp, slot, rx.refillBus[64], 64, uint32_t(sub1.size()), 0);
     slot = (slot + 1) % dp.reo.entries;
     reoEntry(dp, slot, rx.refillBus[65], 65, uint32_t(sub2.size()), kDpMsduLast);
@@ -770,7 +770,8 @@ int main()
     reoEntry(dp, slot, rx.refillBus[75], 75, uint32_t(sub0.size()), kDpMsduFirst | kDpMsduLast);  // next MPDU
     slot = (slot + 1) % dp.reo.entries;
     *dp.reo.theirs = slot * dp.reo.words;
-    CHECK(dpPoll(dp, io, deliver) == 3 && !dp.rxInContinuation && !dp.rxAmsduActive && dp.st.rxMulti == multiCont + 3);
+    CHECK(dpPoll(dp, io, deliver) == 3 && !dp.rxInContinuation && dp.rxAmsdu.owner == kDpAmsduNone &&
+          dp.st.rxMulti == multiCont + 3);
     CHECK(got.size() == 1 && got[0].bytes == sub0);
 
     // 4. rel3 (WBM2SW3) never delivers A-MSDU subframes (neither multi-subframe nor 1-subframe AMSDU_PRESENT).
@@ -791,11 +792,11 @@ int main()
     *dp.rel3.theirs = rslot * dp.rel3.words;
     CHECK(dpPoll(dp, io, deliver) == 2 && got.empty() && dp.st.rxMulti == multiRel + 2);
 
-    // 5. dpTxStop clears rxInContinuation and rxAmsduActive so teardown cannot poison the next association.
+    // 5. dpTxStop clears rxInContinuation and rxAmsdu so teardown cannot poison the next association.
     dp.rxInContinuation = true;
-    dp.rxAmsduActive = true;
+    dp.rxAmsdu.owner = kDpAmsduEn0;
     dpTxStop(dp);
-    CHECK(!dp.rxInContinuation && !dp.rxAmsduActive);
+    CHECK(!dp.rxInContinuation && dp.rxAmsdu.owner == kDpAmsduNone);
   }
 
   // ---- the transmit side (MMIO-free staging + batched doorbell + checksum offload)
