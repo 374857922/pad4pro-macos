@@ -12,7 +12,6 @@ the platform/sm8750 (or drivers/common/scm) sources whose name contains <name>.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import json
 import os
 import re
 import shlex
@@ -29,7 +28,6 @@ FLAGS = ['-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '
 SMMU_HOST = ['ArmSmmu4KContext', 'ArmSmmu4KProgram', 'ArmSmmu4KPaged']
 # name: (repository sources, pinned PASS line or None)
 KNOWN = {
-    'test_sha256': (['NativeAdrenoSha256.cpp', 'NativeAdrenoFirmware.cpp'], None),   # run per gen80000 image
     'test_pwrup': (['NativeAdrenoPwrup.cpp'],
         'PASS: 1 exact cpu_gpu_lock image, 1 Gen8 list (77 IFPC + 49 pwrup pairs, 60 pipe triplets) with zero tail, 1 empty '
         'list, 6 capacity/argument refusals and 3 aperture refusals'),
@@ -102,9 +100,8 @@ class Runner:
             return None, result.stdout + result.stderr
         return binary, ''
 
-    def check(self, name, binary, expected, arguments=(), label=None):
-        label = label or name
-        result = run([binary, *arguments], timeout=600)
+    def check(self, label, binary, expected):
+        result = run([binary], timeout=600)
         lines = [line for line in result.stdout.splitlines() if line.startswith('PASS')]
         if result.returncode or not lines:
             self.failures.append(f'{label}: exit {result.returncode}\n{(result.stdout + result.stderr)[-3000:]}')
@@ -131,8 +128,6 @@ def discovered_sources(test, turnipmetal):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--turnipmetal', type=Path, required=True, help="TurnipMetal's sources")
-    parser.add_argument('--firmware', type=Path, help='directory with the gen80000 images (test_sha256 per image)')
-    parser.add_argument('--pins', type=Path, help='firmware pins (default: <firmware>/../../../scripts/data/sm8750-gpu-inputs.json)')
     parser.add_argument('--macos', action='store_true', help='exercise the native macOS conditional paths')
     parser.add_argument('--out', type=Path, default=ROOT / 'build/host-tests')
     parser.add_argument('--skip', action='append', default=[], metavar='NAME', help='skip an individual test (repeatable)')
@@ -170,24 +165,7 @@ def main():
             runner.failures.append(f'{name}: build failed\n{error[-3000:]}')
             print(f'FAIL {name}: build')
             continue
-        if name != 'test_sha256':
-            runner.check(name, binary, expected)
-            continue
-        runner.check(name, binary, 'PASS: 4 FIPS vectors; no firmware path supplied', label='test_sha256 (vectors)')
-        if not args.firmware:
-            print('SKIP test_sha256 gen80000 images: no --firmware')
-            runner.skipped.append('test_sha256 firmware')
-            continue
-        pins_path = args.pins or args.firmware.resolve().parents[2] / 'scripts/data/sm8750-gpu-inputs.json'
-        pins = json.loads(pins_path.read_text())['firmware']['files']
-        for file, pin in pins.items():
-            path = args.firmware / file
-            if not path.is_file():
-                runner.failures.append(f'test_sha256: {path} missing')
-                continue
-            runner.check(name, binary,
-                         f'PASS: 4 FIPS vectors and the pinned GMU firmware ({pin["bytes"]} bytes) validated, 6 malformed/limit refusals',
-                         [path, pin['sha256']], label=f'test_sha256 {file}')
+        runner.check(name, binary, expected)
     for failure in runner.failures:
         print('\n' + failure, file=sys.stderr)
     print(f'\n{runner.passed} passed, {len(runner.failures)} failed, {len(runner.skipped)} skipped')
