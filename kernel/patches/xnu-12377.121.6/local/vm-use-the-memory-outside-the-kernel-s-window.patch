@@ -11,7 +11,6 @@ them through temporary mappings.
 Every page is probed before it is adopted. A probe that faults is recognised by
 its own instruction and address, and the banks of the DDR, the holes the
 firmware reserves and the pages in use are counted and printed for each run.
-memory-verify-high allocates a page beyond the window and checks it.
 
 Co-Authored-By: yzddmr6 <46088090+yzddmr6@users.noreply.github.com>
 Co-Authored-By: gpt-6-astra <noreply@openai.com>
@@ -318,10 +317,25 @@ index 609b521..f39766e 100644
  
  boolean_t
 diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
-index ab1de89..67d6767 100644
+index ab1de89..f29132a 100644
 --- a/osfmk/arm/pmap/pmap.h
 +++ b/osfmk/arm/pmap/pmap.h
-@@ -615,6 +615,15 @@ extern void pmap_check_ppl_hashed_flag_all(void);
+@@ -344,14 +344,6 @@ struct pmap {
+ 	/* Physical page of the root translation table. */
+ 	pmap_paddr_t ttep;
+ 
+-	/*
+-	 * The table TTBR0 points at: a level-0 table whose entry 0 is the root above. Userland built for macOS strips pointer
+-	 * authentication codes with a 47-bit mask, so the hardware address width (TCR.T0SZ, where the code starts) has to be
+-	 * at least 47 bits, while this pmap's own geometry stays the 39-bit full-page level-1 root.
+-	 */
+-	tt_entry_t *hw_tte;
+-	pmap_paddr_t hw_ttep;
+-
+ 	/*
+ 	 * The min and max fields represent the lowest and highest addressable VAs
+ 	 * as dictated strictly by the paging hierarchy (root level + root table size)
+@@ -615,6 +607,15 @@ extern void pmap_check_ppl_hashed_flag_all(void);
  extern boolean_t pmap_valid_page(ppnum_t pn);
  extern boolean_t pmap_bootloader_page(ppnum_t pn);
  
@@ -905,10 +919,10 @@ index 01b5e3a..0f306d5 100644
  	enable_preemption();
  	port_crumb = 43;
 diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
-index f6987e8..b0fc3be 100644
+index 3b1963d..5f9fbf8 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
-@@ -3730,6 +3730,137 @@ ml_release_deferred_pages(void)
+@@ -3660,6 +3660,101 @@ ml_release_deferred_pages(void)
  	ml_static_mfree_queue_up = false;
  }
  
@@ -962,39 +976,6 @@ index f6987e8..b0fc3be 100644
 +}
 +
 +extern bool arm_vm_outside_range(unsigned int index, pmap_paddr_t *base, pmap_paddr_t *end);
-+#if DEBUG || DEVELOPMENT
-+uint64_t ml_verify_allocation_high;
-+static uint32_t ml_verify_allocation_claimed;
-+
-+/* Only the VM allocator's exclusive, still-busy page is touched. Write two
-+ * complete patterns, clean/invalidate to PoC and check every word. */
-+void
-+ml_verify_allocated_page(ppnum_t pn)
-+{
-+	const uint64_t pa = ptoa_64(pn);
-+	const uint32_t bit = pa < gPhysBase ? 1 : (pa >= ml_verify_allocation_high ? 2 : 0);
-+	if (!bit || (os_atomic_or_orig(&ml_verify_allocation_claimed, bit, relaxed) & bit)) {
-+		return;
-+	}
-+	volatile uint64_t *page = (volatile uint64_t *)phystokv(pa);
-+	for (unsigned int pass = 0; pass < 2; ++pass) {
-+		const uint64_t pattern = pass ? 0x5a5a5a5a5a5a5a5aULL : 0xa5a5a5a5a5a5a5a5ULL;
-+		for (size_t i = 0; i < PAGE_SIZE / sizeof(*page); ++i) {
-+			page[i] = pattern ^ (pa + i);
-+		}
-+		FlushPoC_DcacheRegion((vm_offset_t)page, PAGE_SIZE);
-+		for (size_t i = 0; i < PAGE_SIZE / sizeof(*page); ++i) {
-+			if (page[i] != (pattern ^ (pa + i))) {
-+				panic("memory verification failed at 0x%llx", (unsigned long long)pa);
-+			}
-+		}
-+	}
-+	bzero((void *)page, PAGE_SIZE);
-+	printf("VM allocation write/read passed: %s pa=0x%llx bytes=%u passes=2\n",
-+	    bit == 1 ? "outside" : "new high", (unsigned long long)pa, (unsigned int)PAGE_SIZE);
-+}
-+#endif
-+
 +
 +__startup_func
 +static void
@@ -1034,9 +1015,6 @@ index f6987e8..b0fc3be 100644
 +		sane_size += bytes;
 +		machine_info.max_mem += bytes;
 +	}
-+	#if DEBUG || DEVELOPMENT
-+	(void)PE_parse_boot_argn("memory-verify-high", &ml_verify_allocation_high, sizeof(ml_verify_allocation_high));
-+#endif
 +	ml_outside_memory_pages = adopted;
 +	ml_outside_memory_refused = refused;
 +	printf("memory outside the span: %u pages adopted, %u refused\n", adopted, refused);
@@ -1142,7 +1120,7 @@ index 67ebd6a..8b6f647 100644
  #if HAS_MTE
  extern bool pmap_is_tagged_page(ppnum_t);
 diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
-index 8bebebb..36bb68e 100644
+index 8bebebb..5c29bad 100644
 --- a/osfmk/vm/vm_resident.c
 +++ b/osfmk/vm/vm_resident.c
 @@ -263,6 +263,7 @@ SECURITY_READ_ONLY_EARLY(vm_packing_params_t) vmn_packing_params =
@@ -1212,18 +1190,4 @@ index 8bebebb..36bb68e 100644
 +#endif /* PMAP_HAS_EXCLUDED_PAGES */
  			panic("vm_page_init: non-DRAM phys_page 0x%x", phys_page);
  		}
- 	}
-@@ -4713,6 +4739,13 @@ vm_page_grab_finalize(vm_grab_options_t grab_options __kdebug_only, vm_page_t me
- 		}
- 	}
- 
-+	#if defined(__arm64__) && (DEBUG || DEVELOPMENT) && !CONFIG_SPTM
-+	extern uint64_t ml_verify_allocation_high;
-+	extern void ml_verify_allocated_page(ppnum_t);
-+	if (__improbable(ml_verify_allocation_high != 0)) {
-+		ml_verify_allocated_page(VM_PAGE_GET_PHYS_PAGE(mem));
-+	}
-+#endif
- 	if (grab_options & VM_PAGE_GRAB_ZERO_FILL) {
- 		vm_page_zero_fill(mem);
  	}

@@ -11,7 +11,7 @@ madvise() does, went page by page.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
-index 342d285..844d6ef 100644
+index 83bbb6c..75ed477 100644
 --- a/pexpert/pexpert/arm64/BCM2837.h
 +++ b/pexpert/pexpert/arm64/BCM2837.h
 @@ -34,6 +34,7 @@
@@ -19,6 +19,6 @@ index 342d285..844d6ef 100644
  #define __ARM_DEBUG__             7
  #define __ARM64_PMAP_SUBPAGE_L1__ 1
 +#define __ARM_RANGE_TLBI__        1
- /*
-  * k27 0075: per-pmap page-table attributes (osfmk/arm/pmap): every user pmap takes the 4 KiB, level-0-rooted, 47-bit geometry
-  * (pmap_pt_attr_4k_u47, T0SZ_HW 17) while the kernel pmap keeps the native 39-bit level-1 one; sm8750-uva47=0 gives users the native
+ /* User pmaps have a geometry of their own, pmap_pt_attr_4k_u47 (osfmk/arm/pmap/pmap.c). */
+ #define ARM_PARAMETERIZED_PMAP    1
+ 

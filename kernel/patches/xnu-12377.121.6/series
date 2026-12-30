@@ -61,7 +61,6 @@ local/console-keep-a-copy-of-the-console-in-memory-across-a-reset.patch
 local/arm64-one-lock-for-the-SPMI-bus-and-the-PMIC-s-SDAM-bytes.patch
 local/arm64-restart-power-off-and-guard-the-boot-with-the-watchdog.patch
 local/arm64-keep-the-calendar-in-the-PMIC-s-RTC.patch
-local/arm64-markers-on-the-halt-and-restart-path.patch
 local/arm64-say-how-the-last-session-ended-and-keep-its-panic.patch
 local/arm64-add-a-boot-argument-armed-panic-test-sysctl.patch
 local/arm64-idle-in-the-PSCI-states-of-SM8750.patch
@@ -72,17 +71,13 @@ local/arm64-print-what-a-CPU-that-stops-taking-interrupts-was-doin.patch
 local/arm64-the-wake-sources-of-a-suspend.patch
 local/arm64-record-a-sleep-in-the-PMIC.patch
 local/arm64-the-system-sleep-as-suspend-to-idle.patch
-local/arm64-dump-DISP-RSC-status-and-TCSes-on-sleep-entry.patch
-local/arm64-keep-pictures-of-the-boot-framebuffer-across-a-reset.patch
 local/arm-skip-panic-region-writes-on-console-only-boots.patch
 local/config-the-options-of-a-Mac-s-kernel.patch
-local/bsd-trace-trust-cache-queries-of-the-boot.patch
 local/arm64-report-bounded-frame-records-on-invalid-kernel-stacks.patch
 local/vm-use-the-memory-outside-the-kernel-s-window.patch
 local/perf-macos-return-the-kernel-collection-s-boot-segments-and-.patch
 local/libkern-resolve-virtual-thunks-in-OSMetaClassBase-_ptmf2ptf.patch
 local/arm64-47-bits-of-address-space-for-programs.patch
-local/vm-bound-opt-in-shared-region-unnest-backtraces.patch
 local/vm-share-authenticated-cache-mappings-with-fixed-native-PAC-.patch
 local/config-allow-the-build-recipe-to-set-the-kernel-builder.patch
 local/exec-mount-the-boot-bundle-s-project-image-over-its-own-dire.patch
