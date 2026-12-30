@@ -67,11 +67,6 @@ def main() -> int:
     shutil.copyfile(macos_bin, install_bin)
     install_bin.chmod(0o755)
 
-    if Path("/usr/aarch64-linux-gnu/include/bits/wordsize.h").is_file():
-        subprocess.run([cc, "--target=aarch64-linux-gnu", "--gcc-toolchain=/usr", "-std=c11", "-D_GNU_SOURCE",
-                        "-O2", "-Wall", "-Wextra", "-Werror", *defs, ROOT / "boot-switch.c",
-                        "-o", out / "boot-switch-linux"], check=True)
-
     trust = runpy.run_path(str(REPO / "userland/camera/trust.py"))
     (out / "cdhash.txt").write_text(trust["cdhash"](macos_bin).hex() + "\n", encoding="utf-8")
     return 0
