@@ -6,18 +6,17 @@
 //   - the overlay: the glyph rectangle from IOSurface's origin-and-extents words, its place on the panel (off every edge, far away),
 //     the row spans, and whole composed rows and damage rectangles against a per-pixel reference composition;
 //   - the layers: mask bits, a null surface turning a layer off, unchanged layers, the surfaces taken and released, the cursor's origin;
-//   - the jobs: the slot (refresh never over a swap's job, merges), the completion rule (admitSwap) in each mode, take and finish;
-//   - the panel plan: copy mode (whole panel, the cursor's old and new rectangles) and flip mode (a cursor forces the copy and the boot
-//     framebuffer back; flips resume once it hides; refreshes of a flipped surface do nothing);
-//   - refresh copies: the ticks 1, 2, 4, 8, 16, 30, each policy, none while a swap waits;
+//   - the jobs: the slot (refresh never over a swap's job, merges), the completion rule (admitSwap), take and finish;
+//   - the panel plan: copy mode (whole panel, the cursor's old and new rectangles) and flip mode (the DPU shows both layers, what it
+//     refuses is composed and the boot framebuffer put back; refreshes of a flipped surface do nothing);
+//   - refresh copies: the ticks 1, 2, 4, 8, 16, 30, only the last after a covered frame, none while a swap waits;
 //   - a simulation of WindowServer (three framebuffers in turn, drawn by a GPU that finishes after the swap, a moving and hiding
 //     cursor at the panel's edges), the family (queue, current swap, completion handing the replaced surfaces back, which WindowServer
-//     draws into at once), the VBL timer, the GPU's fences and the copy thread (20 ms full copies): with native-gop-display-defer=1 or
-//     2 no copy ever reads a surface WindowServer is drawing, the panel equals the reference composition whenever everything is idle and
-//     at the end; with defer=0 (before 2026-11-12) the same workload tears (the race of 2026-11-11, reproduced); a slow GPU (fence
-//     waits that give up) still ends with the right frame; flip mode never shows a flipped surface while a cursor is on;
+//     draws into at once), the VBL timer, the GPU's fences and the copy thread (20 ms full copies): no copy ever
+//     reads a surface WindowServer is drawing, the panel equals the reference composition whenever everything is idle and at the end;
+//     a slow GPU (fence waits that give up) still ends with the right frame;
 //   - the copy's prepare of a surface Sm8750Dpu's window also holds (sm8750PrepareSurface against XNU's read-only rule): never refused,
-//     whichever came first and however the other prepared it (the black copies after the first flips of 2026-11-15, reproduced).
+//     whichever came first and however the other prepared it (refused, every copy after the first flips was black).
 //   - the fixed refresh contract (GopRefresh.h): the 32.32 periods against the family's own constants (60 Hz
 //     0x04444444, 24 Hz 0x0aaaaaaa), 120 Hz min = max = 0x02222222 and 8333333 ns, the accepted range, and the VBL tick's absolute
 //     deadlines (phase kept across mid-period re-arms, missed ticks skipped without a burst, a fresh grid after a long stall).
@@ -540,8 +539,8 @@ static void testJobs()
   next.kind = Job::kFull;
   next.base = B;
   next.serial = 7;
-  Admission ad = admitSwap(s2, busy, next, change, kDeferWhenRead);
-  CHECK(ad.hadJob && ad.offer == Offer::Taken && ad.waitSerial == 0);   // the copy thread idle: at once
+  Admission ad = admitSwap(s2, busy, next, change);
+  CHECK(ad.hadJob && ad.offer == Offer::Taken && ad.waitSerial == 7 && !ad.abortBusy);   // its own job
   Job taken;
   CHECK(takeJob(s2, busy, &taken) && taken.serial == 7 && busy.serial == 7 && busy.base == B && !s2.busy);
   CHECK(!takeJob(s2, busy, &taken));
@@ -551,31 +550,28 @@ static void testJobs()
   third.kind = Job::kFull;
   third.base = A;
   third.serial = 8;
-  ad = admitSwap(s2, busy, third, change2, kDeferWhenRead);
-  CHECK(ad.waitSerial == 7);
-  CHECK(admitSwap(s2, busy, third, change2, kDeferNever).waitSerial == 0);
-  CHECK(admitSwap(s2, busy, third, change2, kDeferAlways).waitSerial == 8);
+  ad = admitSwap(s2, busy, third, change2);
+  CHECK(ad.waitSerial == 8 && !ad.abortBusy);   // a frame's copy is never cut short
+  Job none;   // a swap with no job (layer 2 only) waits when it releases what is read
+  ad = admitSwap(s2, busy, none, change2);
+  CHECK(!ad.hadJob && ad.waitSerial == 7);
   LayerChange unrelated;
   unrelated.released[2] = K;
-  CHECK(admitSwap(s2, busy, third, unrelated, kDeferWhenRead).waitSerial == 0);
+  CHECK(admitSwap(s2, busy, none, unrelated).waitSerial == 0);
   busy.overlay = K;   // the cursor surface it reads counts too
-  CHECK(admitSwap(s2, busy, third, unrelated, kDeferWhenRead).waitSerial == 7);
+  CHECK(admitSwap(s2, busy, none, unrelated).waitSerial == 7);
   busy.overlay = nullptr;
-  Job none;   // a swap with no job (layer 2 only) still waits when it releases what is read
-  ad = admitSwap(s2, busy, none, change2, kDeferAlways);
-  CHECK(!ad.hadJob && ad.waitSerial == 7);
-  // a refresh in the way stops at its next row; a swap's job in the way is waited for
+  // a refresh in the way stops at its next row
   Busy refreshing;
   refreshing.serial = 6;
   refreshing.base = B;
   refreshing.refresh = true;
-  ad = admitSwap(s2, refreshing, third, change2, kDeferWhenRead);
+  ad = admitSwap(s2, refreshing, none, change2);
   CHECK(ad.waitSerial == 6 && ad.abortBusy);
-  ad = admitSwap(s2, refreshing, third, unrelated, kDeferWhenRead);
+  ad = admitSwap(s2, refreshing, none, unrelated);
   CHECK(ad.waitSerial == 0 && !ad.abortBusy);   // nothing it reads is released: it finishes, the swap completes at once
-  ad = admitSwap(s2, refreshing, third, unrelated, kDeferAlways);
+  ad = admitSwap(s2, refreshing, third, unrelated);
   CHECK(ad.waitSerial == 8 && ad.abortBusy);    // the swap waits for its own job: the refresh before it stops
-  CHECK(!admitSwap(s2, busy, third, change2, kDeferWhenRead).abortBusy);   // a frame's copy is never cut short
   Slot s3;
   Job r3;
   r3.kind = Job::kFull;
@@ -694,13 +690,13 @@ static void testCursorOvertakes()
   int swaps[6];
   InFlight<int, 4> list;
   InFlight<int, 4>::Entry e;
-  list.push({&swaps[0], 0, 1, 0});
-  list.push({&swaps[1], 1, 2, 0});
+  list.push({&swaps[0], 0, 1});
+  list.push({&swaps[1], 1, 2});
   CHECK(list.popDone(2, 0, &e) && e.serial == 1 && list.popDone(2, 0, &e) && e.serial == 2 && list.empty());   // now the ring wraps
-  list.push({&swaps[2], 2, 3, 0});
-  list.push({&swaps[3], 3, 4, 0, true});
-  list.push({&swaps[4], 4, 5, 0});
-  list.push({&swaps[5], 5, 6, 0, true});
+  list.push({&swaps[2], 2, 3});
+  list.push({&swaps[3], 3, 4, true});
+  list.push({&swaps[4], 4, 5});
+  list.push({&swaps[5], 5, 6, true});
   CHECK(!list.popDone(2, 3, &e) && list.full());
   list.readers = 1;
   CHECK(!list.popDone(2, 6, &e));
@@ -750,8 +746,8 @@ static void testPanel()
   fj.kind = Job::kFull;
   fj.base = A;
   fj.flip = true;
-  plan = planJob(f, fj, Rect{}, whole);   // no cursor: offered to the DPU
-  CHECK(plan.tryFlip && !plan.cursorForced && plan.bootBack && plan.full);
+  plan = planJob(f, fj, Rect{}, whole);   // offered to the DPU
+  CHECK(plan.tryFlip && plan.bootBack && plan.full);
   commitJob(f, plan, true, Rect{});
   CHECK(f.flipped && !f.current && f.cursor.empty());
   Job refresh = fj;
@@ -763,52 +759,39 @@ static void testPanel()
   cj.base = A;
   cj.overlay = K;
   cj.flip = true;
-  plan = planJob(f, cj, cursorA, whole);   // the cursor appears over a flipped frame: the whole composition, the boot framebuffer back
-  CHECK(!plan.tryFlip && plan.full && plan.bootBack && plan.cursorForced);
+  commitJob(f, planJob(f, fj, Rect{}, whole), false, Rect{});   // the DPU refuses a frame: composed, the boot framebuffer back
+  CHECK(!f.flipped && f.current);
+  plan = planJob(f, cj, cursorA, whole);   // the cursor over the copied frame: its rectangles only
+  CHECK(!plan.tryFlip && !plan.full && plan.count == 1 && !plan.bootBack);
   commitJob(f, plan, false, cursorA);
-  CHECK(!f.flipped && f.current && (f.cursor == cursorA));
-  fj.overlay = K;
-  plan = planJob(f, fj, cursorA, whole);   // a new frame with the cursor on: copied, not flipped
-  CHECK(!plan.tryFlip && plan.cursorForced && plan.full);
-  commitJob(f, plan, false, cursorA);
-  plan = planJob(f, cj, cursorB, whole);   // the cursor moves over the copied frame: its rectangles only
-  CHECK(!plan.full && plan.count == 1 && !plan.bootBack);
-  commitJob(f, plan, false, cursorB);
-  plan = planJob(f, cj, Rect{}, whole);   // it hides: erased in the boot framebuffer
-  CHECK(plan.count == 1 && (plan.rect[0] == cursorB));
-  commitJob(f, plan, false, Rect{});
-  fj.overlay = nullptr;
   plan = planJob(f, fj, Rect{}, whole);   // the next frame flips again
   CHECK(plan.tryFlip);
-  commitJob(f, plan, false, Rect{});   // refused (e.g. 'RGhA'): composed, the boot framebuffer back
-  CHECK(!f.flipped && f.current);
-  plan = planJob(f, fj, Rect{}, whole);
   commitJob(f, plan, true, Rect{});
   Job hidden = cj;
   hidden.overlay = nullptr;
   CHECK(planJob(f, hidden, Rect{}, whole).count == 0);   // still no cursor over the flipped frame
 
-  // flip mode with hardware cursor (hwCursor = true): desktop + cursor flip atomically, cursor-only updates keep base
+  // The frame and the cursor flip together, cursor-only updates keep the frame.
   PanelState hc;
   fj.overlay = K;
-  plan = planJob(hc, fj, cursorA, whole, false, true);
-  CHECK(plan.tryFlip && !plan.cursorOnlyFlip && !plan.cursorForced && plan.bootBack && plan.full);
+  plan = planJob(hc, fj, cursorA, whole);
+  CHECK(plan.tryFlip && !plan.cursorOnlyFlip && plan.bootBack && plan.full);
   commitJob(hc, plan, true, cursorA);
   CHECK(hc.flipped && !hc.current && (hc.cursor == cursorA));
   // Cursor moves over flipped desktop: cursor-only DPU flip.
-  plan = planJob(hc, cj, cursorB, whole, false, true);
-  CHECK(plan.tryFlip && plan.cursorOnlyFlip && !plan.cursorForced && plan.bootBack && plan.full);
+  plan = planJob(hc, cj, cursorB, whole);
+  CHECK(plan.tryFlip && plan.cursorOnlyFlip && plan.bootBack && plan.full);
   commitJob(hc, plan, true, cursorB);
   CHECK(hc.flipped && (hc.cursor == cursorB));
   // Cursor hides over flipped desktop: cursor-only DPU hide, then second hide is a no-op.
-  plan = planJob(hc, hidden, Rect{}, whole, false, true);
-  CHECK(plan.tryFlip && plan.cursorOnlyFlip && !plan.cursorForced);
+  plan = planJob(hc, hidden, Rect{}, whole);
+  CHECK(plan.tryFlip && plan.cursorOnlyFlip);
   commitJob(hc, plan, true, Rect{});
   CHECK(hc.flipped && hc.cursor.empty());
-  plan = planJob(hc, hidden, Rect{}, whole, false, true);
+  plan = planJob(hc, hidden, Rect{}, whole);
   CHECK(!plan.tryFlip && plan.count == 0);
   // If DPU refuses cursor-only flip, fallback composes into boot framebuffer and clears flipped.
-  plan = planJob(hc, cj, cursorA, whole, false, true);
+  plan = planJob(hc, cj, cursorA, whole);
   CHECK(plan.tryFlip && plan.cursorOnlyFlip && plan.full && plan.bootBack);
   commitJob(hc, plan, false, cursorA);
   CHECK(!hc.flipped && hc.current && (hc.cursor == cursorA));
@@ -826,35 +809,19 @@ static void testRefresh()
       if (last) sawLast = tick == 30;
     }
   CHECK((due == std::vector<unsigned>{1, 2, 4, 8, 16, 30}) && sawLast && left == 0);
-  // The VBL tick while the display is off: it stops only dark, with nothing queued, waiting, refreshed or retried, and only with the
-  // argument; every other combination keeps it.
-  for (int stop = 0; stop < 2; stop++)
-    for (int dark = 0; dark < 2; dark++)
-      for (unsigned refresh : {0u, 1u, kRefreshTicks})
-        for (int unfinished = 0; unfinished < 2; unfinished++)
-          for (int waiting = 0; waiting < 2; waiting++)
-            for (int queued = 0; queued < 2; queued++)
-              CHECK(vblStops(stop, dark, refresh, unfinished, waiting, queued) ==
-                    (stop && dark && !refresh && !unfinished && !waiting && !queued));
-  // The queue at a tick: a swap behind one that waits for its copy is back-pressure, not a stall; only one with none current is.
-  CHECK(queueTick(false, false) == QueueTick::Idle && queueTick(false, true) == QueueTick::Idle);
-  CHECK(queueTick(true, true) == QueueTick::Behind && queueTick(true, false) == QueueTick::Stalled);
-  CHECK(!refreshNeeded(kRefreshOff, false, true));
-  CHECK(refreshNeeded(kRefreshUncovered, false, false) && !refreshNeeded(kRefreshUncovered, true, false) && refreshNeeded(kRefreshUncovered, true, true));
-  CHECK(refreshNeeded(kRefreshAlways, true, false));
   // never a frame the GPU has not finished
   Job frame;
   frame.kind = Job::kFull;
-  CHECK(verdict(frame, true, kRefreshUncovered, true) == Verdict::Draw);
-  CHECK(verdict(frame, false, kRefreshUncovered, false) == Verdict::Unfinished);
+  CHECK(verdict(frame, true, true) == Verdict::Draw);
+  CHECK(verdict(frame, false, false) == Verdict::Unfinished);
   Job again;
   again.kind = Job::kFull;
   again.refresh = true;
-  CHECK(verdict(again, true, kRefreshUncovered, true) == Verdict::NotNeeded);
-  CHECK(verdict(again, true, kRefreshUncovered, false) == Verdict::Draw);
-  CHECK(verdict(again, false, kRefreshUncovered, false) == Verdict::Unfinished);   // the frame on screen still drawn
+  CHECK(verdict(again, true, true) == Verdict::NotNeeded);
+  CHECK(verdict(again, true, false) == Verdict::Draw);
+  CHECK(verdict(again, false, false) == Verdict::Unfinished);   // the frame on screen still drawn
   again.last = true;
-  CHECK(verdict(again, true, kRefreshUncovered, true) == Verdict::Draw);
+  CHECK(verdict(again, true, true) == Verdict::Draw);
   int a, k;
   Pipeline pipe;
   SwapLayers w;
@@ -865,7 +832,7 @@ static void testRefresh()
   CHECK(job.kind == Job::kFull && job.serial == 1 && job.base == &a && pipe.refreshLeft == kRefreshTicks);
   pipe.pending = true;
   Job r;
-  CHECK(!pipe.refreshJob(&r) && pipe.refreshLeft == kRefreshTicks && !pipe.forcedRefreshJob(&r));   // nothing while a swap waits
+  CHECK(!pipe.refreshJob(&r) && pipe.refreshLeft == kRefreshTicks && !pipe.retryJob(true, &r));   // nothing while a swap waits
   pipe.swapDone(false);
   CHECK(pipe.refreshJob(&r) && r.refresh && !r.last && r.kind == Job::kFull && r.serial == 2 && !r.flip);
   w = {};
@@ -879,13 +846,13 @@ static void testRefresh()
   job = pipe.swapJob(w, false, &ch);
   CHECK(job.kind == Job::kNone && job.serial == 0 && ch.other);
   pipe.swapDone(true);   // a flipped frame: no refresh copies
-  CHECK(pipe.refreshLeft == 0 && !pipe.refreshJob(&r) && pipe.forcedRefreshJob(&r) && r.last);
-  CHECK(!pipe.retryJob(false, &r) && pipe.retryJob(true, &r) && r.refresh && r.last && r.base == &a);
+  CHECK(pipe.refreshLeft == 0 && !pipe.refreshJob(&r) && pipe.retryJob(true, &r) && r.last);
+  CHECK(!pipe.retryJob(false, &r) && r.refresh && r.base == &a);
   w = {};
   w.mask = 1;   // layer 0 off: a full job (black), the countdown ends
   pipe.refreshLeft = 7;
   job = pipe.swapJob(w, false, &ch);
-  CHECK(job.kind == Job::kFull && !job.base && pipe.refreshLeft == 0 && !pipe.refreshJob(&r) && !pipe.forcedRefreshJob(&r));
+  CHECK(job.kind == Job::kFull && !job.base && pipe.refreshLeft == 0 && !pipe.refreshJob(&r) && !pipe.retryJob(true, &r));
 }
 
 // --------------------------------------------------------------------------------------------------------------------- damage
@@ -925,11 +892,10 @@ static void testDamage()
   const Rect all = panelRect(64, 40);
   CHECK(auditPoints(state, 64, 40, &all, 1).count == 0 && auditPoints(state, 0, 40, nullptr, 0).count == 0);
   CHECK(auditPoints(state, 64, 40, nullptr, 0, 8).count == 8 && auditPoints(state, 64, 40, nullptr, 0, 99).count == kAuditPoints);
-  // the jobs: a frame with a region names it (damage on), without one or with damage off the whole panel; layer 0 off, whole;
-  // a cursor job nothing of layer 0; a countdown refresh no area; a forced one the whole panel
+  // the jobs: a frame with a region names it, without one the whole panel; layer 0 off, whole; a cursor job nothing of layer 0; a
+  // countdown refresh no area; a retry the whole panel
   int a, b, k;
   Pipeline pipe;
-  pipe.damage = true;
   SwapLayers w;
   w.mask = 1;
   w.surface[0] = &a;
@@ -941,11 +907,8 @@ static void testDamage()
   w.dirty = DirtyRegion();
   j = pipe.swapJob(w, false, &ch);
   CHECK(j.kind == Job::kFull && j.frameAll && j.frameDamage.empty());
-  pipe.damage = false;
   w.surface[0] = &a;
   w.dirty = dirtyRegion(true, ok, 3392, 2400);
-  CHECK(pipe.swapJob(w, false, &ch).frameAll);
-  pipe.damage = true;
   SwapLayers c;
   c.mask = 2;
   c.surface[1] = &k;
@@ -960,7 +923,7 @@ static void testDamage()
   CHECK(!pipe.swapJob(w, false, &ch).frameAll);     // the next one is from its region again
   Job r;
   CHECK(pipe.refreshJob(&r) && r.refresh && !r.frameAll && r.frameDamage.empty());
-  CHECK(pipe.forcedRefreshJob(&r) && r.frameAll);
+  CHECK(pipe.retryJob(true, &r) && r.frameAll);
   // merges: the union of what both had to compose; a whole one makes the whole
   Job f1, f2;
   f1.kind = f2.kind = Job::kFull;
@@ -1037,23 +1000,18 @@ static void testDamage()
   plan = planJob(p, everything, cursorB, panel, true);
   commitJob(p, plan, false, cursorB);
   CHECK(p.sinceFull.empty());
-  // flip mode: a frame without a cursor is offered to the DPU; flipped, the next frame with a cursor is whole (the boot framebuffer
-  // is stale); back on it, frames are damage copies again
+  // flip mode: a refused frame is composed from its damage while the boot framebuffer is on the panel, and whole after a flip
   Job fl = frame;
   fl.flip = true;
-  plan = planJob(p, fl, Rect{}, panel, true);
+  plan = planJob(p, fl, cursorA, panel, true);
   CHECK(plan.tryFlip && plan.damage && !plan.bootBack);
-  commitJob(p, plan, true, Rect{});
+  commitJob(p, plan, false, cursorA);
+  CHECK(!p.flipped && p.current);
+  plan = planJob(p, fl, cursorA, panel, true);
+  commitJob(p, plan, true, cursorA);
   CHECK(p.flipped && !p.current && p.sinceFull.empty());
   plan = planJob(p, fl, cursorA, panel, true);
-  CHECK(plan.full && plan.bootBack && plan.cursorForced && !plan.tryFlip);
-  commitJob(p, plan, false, cursorA);
-  plan = planJob(p, fl, cursorA, panel, true);
-  CHECK(plan.damage && plan.cursorForced && !plan.bootBack && !plan.tryFlip);
-  plan = planJob(p, fl, Rect{}, panel, true);
-  CHECK(plan.tryFlip && plan.damage);
-  commitJob(p, plan, false, Rect{});                         // refused: composed from its damage, still the boot framebuffer
-  CHECK(!p.flipped && p.current);
+  CHECK(plan.tryFlip && plan.full && plan.bootBack);
   // addRect: overlaps folded, three at most
   Plan q;
   addRect(q, Rect{0, 0, 10, 10});
@@ -1080,15 +1038,9 @@ static void testDamage()
   seq.next(0xffffffffu);
   seq.next(0);   // wraps
   CHECK(seq.takeGap());
-  // the damage verdict and the idle tick
+  // the damage verdict
   CHECK(damageAllowed(true, true, false) && !damageAllowed(false, true, false) && !damageAllowed(true, false, false) &&
         !damageAllowed(true, true, true));
-  for (int stop = 0; stop < 2; stop++)
-    for (unsigned left : {0u, 1u, kRefreshTicks})
-      for (int unfinished = 0; unfinished < 2; unfinished++)
-        for (int waiting = 0; waiting < 2; waiting++)
-          for (int queued = 0; queued < 2; queued++)
-            CHECK(vblIdleStops(stop, left, unfinished, waiting, queued) == (stop && !left && !unfinished && (waiting || !queued)));
 }
 
 // ------------------------------------------------------------------------------------------------------------------ simulation
@@ -1108,9 +1060,7 @@ struct Surface {
   uint32_t written = 0;   // the fence of its newest write, of those submitted
 };
 struct Config {
-  uint32_t defer = kDeferAlways;
-  uint32_t policy = kRefreshUncovered;
-  bool flipMode = false;
+  bool flipMode = false;                   // the DPU shows both layers, and the fence wait has no guard
   int64_t gpuMin = 2000, gpuMax = 15000;   // GPU time of a frame
   int64_t frameMin = 10000, frameMax = 60000;
   unsigned buffers = 3;                    // WindowServer's framebuffers in turn (the least recently used free one is drawn)
@@ -1119,18 +1069,16 @@ struct Config {
   int64_t duration = 3000000;
   unsigned seed = 3;
   bool flipRefusesSome = false;
-  // Damage (2026-11-12): what WindowServer's swaps say of their dirty region (0: nothing, the valid bit clear; 1: the part of the scene
-  // the frame changed; 2: only the top-left quarter of it, a region that leaves changes out), and the driver's side
-  // (native-gop-display-damage, the periodic whole composition).
+  // What WindowServer's swaps say of their dirty region: 0, nothing, the valid bit clear; 1, the part of the scene the frame changed; 2,
+  // only the top-left quarter of it, a region that leaves changes out.
   int dirty = 0;
-  bool damageMode = false;
   int64_t fullPeriod = 400000;
   unsigned dropOneIn = 0;    // the family aborts a queued frame swap that a newer frame swap follows, one in N (0: never)
   bool gapGuard = true;      // the driver makes a frame whole after a swap-number gap (SwapSequence)
   int64_t shotEvery = 0, shotCopy = 12000;   // a screenshot of the flipped surface this often (0: none), and how long it reads
   bool shotHolds = true;                     // no swap completes while one reads (InFlight::readers)
   bool cursor = true;
-  bool hwCursor = false;     // flip mode: the DPU shows layer 1 over the frame, and the fence wait has no guard
+  bool cursorHides = true;   // now and then
   // WindowServer now and then draws the pointer into its frames instead of layer 1, and goes back: 1, each time in one swap of both
   // layers; 2, in two swaps
   int handover = 0;
@@ -1138,9 +1086,9 @@ struct Config {
 };
 struct Result {
   unsigned torn = 0, garbage = 0, idleChecks = 0, idleMismatches = 0, timeouts = 0, frames = 0, swaps = 0, deferred = 0;
-  unsigned copies = 0, cursorJobs = 0, skippedRefresh = 0, flips = 0, flippedWithCursor = 0;
+  unsigned copies = 0, cursorJobs = 0, skippedRefresh = 0, flips = 0;
   unsigned unfinished = 0, retries = 0, aborted = 0, earlyCompletions = 0;
-  unsigned behind = 0, stalled = 0;   // swap_begin_gated left a swap queued behind a full in-flight list / with room
+  unsigned behind = 0;   // swap_begin_gated left a swap queued behind a full in-flight list
   unsigned outOfOrder = 0;            // swaps completed after a newer one
   unsigned damageCopies = 0, auditTrips = 0, auditPoints = 0, periodic = 0, familyDrops = 0, gaps = 0;
   unsigned shots = 0, shotsTorn = 0, flippedDuringShot = 0;
@@ -1173,7 +1121,6 @@ public:
       surfaces.push_back(s);
     }
     panel.assign(kW * kH, 0xff203050);
-    pipe.damage = cfg.damageMode;
   }
   Result run()
   {
@@ -1279,7 +1226,7 @@ private:
   void markWrite(Surface &s)
   {
     if (now >= s.readFrom && now < s.readUntil) result.torn++;   // the copy thread is reading it
-    if (&s == flippedSurface || &s == flippedCursor) result.torn++;   // the DPU scans it
+    if (&s == flippedSurface || (&s == flippedCursor && !panelState.cursor.empty())) result.torn++;   // the DPU scans it
     if (&s == shotSurface) result.shotsTorn++;
   }
   // ---------------------------------------------------------------- a screenshot (NativeGopDisplay's shotSysctl)
@@ -1405,7 +1352,7 @@ private:
     SwapLayers l;
     l.mask = 2;
     const unsigned roll = random() % 40;
-    if (roll == 0 && !cfg.hwCursor) cursorVisible = !cursorVisible;
+    if (roll == 0 && cfg.cursorHides) cursorVisible = !cursorVisible;
     if (roll == 1) {   // another image, drawn by the CPU into the cursor surface not in use
       Surface &next = surfaces[cfg.buffers + (cursorImage ^ 1)];
       if (!inUse(&next)) {
@@ -1449,8 +1396,7 @@ private:
   }
   void complete(const FamilySwap &swap, uint64_t ownJob)
   {
-    // the rule of defer=2 (and flip mode): the swap's own job is done before the swap completes
-    if ((cfg.defer == kDeferAlways || cfg.flipMode) && ownJob && doneSerial < ownJob && cursorSerial < ownJob) result.earlyCompletions++;
+    if (ownJob && doneSerial < ownJob && cursorSerial < ownJob) result.earlyCompletions++;
     if (completedAny && int32_t(swap.id - lastCompleted) <= 0) result.outOfOrder++;
     completedAny = true;
     lastCompleted = swap.id;
@@ -1472,10 +1418,7 @@ private:
       queue.pop_front();
       program();
     }
-    // the periodic line's counters, as swap_begin_gated keeps them
-    const QueueTick q = queueTick(!queue.empty(), inFlight.full());
-    if (q == QueueTick::Behind) result.behind++;
-    if (q == QueueTick::Stalled) result.stalled++;
+    if (!queue.empty()) result.behind++;
     Job r;
     Job displaced;
     if (!framesThisCall && pipe.refreshJob(&r)) {
@@ -1508,12 +1451,12 @@ private:
     const uint64_t ownJob = job.kind != Job::kNone ? job.serial : 0;
     if (change.base) framesThisCall++;
     if (change.overlay) unshown.push_back({ownJob, now});
-    const Admission a = admitSwap(slot, busy, job, change, cfg.flipMode ? uint32_t(kDeferAlways) : cfg.defer);
+    const Admission a = admitSwap(slot, busy, job, change);
     if (a.abortBusy) abortRefresh();
     const uint64_t waitSerial = a.waitSerial > inFlight.lastSerial() ? a.waitSerial : inFlight.lastSerial();
     if (inFlight.mustWait(waitSerial, doneSerial)) {
       waiting.push_back({current, ownJob, false});
-      inFlight.push({&waiting.back(), current.id, waitSerial, 0, job.kind == Job::kCursor && !job.ordered});
+      inFlight.push({&waiting.back(), current.id, waitSerial, job.kind == Job::kCursor && !job.ordered});
       pipe.pending = true;
       result.deferred++;
     } else {
@@ -1560,7 +1503,7 @@ private:
       waitingFence = true;
       fenceWanted = needs;
       const uint64_t generation = ++fenceGeneration;
-      if (cfg.hwCursor) return waitRefresh();
+      if (cfg.flipMode) return waitRefresh();
       at(now + cfg.fenceTimeout, [this, generation] {
         if (waitingFence && generation == fenceGeneration) {
           waitingFence = false;
@@ -1671,7 +1614,7 @@ private:
   void draw(bool retiredNow)
   {
     if (job.kind == Job::kFull && !job.refresh) frameCovered = retiredNow;
-    const Verdict v = verdict(job, retiredNow, cfg.policy, frameCovered);
+    const Verdict v = verdict(job, retiredNow, frameCovered);
     int64_t cost = 0;
     bool flipped = false;
     if (v == Verdict::NotNeeded) result.skippedRefresh++;
@@ -1687,9 +1630,9 @@ private:
       const Overlay o = overlayFor(job, &cursor);
       const Rect on = overlayOnPanel(o, kW, kH);
       const bool fullDue = cfg.fullPeriod && lastFull && now - lastFull >= cfg.fullPeriod;
-      const bool damageOk = damageAllowed(cfg.damageMode && !damageOff, job.refresh ? frameCovered : retiredNow, fullDue);
-      Plan plan = planJob(panelState, job, on, panelRect(kW, kH), damageOk, cfg.hwCursor);
-      if (plan.full && fullDue && !job.refresh && cfg.damageMode && !damageOff && !job.frameAll) result.periodic++;
+      const bool damageOk = damageAllowed(!damageOff, job.refresh ? frameCovered : retiredNow, fullDue);
+      Plan plan = planJob(panelState, job, on, panelRect(kW, kH), damageOk);
+      if (plan.full && fullDue && !job.refresh && !damageOff && !job.frameAll) result.periodic++;
       if (plan.tryFlip) {
         flipped = !(cfg.flipRefusesSome && random() % 4 == 0);
         if (flipped) {
@@ -1697,10 +1640,8 @@ private:
             if (surf(job.base).writing) result.garbage++;
             flippedSurface = job.base;
           }
-          if (cfg.hwCursor) {
-            flipCursor(job);
-            if (cfg.handover && pointerSeen && surf(flippedSurface).pointer == bool(flippedCursor)) result.wrongPointers++;
-          }
+          flipCursor(job);
+          if (cfg.handover && pointerSeen && surf(flippedSurface).pointer == bool(flippedCursor)) result.wrongPointers++;
           result.flips++;
           cost = 300;
         }
@@ -1739,7 +1680,7 @@ private:
           result.damageArea += planArea(plan);
         }
         if (plan.full) result.copies++; else if (!plan.damage) result.cursorJobs++;
-        if (plan.bootBack) flippedSurface = nullptr;
+        if (plan.bootBack) flippedSurface = flippedCursor = nullptr;
       } else {
         commitJob(panelState, plan, flipped, on);
         if (flipped) unfinished = false;
@@ -1803,13 +1744,10 @@ private:
       const uint32_t words[6] = {2, 1, 12, 14, 3, 2};
       o.glyph = glyphRect(16, 16, words);
     }
-    if (panelState.flipped) {   // the DPU shows the base itself: only while no cursor is on the panel (one entirely off it is not)
-      const bool cursorOn = !overlayOnPanel(o, kW, kH).empty();
-      if (cfg.hwCursor)
-        return flippedSurface == shown.surface[0] && panelState.cursor == overlayOnPanel(o, kW, kH) &&
-               (!cursorOn || (flippedCursor == shown.surface[1] && flippedX == shown.cursor.destination.x && flippedY == shown.cursor.destination.y));
-      if (cursorOn) result.flippedWithCursor++;
-      return flippedSurface == shown.surface[0] && !cursorOn;
+    if (panelState.flipped) {
+      const Rect on = overlayOnPanel(o, kW, kH);
+      return flippedSurface == shown.surface[0] && panelState.cursor == on &&
+             (on.empty() || (flippedCursor == shown.surface[1] && flippedX == shown.cursor.destination.x && flippedY == shown.cursor.destination.y));
     }
     if (!base && !panelState.current) return true;   // nothing drawn yet
     for (uint32_t y = 0; y < kH; y++)
@@ -1833,48 +1771,26 @@ static void testSimulation()
   using sim::Result;
   using sim::World;
   unsigned aborted = 0;
-  for (unsigned seed = 1; seed <= 6; seed++) {
+  for (unsigned seed = 1; seed <= 6; seed++)
     for (unsigned buffers : {2u, 3u}) {
-      for (uint32_t mode = 0; mode < 4; mode++) {
-        const uint32_t defer = mode & 1 ? kDeferAlways : kDeferWhenRead;
-        Config c;
-        c.defer = defer;
-        c.policy = mode & 2 ? kRefreshAlways : kRefreshUncovered;   // with every refresh copy, many are in a swap's way
-        c.seed = seed;
-        c.buffers = buffers;
-        const Result r = World(c).run();
-        CHECK(r.torn == 0);
-        CHECK(r.garbage == 0);
-        CHECK(r.timeouts == 0 && r.unfinished == 0);
-        CHECK(r.earlyCompletions == 0);
-        CHECK(r.idleChecks > 3 && r.idleMismatches == 0);
-        CHECK(r.finalMatches);
-        CHECK(r.frames > 30 && r.cursorJobs > 5 && r.deferred > 0);
-        // Swaps faster than the copies do not queue behind one that waits: they are programmed into the next copy (#263).
-        CHECK(r.stalled == 0 && r.behind == 0);
-        aborted += r.aborted;
-        if (seed == 1)
-          std::printf("sim %u buffers, defer=%u refresh=%u: %u frames, %u swaps, %u deferred, %u full copies, %u cursor updates, %u "
-                      "refreshes skipped, %u cut short, %u idle checks, %u behind, %u stalled\n", buffers, defer, c.policy, r.frames, r.swaps,
-                      r.deferred, r.copies, r.cursorJobs, r.skippedRefresh, r.aborted, r.idleChecks, r.behind, r.stalled);
-      }
-      // the race of 2026-11-11: completing every swap at once lets WindowServer draw into a surface the copy thread is reading
-      Config old;
-      old.defer = kDeferNever;
-      old.policy = kRefreshAlways;
-      old.seed = seed;
-      old.buffers = buffers;
-      const Result r = World(old).run();
-      if (buffers == 2) CHECK(r.torn > 0);   // with two framebuffers the one handed back is drawn next, at once
-      CHECK(r.deferred == 0);
-      CHECK(r.behind == 0 && r.stalled == 0);   // every swap completes at once: nothing ever waits behind one
-      CHECK(r.garbage == 0);    // the fence rule holds in every mode
-      CHECK(r.finalMatches);    // the refresh copies hide it once everything stops
+      Config c;
+      c.seed = seed;
+      c.buffers = buffers;
+      const Result r = World(c).run();
+      CHECK(r.torn == 0);
+      CHECK(r.garbage == 0);
+      CHECK(r.timeouts == 0 && r.unfinished == 0);
+      CHECK(r.earlyCompletions == 0);
+      CHECK(r.idleChecks > 3 && r.idleMismatches == 0);
+      CHECK(r.finalMatches);
+      CHECK(r.frames > 30 && r.cursorJobs > 5 && r.deferred > 0);
+      // Swaps faster than the copies do not queue behind one that waits: they are programmed into the next copy (#263).
+      CHECK(r.behind == 0);
       if (seed == 1)
-        std::printf("sim %u buffers, defer=0 (before 2026-11-12): %u torn reads in %u frames\n", buffers, r.torn, r.frames);
+        std::printf("sim %u buffers: %u frames, %u swaps, %u deferred, %u full copies, %u cursor updates, %u refreshes skipped, %u idle "
+                    "checks, %u behind\n", buffers, r.frames, r.swaps, r.deferred, r.copies, r.cursorJobs, r.skippedRefresh, r.idleChecks,
+                    r.behind);
     }
-  }
-  CHECK(aborted > 0);   // refresh copies in the way of a swap were cut short
   // #263: frames at the panel's rate with the cursor moving, the family putting every cursor swap first. The cursor swaps go into the
   // next commit with the frames instead of taking a refresh each, so the frames keep their rate and nothing is shown torn.
   for (unsigned seed = 1; seed <= 6; seed++) {
@@ -1887,7 +1803,7 @@ static void testSimulation()
     const Result fifo = World(c).run();
     c.priorityCursor = true;
     const Result r = World(c).run();
-    CHECK(r.torn == 0 && r.garbage == 0 && r.earlyCompletions == 0 && r.stalled == 0 && r.behind == 0);
+    CHECK(r.torn == 0 && r.garbage == 0 && r.earlyCompletions == 0 && r.behind == 0);
     CHECK(r.finalMatches && r.idleMismatches == 0);
     CHECK(r.frames * 10 >= fifo.frames * 9 && r.outOfOrder == 0);   // one swap per refresh: 10% fewer frames, 149 out of order
     if (seed == 1)
@@ -1901,12 +1817,13 @@ static void testSimulation()
     for (int handover = 0; handover < 3; handover++) {
       Config c;
       c.seed = seed;
-      c.flipMode = c.hwCursor = true;
+      c.flipMode = true;
+      c.cursorHides = false;
       c.handover = handover;
       c.frameMin = c.frameMax = 8333;
       c.gpuMin = c.gpuMax = 265000;
       const Result r = World(c).run();
-      CHECK(r.torn == 0 && r.garbage == 0 && r.earlyCompletions == 0 && r.stalled == 0 && r.staleCursors == 0);
+      CHECK(r.torn == 0 && r.garbage == 0 && r.earlyCompletions == 0 && r.staleCursors == 0);
       CHECK(r.finalMatches && r.idleMismatches == 0 && r.wrongPointers == 0 && r.repeats == 0);
       CHECK(r.overtakes > (handover ? 20u : 100u));
       CHECK(r.pointerGap <= (handover ? 2 * c.gpuMax : 0) + 3 * sim::kVbl);
@@ -1922,7 +1839,7 @@ static void testSimulation()
       c.seed = seed;
       c.buffers = buffers;
       c.flipMode = true;
-      c.cursor = false;   // on the panel it would put the boot framebuffer back
+      c.cursor = false;   // every flip is a frame's
       c.frameMin = c.frameMax = 8333;
       c.gpuMin = 1000;
       c.gpuMax = 6000;
@@ -1939,10 +1856,10 @@ static void testSimulation()
         std::printf("sim screenshots, %u buffers: %u of 12 ms, %u frames (%u without); drawn into %u times when nothing holds the frame\n",
                     buffers, r.shots, r.frames, none.frames, loose.shotsTorn);
     }
-  // Damage (2026-11-12): WindowServer's frames change a part of the scene and say so in their dirty region. With damage copies the
-  // panel still equals the reference whenever everything is idle and at the end, no copy reads a frame in progress or a surface being
-  // drawn, and the frames cost their region, not the panel; a region that leaves changes out trips the audit once (damage off, the
-  // whole panel at once) and the run still ends right; swaps without a region, or damage off, compose every frame whole.
+  // Damage: WindowServer's frames change a part of the scene and say so in their dirty region. The panel still equals
+  // the reference whenever everything is idle and at the end, no copy reads a frame in progress or a surface being drawn, and the frames
+  // cost their region, not the panel; a region that leaves changes out trips the audit once (damage off, the whole panel at once) and
+  // the run still ends right; swaps without a region compose every frame whole.
   for (unsigned seed = 1; seed <= 6; seed++)
     for (unsigned buffers : {2u, 3u})
       for (int flip = 0; flip < 2; flip++) {
@@ -1950,35 +1867,30 @@ static void testSimulation()
         c.seed = seed;
         c.buffers = buffers;
         c.flipMode = flip;
-        c.flipRefusesSome = flip && seed % 2;
+        c.flipRefusesSome = flip;
         c.dirty = 1;
-        c.damageMode = true;
         const Result r = World(c).run();
-        CHECK(r.torn == 0 && r.garbage == 0 && r.earlyCompletions == 0 && r.stalled == 0);
+        CHECK(r.torn == 0 && r.garbage == 0 && r.earlyCompletions == 0);
         CHECK(r.idleChecks > 3 && r.idleMismatches == 0 && r.finalMatches);
         CHECK(r.auditTrips == 0 && r.auditPoints > 0);
         CHECK(r.damageCopies > (flip ? 0u : 20u) && r.damageArea < int64_t(r.damageCopies) * 48 * 32 / 2);   // the cursor is 16x16 of 48x32
-        CHECK(r.flippedWithCursor == 0);
         if (seed == 1 && buffers == 3)
           std::printf("sim damage%s: %u frames, %u from their region (mean %lld of %u pixels), %u whole (%u periodic), %u flips, %u audit "
                       "points\n", flip ? " + flip mode" : "", r.frames, r.damageCopies,
                       (long long)(r.damageArea / (r.damageCopies ? r.damageCopies : 1)), 48u * 32u, r.copies, r.periodic, r.flips, r.auditPoints);
-        // the same frames whole (damage off, or no region in the swaps): the area every frame cost
-        Config wholeRun = c;
-        wholeRun.damageMode = seed % 2;
-        wholeRun.dirty = seed % 2 ? 0 : 1;
+        Config wholeRun = c;   // the same frames without a region
+        wholeRun.dirty = 0;
         const Result w = World(wholeRun).run();
         CHECK(w.damageCopies == 0 && w.idleMismatches == 0 && w.finalMatches && w.torn == 0 && w.garbage == 0);
         if (!flip) CHECK(r.copiedArea * 3 < w.copiedArea);
         if (seed == 1 && buffers == 3 && !flip)
-          std::printf("sim damage: %lld pixels composed for the frames, %lld whole (%s)\n", (long long)r.copiedArea,
-                      (long long)w.copiedArea, wholeRun.damageMode ? "no region in the swaps" : "damage off");
+          std::printf("sim damage: %lld pixels composed for the frames, %lld without a region\n", (long long)r.copiedArea,
+                      (long long)w.copiedArea);
       }
   for (unsigned seed = 1; seed <= 6; seed++) {   // a region that leaves part of the change out
     Config c;
     c.seed = seed;
     c.dirty = 2;
-    c.damageMode = true;
     const Result r = World(c).run();
     CHECK(r.auditTrips == 1);
     CHECK(r.finalMatches && r.torn == 0 && r.garbage == 0);
@@ -1992,7 +1904,6 @@ static void testSimulation()
     Config c;
     c.seed = seed;
     c.dirty = 1;
-    c.damageMode = true;
     c.dropOneIn = 2;
     c.frameMin = 2000;
     c.frameMax = 12000;
@@ -2011,7 +1922,6 @@ static void testSimulation()
   {   // a slow GPU: frames whose fence wait gave up are never composed from their damage (whole, once finished), and it ends right
     Config c;
     c.dirty = 1;
-    c.damageMode = true;
     c.gpuMin = 30000;
     c.gpuMax = 90000;
     c.frameMin = 20000;
@@ -2022,27 +1932,25 @@ static void testSimulation()
   // a slow GPU (frames of 30-90 ms, the fence wait's hang guard at 50 ms): a frame is never read before the GPU finished it (the
   // previous one stays), the swap completes all the same, the ticks retry, and the finished frame ends on the panel
   for (unsigned seed = 1; seed <= 3; seed++) {
-    for (uint32_t defer : {uint32_t(kDeferWhenRead), uint32_t(kDeferAlways)}) {
-      Config c;
-      c.seed = seed;
-      c.defer = defer;
-      c.gpuMin = 30000;
-      c.gpuMax = 90000;
-      c.frameMin = 20000;
-      c.frameMax = 80000;
-      const Result r = World(c).run();
-      CHECK(r.timeouts > 0 && r.unfinished > 0 && r.retries > 0);
-      CHECK(r.garbage == 0);
-      CHECK(r.torn == 0);
-      CHECK(r.stalled == 0);   // a slow GPU can fill the in-flight list: then swaps wait in the family's queue, never stall
-      CHECK(r.finalMatches);
-      CHECK(r.idleMismatches == 0);
-      if (seed == 1)
-        std::printf("sim slow GPU, defer=%u: %u fence waits hit the guard, %u frames kept back, %u tick retries, %u reads of a frame "
-                    "in progress\n", defer, r.timeouts, r.unfinished, r.retries, r.garbage);
-    }
+    Config c;
+    c.seed = seed;
+    c.gpuMin = 30000;
+    c.gpuMax = 90000;
+    c.frameMin = 20000;
+    c.frameMax = 80000;
+    const Result r = World(c).run();
+    CHECK(r.timeouts > 0 && r.unfinished > 0 && r.retries > 0);
+    CHECK(r.garbage == 0);
+    CHECK(r.torn == 0);
+    CHECK(r.finalMatches);
+    CHECK(r.idleMismatches == 0);
+    aborted += r.aborted;
+    if (seed == 1)
+      std::printf("sim slow GPU: %u fence waits hit the guard, %u frames kept back, %u tick retries, %u cut short, %u reads of a frame in "
+                  "progress\n", r.timeouts, r.unfinished, r.retries, r.aborted, r.garbage);
   }
-  // flip mode: swaps wait for their own job; a cursor on the panel forces the copy; never a flipped surface under a visible cursor
+  CHECK(aborted > 0);   // refresh copies in the way of a swap were cut short
+  // flip mode: the DPU shows the frame and the cursor, refused jobs are composed
   for (unsigned seed = 1; seed <= 4; seed++) {
     Config c;
     c.flipMode = true;
@@ -2050,16 +1958,15 @@ static void testSimulation()
     c.flipRefusesSome = seed % 2 == 0;
     const Result r = World(c).run();
     CHECK(r.torn == 0 && r.garbage == 0);
-    CHECK(r.flippedWithCursor == 0);
     CHECK(r.earlyCompletions == 0);
     CHECK(r.idleMismatches == 0 && r.finalMatches);
-    CHECK(r.flips > 0 && r.copies > 0);
-    CHECK(r.stalled == 0 && r.behind == 0 && r.deferred > 0);   // flip mode always waits for the swap's own job, in flight
-    if (seed == 1) std::printf("sim flip mode: %u flips, %u copies (cursor on or refused), %u cursor updates\n", r.flips, r.copies, r.cursorJobs);
+    CHECK(r.flips > 0 && (r.copies > 0) == c.flipRefusesSome);
+    CHECK(r.behind == 0 && r.deferred > 0);
+    if (seed == 1) std::printf("sim flip mode: %u flips, %u copies, %u cursor updates\n", r.flips, r.copies, r.cursorJobs);
   }
 }
 
-// 2026-11-15 (zcflip1, zcflip-nc1): after the first flips every copied frame was black, with one "IOMemoryDescriptor ... prepared read
+// After the first flips every copied frame was black, with one "IOMemoryDescriptor ... prepared read
 // only" report per frame from this driver and "cannot map a 3392x2400 surface": Sm8750Dpu's windows had prepared WindowServer's three
 // frames read-only first and kept them; the copy's prepare (the memory's own direction) was refused for as long. The copy now prepares
 // by sm8750PrepareSurface: its own direction first, read-only when that is refused.
@@ -2248,46 +2155,54 @@ static void testPresentationContent()
     const Job first=p.swapJob(s, true,&c);
     CHECK(first.content==1);
     Job refresh;
-    CHECK(p.forcedRefreshJob(&refresh) && refresh.content==first.content);
     CHECK(p.retryJob(true,&refresh) && refresh.content==first.content);
     s.surface[0]=reinterpret_cast<const void *>(0x2000);
     const Job second=p.swapJob(s, true,&c);
     CHECK(second.content==2);
-    CHECK(p.forcedRefreshJob(&refresh) && refresh.content==second.content);
+    CHECK(p.retryJob(true,&refresh) && refresh.content==second.content);
 }
 
 static void testVsyncPacing()
 {
     using namespace goprefresh;
     // Hardware vsync suppresses software timer when hwIrqLive is active and work or vsync clients are present.
-    auto d = chooseVblSource(true, false, true, true, 0, false, false, false, true, false, false);
+    auto d = chooseVblSource(true, false, 0, false, false, false, true, false, false);
     CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
 
     // Active VSync clients or timed-held swap keep hardware vsync alive even without queued/waiting swap.
-    d = chooseVblSource(true, false, true, true, 0, false, false, false, false, true, false);
+    d = chooseVblSource(true, false, 0, false, false, false, false, true, false);
     CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
-    d = chooseVblSource(true, false, true, true, 0, false, false, false, false, false, true);
+    d = chooseVblSource(true, false, 0, false, false, false, false, false, true);
     CHECK(d.source == VblSource::HardwareVsync && !d.armSoftTimer && d.keepHwVsync && !d.idleStopped);
 
     // Idle with no activity, no vsync clients, and no timed hold stops hardware vsync cleanly without arming software timer.
-    d = chooseVblSource(true, false, true, true, 0, false, false, false, false, false, false);
+    d = chooseVblSource(true, false, 0, false, false, false, false, false, false);
     CHECK(d.source == VblSource::Stopped && !d.armSoftTimer && !d.keepHwVsync && d.idleStopped);
 
     // Fallback to software timer when hardware IRQ is unavailable (keeps running for queued swap, vsync clients, or timed hold).
-    d = chooseVblSource(false, false, true, true, 0, false, false, true, true, false, false);
+    d = chooseVblSource(false, false, 0, false, false, true, true, false, false);
     CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
-    d = chooseVblSource(false, false, true, true, 0, false, false, false, false, true, false);
+    d = chooseVblSource(false, false, 0, false, false, false, false, true, false);
     CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
-    d = chooseVblSource(false, false, true, true, 0, false, false, false, false, false, true);
+    d = chooseVblSource(false, false, 0, false, false, false, false, false, true);
     CHECK(d.source == VblSource::SoftwareTimer && d.armSoftTimer);
 
     // Panel off with nothing pending stops both.
-    d = chooseVblSource(true, true, true, true, 0, false, false, false, false, true, false);
+    d = chooseVblSource(true, true, 0, false, false, false, false, true, false);
     CHECK(d.source == VblSource::Stopped && !d.armSoftTimer && d.darkStopped);
 
-    // A live interrupt stops when idle even without the idle-stop policy (no software timer as a fallback).
-    d = chooseVblSource(true, false, false, true, 0, false, false, false, false, false, false);
-    CHECK(d.source == VblSource::Stopped && !d.armSoftTimer && d.idleStopped);
+    // The software tick stops only with nothing refreshed or retried, and nothing queued but behind a swap in flight; dark, only with
+    // nothing queued or in flight either.
+    for (unsigned refresh : {0u, 1u, gopcompose::kRefreshTicks})
+        for (int unfinished = 0; unfinished < 2; unfinished++)
+            for (int waiting = 0; waiting < 2; waiting++)
+                for (int queued = 0; queued < 2; queued++) {
+                    const bool still = !refresh && !unfinished;
+                    d = chooseVblSource(false, false, refresh, unfinished, waiting, queued, false);
+                    CHECK(d.idleStopped == (still && (waiting || !queued)) && d.armSoftTimer == !d.idleStopped && !d.darkStopped);
+                    d = chooseVblSource(false, true, refresh, unfinished, waiting, queued, false);
+                    CHECK(d.darkStopped == (still && !waiting && !queued) && d.armSoftTimer == !(still && (waiting || !queued)));
+                }
 
     // GPU fence deadline projection onto hardware vsync grid (24 MHz ticks: 200000 = 8.333 ms, margin 12000 = 500 us).
     const uint64_t P = 200000, M = 12000;
@@ -2463,7 +2378,7 @@ static void testExternal()
   swap.surface[0] = &pipe;
   const Job first = pipe.swapJob(swap, true, &change);
   pipe.pending = true;
-  CHECK(!pipe.forcedRefreshJob(&again) && pipe.currentJob(&again));
+  CHECK(!pipe.retryJob(true, &again) && pipe.currentJob(&again));
   CHECK(again.kind == Job::kFull && again.refresh && again.base == &pipe && again.content == first.content && again.serial > first.serial);
 }
 

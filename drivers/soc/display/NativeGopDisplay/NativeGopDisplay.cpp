@@ -7,11 +7,11 @@
 // The CPU copy of each swap's main IOSurface into the boot framebuffer, with the family hooks AppleParavirtDisplay (vma2) overrides
 // (provenance: UPSTREAM). There is no virtio-gpu scanout and no wait for a virtual GPU's 3D work; the defaults are the panel's.
 //
-// Since 2026-11-12 the copy is a composition (GopCompose.h, host-tested; docs/drivers/native-gop-display.md §5a): layer 0 (the frame)
-// with layer 1 (WindowServer's cursor, 'BGRA' premultiplied) blended over it at the layer's origin, and a cursor-only swap redraws only
-// the cursor's old and new rectangles. A swap that takes a surface off the screen while the copy thread still reads it completes only
-// once that read is done (the family hands the surface back to WindowServer at the completion, and WindowServer draws into it at once:
-// the flicker and white bands of 2026-11-11). Flip mode copies while a cursor is on the panel (no cursor pipe yet).
+// The copy is a composition (GopCompose.h, host-tested; docs/drivers/native-gop-display.md §5a): layer 0 (the frame) with layer 1
+// (WindowServer's cursor, 'BGRA' premultiplied) blended over it at the layer's origin, and a cursor-only swap redraws only the cursor's
+// old and new rectangles. A swap completes only once its own job is done: the family hands the surface it replaces back to WindowServer
+// at the completion, and WindowServer draws into it at once. In flip mode Sm8750Dpu shows both layers itself, and what it refuses is
+// copied.
 //
 // Discovery: IOMobileFramebuffer.framework (iomfb_populate_all_display_infos) counts the DisplayPortCount of the AppleParavirtGPU
 // services when an /arm-io node is compatible "paravirtualizedgraphics,gpu", and waits for that many framebuffers. The native ADT has
@@ -59,7 +59,7 @@
 #include "GopFrameInfo.h"                      // FrameInfo key enumeration (tests/gop_host.cpp)
 #include "GopRefresh.h"                        // the fixed refresh contract (tests/gop_host.cpp)
 #include "SwapChainTimeline.h"                 // swap_wait retirement & VBlank timeline
-#include "GopColorLog.h"                       // the Night Shift observer (native-gop-display-color-log=1; tests/gop_host.cpp)
+#include "GopColorLog.h"                       // the colour entry points (tests/gop_host.cpp)
 #include "GopShot.h"
 #include "CopyRows.h"
 #include "FrameTrace.h"                       // the frame timeline ring (machdep.erhai_trace_display_on, off by default)
@@ -71,48 +71,7 @@ using gopcompose::Rect;
 extern "C" task_t kernel_task;
 
 SYSCTL_DECL(_machdep);
-static volatile uint32_t gCopyThreads = 6;
-static struct sysctl_oid gCopyThreadsOid;
-static bool gCopyThreadsRegistered = false;
-
-static int nativeGopCopyThreadsSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
-{
-    int value = static_cast<int>(__atomic_load_n(&gCopyThreads, __ATOMIC_ACQUIRE));
-    const int err = sysctl_handle_int(oidp, &value, 0, req);
-    if (err || !req->newptr)
-        return err;
-    if (value < 1)
-        value = 1;
-    if (value > 6)
-        value = 6;
-    __atomic_store_n(&gCopyThreads, static_cast<uint32_t>(value), __ATOMIC_RELEASE);
-    return 0;
-}
-
-static void registerNativeGopCopyThreadsSysctl()
-{
-    if (gCopyThreadsRegistered)
-        return;
-    bzero(&gCopyThreadsOid, sizeof gCopyThreadsOid);
-    gCopyThreadsOid.oid_parent = &sysctl__machdep_children;
-    gCopyThreadsOid.oid_number = OID_AUTO;
-    gCopyThreadsOid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-    gCopyThreadsOid.oid_name = "native_gop_display_copy_threads";
-    gCopyThreadsOid.oid_handler = nativeGopCopyThreadsSysctl;
-    gCopyThreadsOid.oid_fmt = "I";
-    gCopyThreadsOid.oid_descr = "NativeGopDisplay parallel row-copy workers (1..6)";
-    gCopyThreadsOid.oid_version = SYSCTL_OID_VERSION;
-    sysctl_register_oid(&gCopyThreadsOid);
-    gCopyThreadsRegistered = true;
-}
-
-static void unregisterNativeGopCopyThreadsSysctl()
-{
-    if (!gCopyThreadsRegistered)
-        return;
-    sysctl_unregister_oid(&gCopyThreadsOid);
-    gCopyThreadsRegistered = false;
-}
+static constexpr unsigned kCopyThreads = 6;   // the bands a composition's rows are divided into
 
 static bool gFrameTimed;     // a frame is under way whose deadline the GPU's clock follows: one at a time, also as the other display takes over
 
@@ -132,7 +91,6 @@ static int displayTraceRead(struct sysctl_oid *, void *, int, struct sysctl_req 
 
 // A line longer than the console's 254 characters goes out in pieces (drivers/common/log/LogLine.h).
 #define GOPLOG(fmt, ...) erhai_log::logf("NativeGopDisplay: ", fmt, ##__VA_ARGS__)
-#define GOPSTATUS(...) do { if (fStatusLog) GOPLOG(__VA_ARGS__); } while (0)
 
 // NATIVE_GOP_IOMFB_ABI (tooling/k27/build-native-gop-display.sh, from the collection the kernel collection is built from):
 // 1 (the default), macOS 27.0.1's vma2 collection, the offsets below; 2, macOS 27.3's mac17j collection (the 27.3 line,
@@ -388,8 +346,8 @@ private:
     // get_timing_attributes_gated, IOMFBDisplayRefresh and the VBL tick's grid.
     uint32_t fRefreshHz;
     mutable uint32_t fTimingAttributeCalls = 0;
-    // The panel's physical size (ADT panel-width-mm / panel-height-mm, boot-arg native-gop-display-mm=WIDTHxHEIGHT; default piano's
-    // 239x163 mm, about 340 dpi at 3200x2136). macOS offers its HiDPI ("looks like" half the pixels) modes by the density these give.
+    // The panel's physical size (ADT panel-width-mm / panel-height-mm; default piano's 239x163 mm, about 340 dpi at
+    // 3200x2136). macOS offers its HiDPI ("looks like" half the pixels) modes by the density these give.
     uint32_t fWidthMM, fHeightMM;
     static constexpr uint32_t kColorID = 100, kTimingID = 1000;  // AppleParavirtDisplay's IDs of its first color and timing element
     uint32_t fTimingID = kTimingID;   // of the mode it runs in
@@ -400,25 +358,17 @@ private:
     bool clean_queue_gated();
     void program_hardware_gated();
     bool completeInFlight();
-    struct FrameStats;
-    void sampleRow(const uint32_t *line, const uint8_t *source, unsigned pixelBytes, uint64_t y, uint64_t width, uint64_t height,
-                   FrameStats &stats, bool thumb);
-    void logThumbnail(const FrameStats &stats, uint64_t width, uint64_t height, uint32_t format, bool refresh);
     void copyLoop();
     static void copyThreadMain(void *, wait_result_t);
     struct BandJob;
     struct Band;
     static void copyBandThreadMain(void *, wait_result_t);
     void composeBand(Band *);
-    const uint8_t *surfaceBytes(IOSurface *, IOMemoryDescriptor *, bool *cached);
+    const uint8_t *surfaceBytes(IOSurface *, IOMemoryDescriptor *);
     void releaseSurfaceMaps();
     void stopCopies();
     // The composition (GopCompose.h): the jobs the swaps and the refresh ticks hand the copy thread, what it draws.
-    struct Mapped {                   // a surface opened for one job
-        IOMemoryDescriptor *memory;   // prepared while its map is kept (SurfaceMap)
-        bool cached;
-    };
-    bool openSource(IOSurface *, gopcompose::RowSource *, Mapped *, bool base);
+    bool openSource(IOSurface *, gopcompose::RowSource *, bool base);
     bool ensureBuffers();
     uint64_t fHardwareScaleRefusals = 0, fHardwareScaledFrames = 0;
     void runJob(const Job &, bool finished, bool covered, uint32_t fence, bool *flipped);
@@ -435,7 +385,7 @@ private:
     Pointer pointerOf(const Job &);
     void scalePointer(Pointer &, const gopcompose::BaseGeometry &);
     bool compose(const gopcompose::Plan &, const Job &, IOSurface *base, const Pointer &, bool *copied);
-    void auditDamage(const gopcompose::Plan &, const gopcompose::RowSource &base, bool cached, const Rect &cursorNow);
+    void auditDamage(const gopcompose::Plan &, const gopcompose::RowSource &base, const Rect &cursorNow);
     void queueRefresh(const Job &);
     static void retainJob(const Job &);
     static void releaseJob(const Job &);
@@ -487,42 +437,11 @@ private:
     LayerKind fKinds[kLayerKinds];
     unsigned fKindCount;
     uint32_t fMasksSeen;
-    // What the last new frame copied to the panel looked like, from every 4th pixel of every 4th row of the copied (BGRA) rows, in any
-    // source format: the share of non-black pixels in per mille, the mean colour and the centre pixel (0xRRGGBB).
-    struct FrameStats {
-        uint64_t samples, lit, raw, red, green, blue;
-        uint32_t centre;
-    };
-    uint64_t fLastLitPerMille, fLastMean, fLastCenter;
-    // The boot-time timeline (docs/boot-time.md section 10): the uptime of WindowServer's first frame and of the first frame copied
-    // at least half lit (the login window), each logged once with its uptime in ms.
-    uint64_t fFirstFrameMs = 0;
-    bool fFirstLitLogged = false;
-    // The thumbnail (boot-arg native-gop-display-thumb=SECONDS, default 30, 0 off): a coarse picture of a frame as copied, logged on the
-    // first frame and then every period, so a run without a camera shows what the panel showed. kThumbCols x kThumbRows cells, each the
-    // mean luminance of its samples, as one of kThumbRamp's characters.
-    static constexpr unsigned kThumbCols = 80, kThumbRows = 27, kSampleStep = 4;
-    uint32_t fThumbPeriod;
-    uint32_t fThumbLimit, fThumbsTaken;   // boot-arg native-gop-display-thumbs=N: at most N a boot (default 3, 0: no limit)
-    uint64_t fThumbNext;              // mach time the next thumbnail is due (0: on the next new frame)
-    volatile bool fThumbRequested;    // a refresh copy was asked for to take it (a static screen has no new frames)
-    uint32_t *fThumbLuma, *fThumbCount;
-    uint64_t fTicks, fDropped, fReported;
-    uint64_t fWaitFailures, fWaitReleased, fWaitTimeouts;
-    uint64_t fCopies, fCopyNs, fCopyMaxNs, fReadNs, fConvertNs, fWriteNs, fPrepareNs;
-    // The family's queue after each swap_begin_gated (a VBL tick, a submission, a deferred completion; GopCompose.h queueTick):
-    // fStalled ("ticks stalled"), a swap queued while none is current, which nothing in progress will program (0 expected, as in every
-    // log before 2026-11-12); fBehind (per period), a swap queued behind one that waits for its copy (native-gop-display-defer's
-    // back-pressure: WindowServer swapping faster than the copies go). Until 2026-11-12 one counter was both: with the deferred
-    // completions it climbed in every animation and looked like a stall (queue6's images, 114-400 a boot).
-    uint64_t fSubmitted, fStalled, fBehind;
-    uint64_t fSubmitTime[16], fFenceWaits, fFenceWaitNs, fFenceWaitMaxNs;   // swap submitted -> programmed (IOSurface fences)
+    uint64_t fWaitFailures, fSubmitted;
     ErhaiTraceRing *fTrace = &gDisplayTraceIdle;   // gDisplayTrace for the panel
-    uint64_t fLastFrameTime, fSecondStart, fSecondFrames, fPeakFps;
-    uint64_t fCopyRequestTime, fWakeMaxNs, fWakeLate, fVBLDue, fVBLLateMaxNs, fVBLLate;
-    // The kernel mappings of the last surfaces copied (WindowServer swaps a few framebuffers in turn). Since 2026-11-12 a surface's
-    // memory is prepared once, when it is mapped, and completed when its map is dropped (it was prepared and completed around every
-    // job: the ~300 us "prepare" of each copy, which would be most of a small damage copy's cost).
+    uint64_t fVBLDue;
+    // The kernel mappings of the last surfaces copied (WindowServer swaps a few framebuffers in turn). A surface's memory is prepared
+    // once, when it is mapped, and completed when its map is dropped: around every job that was ~300 us, most of a small damage copy's cost.
     struct SurfaceMap {
         IOSurface *surface;   // retained while mapped
         IOMemoryMap *map;
@@ -534,8 +453,8 @@ private:
     uint64_t fSurfaceMapClock;
     // The copies run on a thread of their own, so the command gate WindowServer swaps through is never held for a copy. The thread
     // draws the newest state asked for (GopCompose.h's slot: the jobs it had no time for are merged into the next). A swap that must
-    // wait for its job (native-gop-display-defer) leaves the family's current slot for fInFlight, so the swaps behind it are
-    // programmed into the same next commit; it completes from the work loop (fJobDone) once that job is done.
+    // wait for its job leaves the family's current slot for fInFlight, so the swaps behind it are programmed into the same next commit;
+    // it completes from the work loop (fJobDone) once that job is done.
     IOLock *fCopyLock;
     gopcompose::Slot fSlot;           // fCopyLock: the waiting job (its base and overlay retained)
     gopcompose::Busy fBusy;           // fCopyLock: the job the thread draws
@@ -543,12 +462,8 @@ private:
     uint64_t fCursorSerial = 0;       // fCopyLock: the newest swap whose cursor is on the panel before its frame
     uint64_t fWaitSerial;             // fCopyLock: the job the oldest swap in flight needs done (0: none waits)
     bool fCopyStop, fCopyThreadDone;
-    uint64_t fCopiesSkipped;
     gopcompose::Pipeline fPipe;       // the work loop's: the layers (their surfaces retained), the refresh countdown
     gopcompose::PanelState fPanel;    // the copy thread's: what the panel shows
-    uint32_t fDefer;                  // gopcompose::DeferMode
-    uint32_t fRefreshPolicy;          // gopcompose::RefreshPolicy (native-gop-display-refresh)
-    uint32_t fCursorMode;             // native-gop-display-cursor: 0 layer 1 not drawn, 1 its glyph rectangle, 2 the whole surface
     IOInterruptEventSource *fJobDone; // the copy thread -> the work loop: the job a swap waits for is done
     gopcompose::InFlight<IOMFBSwapIORequest, 16> fInFlight;   // the work loop's; its readers are fCopyLock's
     uint32_t fInFlightCount;          // fInFlight's count, read off the work loop
@@ -556,10 +471,6 @@ private:
     bool fFrameCovered;               // copy thread: the last frame's copy waited for its fence and saw it retired
     volatile bool fUnfinished;        // copy thread -> work loop: a swap's job was left undrawn (the GPU had not finished it): retry
     volatile uint64_t fAbortSerial;   // work loop -> copy thread: the refresh with this serial stops at its next row
-    uint64_t fUnfinishedJobs, fRetries, fRefreshAborts;
-    uint64_t fDeferred, fDeferNs, fDeferMaxNs;
-    uint64_t fCursorJobs, fCursorNs, fCursorMaxNs, fCursorForced;
-    int32_t fCursorX, fCursorY;       // copy thread: where the cursor was drawn last (its layer origin)
     uint32_t fCursorLogs;
     uint32_t fGlyphW, fGlyphH;        // copy thread: the cursor surface's size last logged
     Rect fGlyphLogged;
@@ -570,7 +481,6 @@ private:
     IOService *fGpu;                  // retained once found (written once, by the swap path)
     const OSSymbol *fGpuFrameSymbol;
     uint64_t fGpuLookupNext;          // mach time of the next lookup while none was found
-    uint64_t fGpuWaits, fGpuWaitNs, fGpuWaitMaxNs, fGpuUnfinished;
     uint64_t fUnfinishedTotal = 0;
     // The display power for other drivers (docs/policy.md 5.6): every power change call publishes "sm8750-display-power" (boolean),
     // and a change of it is messaged to the interested clients (kIOMessageServicePropertyChange, the property's name), always.
@@ -582,31 +492,20 @@ private:
     gopcompose::PanelPower fPanelPower;        // under fCopyLock
     uint32_t fPanelSystem, fPanelAPI;          // under fCopyLock: raw states for the backlight
     bool fPanelNeedsWake, fPanelBacklightOnly;
-    // The VBL tick while the display is off (2026-11-12, docs/power.md "Idle wakeups by driver"): it stops once nothing is queued,
-    // waiting, refreshed or retried (a submitted swap calls swap_begin_gated anyway, the display's power-on starts it again), instead of
-    // 60 wakeups a second for nothing. native-gop-display-vbl=0: the tick runs always, as before.
-    bool fVblDarkStop, fVblStopped;
+    // The VBL tick stops once nothing is queued, waiting, refreshed or retried, with the display off (fVblStopped) or on (fVblIdle): a
+    // submitted swap, a deferred completion and the display's power-on call swap_begin_gated anyway (GopRefresh.h chooseVblSource).
+    bool fVblStopped, fVblIdle;
     uint32_t fVblStops;
-    // native-gop-display-vbl=2 (the default with damage copies, 2026-11-12): the tick also stops while the display is on and nothing
-    // moves (GopCompose.h vblIdleStops); a submitted swap, a deferred completion and the power-on call swap_begin_gated anyway.
-    bool fVblIdleStop, fVblIdle;
-    uint64_t fIdleStops, fTickRuns, fReportNext, fReportStart;
-    uint32_t fStatusLog;
     uint64_t fPresented = 0, fPresentedContent = 0, fPresentedFlips = 0, fPresentedCopies = 0;
-    // Damage copies (native-gop-display-damage, default 1, 2026-11-12; docs/drivers/native-gop-display.md §5c): a new frame whose
-    // swap carries a dirty region (kSwapDirtyRegion) and whose GPU work was fence-covered recomposes only that region and the cursor's
-    // rectangles, not 27 MB. After each such frame kAuditPoints panel pixels outside the region are compared with the new frame; one
-    // that differs turns damage off for the boot and composes the whole panel at once. The whole panel is composed again at least every
-    // native-gop-display-damage-full seconds (default 10, 0 never) while frames come. 0: every frame whole, the tick as before
-    // (native-gop-display-vbl=1): the behaviour before 2026-11-12's damage copies.
-    uint32_t fDamageMode, fDamageFullS;
+    // Damage copies (docs/drivers/native-gop-display.md §5c): a new frame whose swap carries a dirty region (kSwapDirtyRegion) and whose
+    // GPU work was fence-covered recomposes only that region and the cursor's rectangles, not 27 MB. After each such frame kAuditPoints
+    // panel pixels outside the region are compared with the new frame; one that differs turns damage off for the boot and composes the
+    // whole panel at once. The whole panel is composed again at least every kWholeSeconds while frames come.
+    static constexpr uint32_t kWholeSeconds = 10;
     bool fDamageAuditOff;
     uint32_t fAuditState, fDirtyLogs;
     uint64_t fLastFullCompose;
-    uint64_t fDirtyFrames, fPeriodFrames, fDirtyFramesAll;   // new frames whose swap named a region / new frames (this period), named (boot)
-    uint64_t fDamageCopies, fDamageNs, fDamageMaxNs, fDamagePixels, fDamageNothing, fDamageRefreshes;
-    uint64_t fWholeNoRegion, fWholeUncovered, fWholePeriodic, fWholeOther;
-    uint64_t fAuditSamples, fAuditMismatches;
+    uint64_t fDirtyFrames;                    // new frames whose swap named a region
     bool fAuditFailedNow;                     // copy thread: the job's audit found a pixel the region did not name
     gopcompose::SwapSequence fSequence;       // the swaps programmed, by number: a gap makes the next frame whole
     uint64_t fSwapGaps, fShapeChanges;
@@ -619,15 +518,11 @@ private:
     void swapBrightness(const uint8_t *rec);   // 2026-11-21: the swap's nits to ErhaiBacklight
     int32_t fSwapNitsLast = -1;
     uint32_t fSwapNitsSent = 0;
-    // Zero-copy flips (boot-arg native-gop-display-flip=1, with Sm8750Dpu's sm8750-dpu=2 sm8750-dpu-flip=4; docs/drivers/dpu.md §4.1;
-    // without the argument nothing of this runs): the copy thread hands a swap's surface, after the GPU fence wait, to Sm8750Dpu's
-    // "Sm8750DpuFlip" (package/Sm8750Dpu/Sm8750DpuFlipClient.h), found by class like the GPU; refused, it copies the surface as before
-    // and asks for the boot framebuffer back. The swap completes only then (native-gop-display-defer=2: on the work loop, fJobDone):
-    // the surface it replaces is free once the new one latched. A flipped swap needs no refresh copies (the DPU reads the surface every
-    // frame), and the VBL timer runs only while refresh copies or a stalled queue need it. The DPU has no cursor pipe yet: while a
-    // cursor is on the panel every frame is composed into the boot framebuffer (and that put back), flips resume once it hides.
+    // Zero-copy flips (boot-arg native-gop-display-flip, with Sm8750Dpu's sm8750-dpu=2 sm8750-dpu-flip=4; docs/drivers/dpu.md §4.1;
+    // without them nothing of this runs): the copy thread hands a swap's surface and cursor, after the GPU fence wait, to Sm8750Dpu's
+    // "Sm8750DpuFlip" (package/Sm8750Dpu/Sm8750DpuFlipClient.h), found by class like the GPU; refused, it copies them and asks for the
+    // boot framebuffer back. A flipped swap needs no refresh copies: the DPU reads the surface every frame.
     bool fFlipMode;
-    bool fHwCursor;
     // native-gop-display-builtin=1 (default 0): the panel published as a built-in display ("external" false, as a Mac's internal
     // panel), so System Settings and CGDisplayIsBuiltin call it built-in. Off by default: WindowServer treats a built-in display
     // differently (CoreBrightness's backlight service, docs/drivers/backlight.md section 5), not yet tried on the tablet.
@@ -637,7 +532,6 @@ private:
     uint64_t fLayout;                 // the last flipped format logged, how many were, and how many refusals
     unsigned fLayouts, fRefusals;
     uint64_t fDpuLookupNext;          // mach time of the next lookup while none was found
-    uint64_t fFlips, fFlipCopies;
     IOSurface *fFlippedSurface = nullptr;         // copy thread: last flipped base surface (retained while DPU scans it)
     gopcompose::BaseGeometry fFlippedGeometry{};  // copy thread: geometry used when fFlippedSurface was flipped
     void setFlippedSurface(IOSurface *surface, const gopcompose::BaseGeometry &geometry);
@@ -657,34 +551,11 @@ private:
     uint32_t fColorFunction[kColorFunctions];
     uint64_t fColorLast[kColorFunctions][9];
     IOReturn fColorResult[kColorFunctions], fGammaResult;   // what the DPU answered for the last table / matrix of each function
-    // native-gop-display-color-log=1 (default 0; GopColorLog.h): set_matrix / setBrightnessCorrection logged, then answered as the
-    // family answers them (kIOReturnUnsupported): B1 milestone 1 records what Night Shift really sends before anything is applied.
-    bool fColorLog, fDpuNightShift;
+    bool fDpuNightShift;
     uint32_t fMatrixCalls, fMatrixChanges, fMatrixHash, fCorrectionCalls, fCorrectionChanges, fCorrectionLast;
     IOService *dpuService(bool now);
     IOReturn nightShiftCall(const char *name, void *value = nullptr);
-    // The copy's cost (boot-arg native-gop-display-copy=BITS, default 0: nothing of this runs). A copy is ~20-39 ms for 3200x2136
-    // BGRA, most of it reading the surface (uncached).
-    //   bit 0: (since 2026-11-12 the default, native-gop-display-refresh=1) a frame whose copy waited for the GPU's fence and saw it
-    //          retired needs no refresh copies but the last (tick 30); with native-gop-display-refresh=2 it brings that back
-    //   bit 1: surfaces mapped cacheable, the rows each job reads cleaned and invalidated by VA (DC CIVAC) after the fence wait and
-    //          before the read, so the read streams through the cache instead of single uncached loads
-    static constexpr uint32_t kCopyFencedRefresh = 1, kCopyCachedRead = 2;
-    uint32_t fCopyMode;
-    uint32_t fCopyThreads = 6;
-    bool fCopyThreadsSysctl = false;
-    // native-gop-display-copy-ab=1 (2026-11-14, one-boot A/B of copy mode bit 1): every report period the work loop asks for the
-    // other read mode (fCopyModeWanted), the copy thread takes it before its next job (its surface maps let go, so the next jobs map
-    // them again the new way), and each whole-frame copy's read time is counted by the mode it really used (fAbReads/fAbReadNs:
-    // [0] uncached, [1] cached), printed in the period line.
-    bool fCopyAB = false;
-    volatile uint32_t fCopyModeWanted = 0;
-    uint64_t fAbReads[2] = {}, fAbReadNs[2] = {}, fAbCopyNs[2] = {}, fAbSwitches = 0;
-    bool fCachedMapRefused;
-    // Surface maps (surfaceBytes, all boot): prepared read-only because their own direction was refused; not prepared or not mapped
-    // (each such frame reads black: its "cannot map" line).
-    uint64_t fReadOnlyPrepares = 0, fMapFailures = 0;
-    uint64_t fRefreshSkipped, fInvalidateNs, fInvalidates;
+    uint64_t fReadOnlyPrepares = 0;   // surface maps prepared read-only because their own direction was refused
     void findGpu();
     IOReturn waitGpu(Job &job, uint32_t *fence);
     void showCursor(Job &job);
@@ -699,14 +570,12 @@ private:
     uint64_t fFrameVblCont = 0;
 #endif
     volatile uint64_t fVsyncAbs = 0;
-    volatile uint64_t fVsyncPrevAbs = 0;
     volatile uint64_t fVsyncSeq = 0;
     volatile uint64_t fLastLatchAbs = 0;
     goprefresh::VblankPeriodTracker fPeriodTracker{};
     uint64_t fCalibratedPeriodAbs = 0;
     uint64_t fLastVsyncNotifyAbs = 0;
     uint64_t fPendingRelbufAbs = 0;
-    uint64_t fHwVsyncTicks = 0;
     bool vsyncClientsWanted() const;
     uint64_t effectivePeriodAbs() const;
     void dispatchVsyncNotify(uint64_t edgeAbs, uint64_t periodAbs);
@@ -835,8 +704,6 @@ bool NativeGopDisplay::readFramebuffer()
 
 bool NativeGopDisplay::startPanel(IOService *provider)
 {
-    fStatusLog = 0;
-    PE_parse_boot_argn("native-gop-display-status", &fStatusLog, sizeof(fStatusLog));
     IORegistryEntry *node = adtNode(provider);
     GOPLOG("start on %s (ADT %s)\n", provider->getName(), node ? node->getName() : "?");
     uint64_t number = 0;
@@ -847,117 +714,39 @@ bool NativeGopDisplay::startPanel(IOService *provider)
     fBuiltin = builtin == 1;
     fWidthMM = adtNumber(node, "panel-width-mm", &number) ? static_cast<uint32_t>(number) : 239;
     fHeightMM = adtNumber(node, "panel-height-mm", &number) ? static_cast<uint32_t>(number) : 163;
-    char mm[32] = {};
-    if (PE_parse_boot_arg_str("native-gop-display-mm", mm, sizeof(mm))) {
-        uint32_t w = 0, h = 0;
-        const char *c = mm;
-        while (*c >= '0' && *c <= '9')
-            w = w * 10 + uint32_t(*c++ - '0');
-        if (*c == 'x')
-            for (++c; *c >= '0' && *c <= '9';)
-                h = h * 10 + uint32_t(*c++ - '0');
-        if (w >= 50 && w <= 2000 && h >= 50 && h <= 2000) {
-            fWidthMM = w;
-            fHeightMM = h;
-        }
-    }
     if (fWidthMM < 50 || fWidthMM > 2000 || fHeightMM < 50 || fHeightMM > 2000) {
         fWidthMM = 239;
         fHeightMM = 163;
     }
-    // native-gop-display-refresh: 0 none, 1 (default) all six after a frame no fence covered and only the last after one it did,
-    // 2 all six after every frame (the default before 2026-11-12; native-gop-display-copy bit 0 brings it back to 1).
-    fRefreshPolicy = gopcompose::kRefreshUncovered;
-    PE_parse_boot_argn("native-gop-display-refresh", &fRefreshPolicy, sizeof(fRefreshPolicy));
-    if (fRefreshPolicy > gopcompose::kRefreshAlways)
-        fRefreshPolicy = gopcompose::kRefreshUncovered;
-    // native-gop-display-defer: 0 a swap completes at once (before 2026-11-12), 1 at once unless the copy thread reads a surface it
-    // takes off the screen, 2 (default) once its own job is done (flip mode's rule): a surface goes back to WindowServer only after
-    // the copy of the frame that replaced it.
-    fDefer = gopcompose::kDeferAlways;
-    PE_parse_boot_argn("native-gop-display-defer", &fDefer, sizeof(fDefer));
-    if (fDefer > gopcompose::kDeferAlways)
-        fDefer = gopcompose::kDeferAlways;
-    // native-gop-display-cursor: 0 layer 1 (the cursor) not drawn (before 2026-11-12), 1 (default) its glyph rectangle blended at the
-    // layer's origin, 2 the whole cursor surface (should IOSurface's extents ever be wrong).
-    fCursorMode = 1;
-    PE_parse_boot_argn("native-gop-display-cursor", &fCursorMode, sizeof(fCursorMode));
-    fThumbPeriod = 30;
-    PE_parse_boot_argn("native-gop-display-thumb", &fThumbPeriod, sizeof(fThumbPeriod));
-    fThumbLimit = 3;   // the console ring is 7 MiB and a thumbnail is about 3 KB: a few say what the panel showed
-    PE_parse_boot_argn("native-gop-display-thumbs", &fThumbLimit, sizeof(fThumbLimit));
     fGpuFrameSymbol = OSSymbol::withCStringNoCopy(kGpuFrameFunction);
     fDpuVsyncSymbol = OSSymbol::withCStringNoCopy(kSm8750DpuVsyncFunction);
-    PE_parse_boot_argn("native-gop-display-copy", &fCopyMode, sizeof(fCopyMode));
-    fCopyThreads = 6;
-    PE_parse_boot_argn("native-gop-display-copy-threads", &fCopyThreads, sizeof(fCopyThreads));
-    if (fCopyThreads < 1 || fCopyThreads > 6)
-        fCopyThreads = 6;
-    __atomic_store_n(&gCopyThreads, fCopyThreads, __ATOMIC_RELEASE);
-    registerNativeGopCopyThreadsSysctl();
-    fCopyThreadsSysctl = true;
     fTrace = &gDisplayTrace;
     if (!gDisplayTraceRegistered) {
         erhaiTraceRegister(gDisplayTraceOids, "erhai_trace_display_on", "erhai_trace_display", displayTraceControl, displayTraceRead);
         gDisplayTraceRegistered = true;
     }
-    unsigned copyAB = 0;
-    PE_parse_boot_argn("native-gop-display-copy-ab", &copyAB, sizeof(copyAB));
-    fCopyAB = copyAB != 0;
-    fCopyModeWanted = fCopyMode;
     // The display power's capability for its readers (docs/policy.md 5.6), before the service registers: each change of
     // sm8750-display-power is messaged, so Sm8750Policy (and any other reader) needs no polling.
     setProperty("sm8750-display-power-messages", true);
-    // Damage copies (2026-11-12, §5c): native-gop-display-damage=0 brings back every frame copied whole and, unless
-    // native-gop-display-vbl says otherwise, the 60 Hz tick while the display is on.
-    fDamageMode = 1;
-    PE_parse_boot_argn("native-gop-display-damage", &fDamageMode, sizeof(fDamageMode));
-    if (fDamageMode > 1)
-        fDamageMode = 1;
-    fPipe.damage = fDamageMode != 0;
-    fDamageFullS = 10;
-    PE_parse_boot_argn("native-gop-display-damage-full", &fDamageFullS, sizeof(fDamageFullS));
-    if (fDamageFullS > 3600)
-        fDamageFullS = 10;
     fAuditState = 0x9e3779b9u;
-    unsigned vbl = fDamageMode ? 2 : 1;
-    PE_parse_boot_argn("native-gop-display-vbl", &vbl, sizeof(vbl));
-    fVblDarkStop = vbl != 0;
-    fVblIdleStop = vbl >= 2;
     unsigned backlight = 0;
     PE_parse_boot_argn("erhai-backlight", &backlight, sizeof(backlight));
     fBacklightCallout = backlight >= 2;
     PE_parse_boot_argn("sm8750-dpu-pcc", &fDpuPcc, sizeof(fDpuPcc));
-    unsigned colorLog = 0;
-    PE_parse_boot_argn("native-gop-display-color-log", &colorLog, sizeof(colorLog));
     unsigned nightShift = 0;
     PE_parse_boot_argn("native-gop-display-night-shift", &nightShift, sizeof(nightShift));
     fDpuNightShift = gopcolor::nightShiftEnabled(nightShift);
-    fColorLog = colorLog == 1 || fDpuNightShift;
     if (fDpuNightShift) {
         fDpuPcc = 0;
         GOPLOG("night shift: set_matrix (slot 309, location 9) and setBrightnessCorrection (slot 314) routed to Sm8750Dpu\n");
-    } else if (fColorLog)
-        GOPLOG("color log: set_matrix (slot 309) and setBrightnessCorrection (slot 314) logged, then answered unsupported as the "
-               "family does (native-gop-display-color-log=1; nothing applied)\n");
+    }
     unsigned dpuPanel = 0;
     PE_parse_boot_argn("sm8750-dpu-panel", &dpuPanel, sizeof(dpuPanel));
     fDpuPanel = dpuPanel == 1;
     if (fDpuPcc || fDpuPanel)
         GOPLOG("Sm8750Dpu callouts:%s%s\n", fDpuPcc ? " colour matrices and gamma tables (sm8750-dpu-pcc)" : "",
               fDpuPanel ? " display power (sm8750-dpu-panel)" : "");
-    if ((fCopyMode & kCopyFencedRefresh) && fRefreshPolicy == gopcompose::kRefreshAlways)
-        fRefreshPolicy = gopcompose::kRefreshUncovered;
-    if (fCopyAB)
-        GOPLOG("copy A/B: surface reads uncached and cached by turns, one report period each (native-gop-display-copy-ab); "
-              "the period line counts each copy by the mode it used\n");
-    if (fCopyMode)
-        GOPLOG("copy mode %#x:%s%s (native-gop-display-copy)\n", fCopyMode,
-              fCopyMode & kCopyFencedRefresh ? " refresh copies only when no GPU fence covered the frame (and the last one)" : "",
-              fCopyMode & kCopyCachedRead ? " cached surface reads with DC CIVAC first" : "");
-    GOPLOG("parallel row copy: %u workers (native-gop-display-copy-threads), runtime sysctl machdep.native_gop_display_copy_threads (1..6)\n",
-           fCopyThreads);
-    // Flip mode is on by default where Sm8750Dpu serves flips (sm8750-dpu=2 with sm8750-dpu-flip=4 or more, 2026-11-12): the ladder's
+    // Flip mode is on by default where Sm8750Dpu serves flips (sm8750-dpu=2 with sm8750-dpu-flip=4 or more): the ladder's
     // last step needs no argument of this driver; native-gop-display-flip=0 keeps the copy, =1 asks Sm8750Dpu whatever its level.
     unsigned dpuLevel = 0, dpuFlip = 1;
     PE_parse_boot_argn("sm8750-dpu", &dpuLevel, sizeof(dpuLevel));
@@ -965,37 +754,16 @@ bool NativeGopDisplay::startPanel(IOService *provider)
     unsigned flip = dpuLevel >= 2 && dpuFlip >= 4 ? 1 : 0;
     PE_parse_boot_argn("native-gop-display-flip", &flip, sizeof(flip));
     fFlipMode = flip != 0;
-    unsigned hwCursor = 1;
-    PE_parse_boot_argn("native-gop-display-hw-cursor", &hwCursor, sizeof(hwCursor));
-    fHwCursor = false;
     if (fFlipMode) {
         fDpuFlipSymbol = OSSymbol::withCString(kSm8750DpuFlipFunction);
         fFlipMode = fDpuFlipSymbol != nullptr;
-        fHwCursor = fFlipMode && fCursorMode != 0 && hwCursor != 0;
-        fDefer = gopcompose::kDeferAlways;
-        GOPLOG("flip mode (native-gop-display-flip): each swap's surface to Sm8750Dpu's flip (sm8750-dpu=2 "
-              "sm8750-dpu-flip=4), hw-cursor=%u; copied when refused; a swap completes once on the panel\n",
-              fHwCursor ? 1u : 0u);
+        GOPLOG("flip mode (native-gop-display-flip): each swap's surface and cursor to Sm8750Dpu's flip (sm8750-dpu=2 "
+              "sm8750-dpu-flip=4); copied when refused\n");
     }
-    static const char *const deferNames[3] = {"at once (native-gop-display-defer=0)",
-                                              "at once unless the copy thread reads a surface it takes off the screen",
-                                              "once its frame or cursor is on the panel"};
-    static const char *const refreshNames[3] = {"none", "after frames no GPU fence covered (the last only after covered ones)",
-                                                "after every frame"};
-    GOPLOG("composition: layer 0 the frame, layer 1 the cursor %s; a swap completes %s; refresh copies %s; a frame is copied only "
-           "once the GPU retired its fence\n",
-           fCursorMode == 0 ? "not drawn (native-gop-display-cursor=0)" : fCursorMode == 2 ? "blended, its whole surface" :
-                                                                                            "blended (its glyph rectangle, premultiplied alpha)",
-           deferNames[fDefer], refreshNames[fRefreshPolicy]);
-    if (fDamageMode)
-        GOPLOG("damage: a fence-covered frame whose swap names its dirty region recomposes only that region and the cursor's (its "
-               "refreshes what was drawn since the last whole one); %u panel pixels outside it are checked after each, one that "
-               "differs turns damage off for the boot; the whole panel again every %u s while frames come%s; the VBL tick %s "
-               "(native-gop-display-damage=0: every frame whole, as before)\n", gopcompose::kAuditPoints, fDamageFullS,
-               fDamageFullS ? "" : " (0: never)", fVblIdleStop ? "stops while nothing moves" : "runs while the display is on");
-    else
-        GOPLOG("damage copies off (native-gop-display-damage=0): every frame composed whole; the VBL tick %s\n",
-               fVblIdleStop ? "stops while nothing moves (native-gop-display-vbl=2)" : "runs while the display is on");
+    GOPLOG("composition: layer 0 the frame, layer 1 the cursor blended over it; a swap completes once its frame or cursor is on the "
+           "panel; a frame is copied only once the GPU retired its fence, in %u bands, a fence-covered one only where its dirty region "
+           "says it changed: %u panel pixels outside that are checked after each, one that differs turns damage off for the boot; the "
+           "whole panel again every %u s while frames come\n", kCopyThreads, gopcompose::kAuditPoints, kWholeSeconds);
     if (!readFramebuffer())
         return false;
     IOMemoryDescriptor *memory = IOMemoryDescriptor::withPhysicalAddress(fVideoPhys, fVideo.v_rowBytes * fVideo.v_height,
@@ -1024,13 +792,10 @@ bool NativeGopDisplay::startExternal()
 {
     fExternal = gopexternal::nothing(kTimingID);
     setExternalMode_gated();
-    fDefer = gopcompose::kDeferAlways;
-    fCursorMode = 1;
-    fVblDarkStop = fVblIdleStop = true;
     fGpuFrameSymbol = OSSymbol::withCStringNoCopy(kGpuFrameFunction);
     fDpuVsyncSymbol = OSSymbol::withCStringNoCopy(kSm8750DpuVsyncFunction);
     fDpuFlipSymbol = OSSymbol::withCStringNoCopy(kSm8750DpuFlipFunction);
-    fFlipMode = fHwCursor = true;
+    fFlipMode = true;
     return fGpuFrameSymbol && fDpuVsyncSymbol && fDpuFlipSymbol;
 }
 
@@ -1038,6 +803,8 @@ bool NativeGopDisplay::start(IOService *provider)
 {
     fPresented = fPresentedContent = fPresentedFlips = fPresentedCopies = 0;
     setProperty("frames-shown", uint64_t(0), 64);
+    setProperty("swap-finishes-unseen", uint64_t(0), 64);    // swaps that finished with no completion, drop or abort seen
+    setProperty("swap-finishes-evicted", uint64_t(0), 64);
     setProperty("frames-shown-definition", "distinct content: DPU target latched or completed framebuffer copy; not full panel scan");
     if (isExternal() ? !startExternal() : !startPanel(provider))
         return false;
@@ -1081,9 +848,7 @@ bool NativeGopDisplay::start(IOService *provider)
         GOPLOG("external display: %s\n", fDisplayPortFound ? "waiting for " kSm8750DpClass : "no notification for " kSm8750DpClass);
         return true;
     }
-    GOPLOG("started, display %ux%u at %u Hz, %ux%u mm, %s copies, thumbnail %s%u s (at most %u, 0: no limit)\n",
-          display_width(), display_height(), fRefreshHz, fWidthMM, fHeightMM, fRefreshPolicy ? "with refresh" : "no refresh",
-          fThumbPeriod ? "every " : "off: ", fThumbPeriod, fThumbLimit);
+    GOPLOG("started, display %ux%u at %u Hz, %ux%u mm\n", display_width(), display_height(), fRefreshHz, fWidthMM, fHeightMM);
     return true;
 }
 
@@ -1097,10 +862,6 @@ void NativeGopDisplay::stop(IOService *provider)
     if (fShotRegistered) {
         sysctl_unregister_oid(&fShotOid);   // drains active handlers before the boot mapping is released
         fShotRegistered = false;
-    }
-    if (fCopyThreadsSysctl) {
-        unregisterNativeGopCopyThreadsSysctl();
-        fCopyThreadsSysctl = false;
     }
     if (fTrace == &gDisplayTrace && gDisplayTraceRegistered) {
         __atomic_fetch_and(&gDisplayTrace.on, ~1u, __ATOMIC_RELEASE);   // writers in flight keep their count
@@ -1123,11 +884,6 @@ void NativeGopDisplay::stop(IOService *provider)
     fTables = nullptr;
     fRow = nullptr;
     fLine = nullptr;
-    if (fThumbLuma)
-        IOFree(fThumbLuma, kThumbCols * kThumbRows * sizeof(uint32_t));
-    if (fThumbCount)
-        IOFree(fThumbCount, kThumbCols * kThumbRows * sizeof(uint32_t));
-    fThumbLuma = fThumbCount = nullptr;
     releaseLayers();
     OSSafeReleaseNULL(fScanoutMap);
     fScanout = nullptr;
@@ -1273,11 +1029,11 @@ bool NativeGopDisplay::start_hardware()
     // The completions of the swaps that wait for the copy thread, on the same work loop.
     fJobDone = IOInterruptEventSource::interruptEventSource(this, jobDoneAction);
     if (!fJobDone || getWorkLoop()->addEventSource(fJobDone) != kIOReturnSuccess) {
+        GOPLOG("no work-loop source for the deferred completions\n");
         OSSafeReleaseNULL(fJobDone);
-        fFlipMode = false;
-        fDpuPanel = false;
-        fDefer = gopcompose::kDeferNever;
-        GOPLOG("no work-loop source for the deferred completions: every swap completes at once, flip mode off\n");
+        getWorkLoop()->removeEventSource(fVBL);
+        OSSafeReleaseNULL(fVBL);
+        return false;
     }
     fVsyncEvent = IOInterruptEventSource::interruptEventSource(this, vsyncAction);
     if (!fVsyncEvent || getWorkLoop()->addEventSource(fVsyncEvent) != kIOReturnSuccess) {
@@ -1347,21 +1103,13 @@ IOReturn NativeGopDisplay::stop_hardware_gated()
 void NativeGopDisplay::vblFired(OSObject *owner, IOTimerEventSource *)
 {
     auto *display = static_cast<NativeGopDisplay *>(owner);
-    display->fTickRuns++;
-    uint64_t now = mach_absolute_time(), late = 0;
-    if (display->fVBLDue && now > display->fVBLDue)
-        absolutetime_to_nanoseconds(now - display->fVBLDue, &late);
-    if (late > 20000000) {
-        display->fVBLLate++;
-        if (late > display->fVBLLateMaxNs)
-            display->fVBLLateMaxNs = late;
-    }
+    const uint64_t now = mach_absolute_time();
     if (!display->fHwVsyncLive) {
 #if NATIVE_GOP_IOMFB_ABI == 2
         __atomic_store_n(&display->fFrameVblCont, display->get_current_absolute_time(), __ATOMIC_RELEASE);
 #endif
         display->dispatchVsyncNotify(now, display->effectivePeriodAbs());
-        display->recordVblankEdge(now, display->fTickRuns);
+        display->recordVblankEdge(now, 0);
     }
     display->swap_begin_gated();
 }
@@ -1408,140 +1156,17 @@ IOReturn NativeGopDisplay::swap_begin_gated()
             program_hardware_gated();
         } else {
             dropSwap_gated(swap, false);
-            fDropped++;
         }
     }
     reconcileIdle_gated();
     // The refresh countdown of the frame on screen (none while a swap waits for the copy thread; the copy thread skips the ones a
-    // fence-covered frame does not need, GopCompose.h refreshNeeded).
+    // fence-covered frame does not need, GopCompose.h verdict).
     Job refresh;
-    if (fFrames == frames && fRefreshPolicy && fPipe.refreshJob(&refresh))
+    if (fFrames == frames && fPipe.refreshJob(&refresh))
         queueRefresh(refresh);
     // A swap's job left undrawn (its GPU fence had not passed): the whole panel again from the current state, once the GPU is done.
-    if (__atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE) && fPipe.retryJob(true, &refresh)) {
-        fRetries++;
+    if (__atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE) && fPipe.retryJob(true, &refresh))
         queueRefresh(refresh);
-    }
-    // A thumbnail that is due while no new frame comes: one refresh of the frame on screen takes it.
-    if (fThumbPeriod && fThumbNext && !fThumbRequested && mach_absolute_time() >= fThumbNext && fPipe.forcedRefreshJob(&refresh)) {
-        fThumbRequested = true;
-        queueRefresh(refresh);
-    }
-    if (!timedHeld) {
-        switch (gopcompose::queueTick(at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr, fInFlight.full())) {
-        case gopcompose::QueueTick::Behind:
-            fBehind++;
-            break;
-        case gopcompose::QueueTick::Stalled:
-            fStalled++;
-            break;
-        case gopcompose::QueueTick::Idle:
-            break;
-        }
-    }
-    // About every 10 s while swaps arrive (by the clock since 2026-11-12: the tick stops while nothing moves, so counting its calls no
-    // longer measures time; a period that spans such a stop is longer, and its length is logged).
-    fTicks++;
-    const uint64_t reportNow = mach_absolute_time();
-    uint64_t tenSeconds = 0;
-    nanoseconds_to_absolutetime(10000000000ull, &tenSeconds);
-    if (!fReportNext) {
-        fReportStart = reportNow;
-        fReportNext = reportNow + tenSeconds;
-    }
-    if (reportNow >= fReportNext && fSubmitted + fFrames + fDropped + fStalled != fReported) {
-        fReported = fSubmitted + fFrames + fDropped + fStalled;
-        uint64_t periodNs = 0;
-        absolutetime_to_nanoseconds(reportNow - fReportStart, &periodNs);
-        fReportStart = reportNow;
-        fReportNext = reportNow + tenSeconds;
-        GOPSTATUS("period %llu ms: %llu VBL ticks, %llu times the tick stopped while nothing moved%s\n", periodNs / 1000000, fTickRuns,
-              fIdleStops, fVblIdleStop || fFlipMode ? "" : " (native-gop-display-vbl < 2: it runs while the display is on)");
-        fTickRuns = fIdleStops = 0;
-        if (fDamageMode) {
-            const uint64_t damageFrames = fDamageCopies + fDamageNothing + fWholeNoRegion + fWholeUncovered + fWholePeriodic + fWholeOther;
-            GOPSTATUS("damage: %llu of %llu frames from their dirty regions, mean %llu.%llu%% of the panel, %llu us mean, %llu us max "
-                  "(%llu with nothing of the frame to draw, %llu refreshes of what was drawn); whole: %llu without a region, %llu not "
-                  "fence-covered, %llu periodic, %llu other (first, after a flip or an undrawn frame, damage off); %llu of %llu new "
-                  "frames named a region; audit %llu points, %llu differed%s\n",
-                  fDamageCopies, damageFrames,
-                  fDamageCopies ? fDamagePixels * 1000 / fDamageCopies / (fVideo.v_width * fVideo.v_height) / 10 : 0,
-                  fDamageCopies ? fDamagePixels * 1000 / fDamageCopies / (fVideo.v_width * fVideo.v_height) % 10 : 0,
-                  fDamageCopies ? fDamageNs / fDamageCopies / 1000 : 0, fDamageMaxNs / 1000, fDamageNothing, fDamageRefreshes,
-                  fWholeNoRegion, fWholeUncovered, fWholePeriodic, fWholeOther, fDirtyFrames, fPeriodFrames,
-                  fAuditSamples, fAuditMismatches, fDamageAuditOff ? " (damage off for this boot)" : "");
-            fDamageCopies = fDamageNs = fDamageMaxNs = fDamagePixels = fDamageNothing = fDamageRefreshes = 0;
-            fWholeNoRegion = fWholeUncovered = fWholePeriodic = fWholeOther = fDirtyFrames = fPeriodFrames = 0;
-            fAuditSamples = fAuditMismatches = 0;
-        }
-        GOPSTATUS("%llu swaps submitted, %llu shown, %llu dropped, %llu ticks stalled (current %p), last frame %llu.%llu%% "
-              "non-black mean #%06llx centre #%06llx; %llu copies mean %llu us (prepare %llu read %llu convert %llu write %llu) max %llu us, "
-              "%llu waits released, %llu timed out\n",
-              fSubmitted, fFrames, fDropped, fStalled, at<IOMFBSwapIORequest *>(this, kCurrentSwap), fLastLitPerMille / 10,
-              fLastLitPerMille % 10, fLastMean, fLastCenter,
-              fCopies, fCopies ? fCopyNs / fCopies / 1000 : 0, fCopies ? fPrepareNs / fCopies / 1000 : 0,
-              fCopies ? fReadNs / fCopies / 1000 : 0, fCopies ? fConvertNs / fCopies / 1000 : 0, fCopies ? fWriteNs / fCopies / 1000 : 0,
-              fCopyMaxNs / 1000, fWaitReleased, fWaitTimeouts);
-        if (fCopiesSkipped)
-            GOPSTATUS("%llu copies skipped for newer ones\n", fCopiesSkipped);
-        GOPSTATUS("at most %llu frames in a second\n", fPeakFps);
-        if (IOLock *const lock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE)) {
-            IOLockLock(lock);
-            const uint64_t unseen = fSwapTimeline.reconciled, evicted = fSwapTimeline.evicted;
-            IOLockUnlock(lock);
-            setProperty("swap-finishes-unseen", unseen, 64);   // swaps that finished with no completion, drop or abort seen
-            setProperty("swap-finishes-evicted", evicted, 64);
-        }
-        if (fFlipMode)
-            GOPSTATUS("flip mode: %llu swaps flipped (no copy, no refresh copies), %llu copied (Sm8750Dpu refused "
-                  "them, is not serving, or a cursor was on the panel: %llu); surface maps: %llu prepared read-only, %llu failed\n",
-                  fFlips, fFlipCopies, fCursorForced, fReadOnlyPrepares, fMapFailures);
-        if (fCursorJobs)
-            GOPSTATUS("cursor: %llu updates of its old and new rectangles, mean %llu us max %llu us, last at (%d, %d)\n", fCursorJobs,
-                  fCursorNs / fCursorJobs / 1000, fCursorMaxNs / 1000, fCursorX, fCursorY);
-        if (fDeferred || fBehind)
-            GOPSTATUS("%llu swaps completed once the copy thread was done (native-gop-display-defer=%u), mean %llu us max %llu us after "
-                  "they were programmed; %llu times swaps stayed queued behind a full in-flight list (not stalls)\n", fDeferred, fDefer,
-                  fDeferred ? fDeferNs / fDeferred / 1000 : 0, fDeferMaxNs / 1000, fBehind);
-        if (fRefreshSkipped)
-            GOPSTATUS("%llu refresh copies not needed (their frame's fence wait saw the GPU done)\n", fRefreshSkipped);
-        if (fUnfinishedJobs || fRetries || fRefreshAborts)
-            GOPSTATUS("%llu jobs left undrawn (their frame's fence did not retire: the previous one stayed), %llu tick "
-                  "retries, %llu refresh copies cut short by a swap\n", fUnfinishedJobs, fRetries, fRefreshAborts);
-        fUnfinishedJobs = fRetries = fRefreshAborts = 0;
-        fCursorJobs = fCursorNs = fCursorMaxNs = fDeferred = fDeferNs = fDeferMaxNs = fBehind = 0;
-        if (fFenceWaits)
-            GOPSTATUS("%llu swaps from submit to programmed mean %llu us max %llu us\n", fFenceWaits,
-                  fFenceWaitNs / fFenceWaits / 1000, fFenceWaitMaxNs / 1000);
-        GOPSTATUS("scheduling: %llu copy wakeups over 20 ms (longest %llu ms), %llu VBL ticks over 20 ms late (latest by %llu ms)\n",
-              fWakeLate, fWakeMaxNs / 1000000, fVBLLate, fVBLLateMaxNs / 1000000);
-        if (fGpuWaits)
-            GOPSTATUS("%llu copies waited for the GPU, mean %llu us max %llu us, %llu unfinished\n", fGpuWaits,
-                  fGpuWaitNs / fGpuWaits / 1000, fGpuWaitMaxNs / 1000, fGpuUnfinished);
-        if (fCopyMode) {   // what the copy mode saved: refresh copies not made (at this period's mean copy time), the reads' cost
-            const uint64_t mean = fCopies ? fCopyNs / fCopies : 0;
-            GOPSTATUS("copy mode %#x: %llu refresh copies skipped (about %llu ms of copying saved, mean copy %llu us); "
-                  "%llu cache invalidations mean %llu us%s\n", fCopyMode, fRefreshSkipped, fRefreshSkipped * mean / 1000000, mean / 1000,
-                  fInvalidates, fInvalidates ? fInvalidateNs / fInvalidates / 1000 : 0,
-                  fCachedMapRefused ? " (a cacheable mapping was refused: those surfaces read uncached)" : "");
-            fInvalidates = fInvalidateNs = 0;
-        }
-        if (fCopyAB) {
-            GOPSTATUS("copy A/B: uncached %llu copies, read mean %llu us, copy mean %llu us; cached %llu copies, read mean %llu us, "
-                  "copy mean %llu us; %llu switches; next period %s\n", fAbReads[0], fAbReads[0] ? fAbReadNs[0] / fAbReads[0] / 1000 : 0,
-                  fAbReads[0] ? fAbCopyNs[0] / fAbReads[0] / 1000 : 0, fAbReads[1], fAbReads[1] ? fAbReadNs[1] / fAbReads[1] / 1000 : 0,
-                  fAbReads[1] ? fAbCopyNs[1] / fAbReads[1] / 1000 : 0, fAbSwitches,
-                  (fCopyModeWanted & kCopyCachedRead) ? "uncached" : "cached");
-            fAbReads[0] = fAbReads[1] = fAbReadNs[0] = fAbReadNs[1] = fAbCopyNs[0] = fAbCopyNs[1] = 0;
-            __atomic_store_n(&fCopyModeWanted, fCopyModeWanted ^ kCopyCachedRead, __ATOMIC_RELEASE);
-        }
-        fRefreshSkipped = 0;
-        fGpuWaits = fGpuWaitNs = fGpuWaitMaxNs = fGpuUnfinished = 0;
-        fFenceWaits = fFenceWaitNs = fFenceWaitMaxNs = 0;
-        fPeakFps = 0;
-        fWakeLate = fWakeMaxNs = fVBLLate = fVBLLateMaxNs = 0;
-        fCopies = fCopyNs = fCopyMaxNs = fPrepareNs = fReadNs = fConvertNs = fWriteNs = 0;
-    }
     const bool vsyncClients = vsyncClientsWanted();
     const bool hasActivity = fFrames != frames ||
                              at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr ||
@@ -1555,14 +1180,11 @@ IOReturn NativeGopDisplay::swap_begin_gated()
     }
     const goprefresh::VblDecision vbl = goprefresh::chooseVblSource(
         fHwVsyncLive && fVsyncEvent != nullptr, fPowerPublished && !fPowerPublishedOn,
-        fFlipMode || fVblIdleStop, fVblDarkStop, fPipe.refreshLeft,
-        __atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE), !fInFlight.empty(),
+        fPipe.refreshLeft, __atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE), !fInFlight.empty(),
         at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr, hasActivity, vsyncClients, timedHeld);
-    if (vbl.idleStopped && !fVblIdle)
-        fIdleStops++;
     fVblIdle = vbl.idleStopped;
     if (vbl.darkStopped && !fVblStopped && (++fVblStops <= 4 || fVblStops % 64 == 0))
-        GOPLOG("display off: the VBL tick stopped, nothing queued or to refresh (stop %u; native-gop-display-vbl=0 keeps it)\n", fVblStops);
+        GOPLOG("display off: the VBL tick stopped, nothing queued or to refresh (stop %u)\n", fVblStops);
     fVblStopped = vbl.darkStopped;
     if (!vbl.armSoftTimer) {
         fVBLDue = 0;
@@ -1741,7 +1363,6 @@ void NativeGopDisplay::vsyncIrqCallback(void *context, uint64_t tsAbs, uint64_t 
         absolutetime_to_nanoseconds(tsAbs - prev, &ns);
         deltaUs = ns / 1000ull > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(ns / 1000ull);
     }
-    __atomic_store_n(&self->fVsyncPrevAbs, prev, __ATOMIC_RELEASE);
     __atomic_store_n(&self->fVsyncAbs, tsAbs, __ATOMIC_RELEASE);
     __atomic_store_n(&self->fVsyncSeq, seq, __ATOMIC_RELEASE);
     ERHAI_TRACE(self->fTrace, kErhaiTraceVsync, static_cast<uint32_t>(seq), deltaUs, 3u);
@@ -1760,8 +1381,6 @@ void NativeGopDisplay::vsyncAction(OSObject *owner, IOInterruptEventSource *, in
         __atomic_store_n(&display->fCalibratedPeriodAbs, display->fPeriodTracker.periodAbs, __ATOMIC_RELEASE);
     display->dispatchVsyncNotify(edgeAbs, display->effectivePeriodAbs());
     display->recordVblankEdge(edgeAbs, edgeSeq);
-    display->fTickRuns++;
-    display->fHwVsyncTicks++;
     display->swap_begin_gated();
 }
 
@@ -1807,12 +1426,16 @@ void NativeGopDisplay::reconcileIdle_gated()
     if (!lock || !fInFlight.empty() || at<IOMFBSwapIORequest *>(this, kCurrentSwap) || at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) ||
         at<IOMFBSwapIORequest *>(this, kFenceQueueFirst))
         return;
+    uint64_t unseen = 0;
     IOLockLock(lock);
     if (fSubmittingSwaps == 0 && fSwapTimeline.outstandingCount) {
         fSwapTimeline.reconcileIdleQueue();
+        unseen = fSwapTimeline.reconciled;
         thread_wakeup(reinterpret_cast<event_t>(&fSwapTimeline));
     }
     IOLockUnlock(lock);
+    if (unseen)
+        setProperty("swap-finishes-unseen", unseen, 64);
 }
 
 // The family completed swapID (notify_swap_done_gated) or aborted it (abort_swap_gated).
@@ -1902,7 +1525,6 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
         const gopswap::WaitDecision decision =
             fSwapTimeline.evaluate(swapID, options, timeout, entryVblanks, queueActive, deadlinePassed);
         if (decision.verdict == gopswap::WaitVerdict::CompleteNow) {
-            fWaitReleased++;
             result = kIOReturnSuccess;
             break;
         }
@@ -1911,7 +1533,6 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
             break;
         }
         if (decision.verdict == gopswap::WaitVerdict::TimedOut) {
-            fWaitTimeouts++;
             result = kIOReturnTimeout;
             break;
         }
@@ -1964,14 +1585,11 @@ IOReturn NativeGopDisplay::swap_start(unsigned int *swapID, IOUserClient *client
     return result;
 }
 
-// Diagnostic: when each swap arrives. The family holds a swap until its surfaces' fences have passed (swap_apply_fences_gated), so
-// submit -> programmed is how long the swap waited for its renderer.
 IOReturn NativeGopDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, unsigned int *out)
 {
     uint32_t recSwapID = 0;
     if (rec) {
         memcpy(&recSwapID, reinterpret_cast<const uint8_t *>(rec) + kRecSwapID, sizeof(recSwapID));
-        fSubmitTime[recSwapID % 16] = mach_absolute_time();
         erhaiTrace(fTrace, kErhaiTraceSwapSubmit, recSwapID);
     }
     uint32_t prevSubmitted = 0;
@@ -1982,9 +1600,13 @@ IOReturn NativeGopDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, 
         ++fSubmittingSwaps;
         prevSubmitted = fSwapTimeline.submittedSwapID;
         prevHadSubmitted = fSwapTimeline.hasSubmitted;
+        const uint64_t before = fSwapTimeline.evicted;
         if (recSwapID)
             fSwapTimeline.noteSubmit(recSwapID);
+        const uint64_t evicted = fSwapTimeline.evicted;
         IOLockUnlock(waitLock);
+        if (evicted != before)
+            setProperty("swap-finishes-evicted", evicted, 64);
     }
     dpuVsyncActivity();
     if (rec && fBacklightCallout)
@@ -2211,11 +1833,10 @@ void NativeGopDisplay::setPanelPower(bool on, uintptr_t system, uintptr_t api)
 }
 
 // AppleParavirtDisplay::program_hardware_gated (its slot 473): show the swap, then complete it. Every layer the swap hands over goes into
-// the composition (GopCompose.h, since 2026-11-12): layer 0 the frame at (0, 0), layer 1 WindowServer's cursor at its origin (it swaps
-// the cursor as a layer of its own, also alone: 'swap layers 0x2: 1: 128x128'), layers 2 and 3 only logged (no position is known for
-// them; none was seen with a surface). The swap completes at once, unless the copy thread is reading a surface it takes off the screen
-// (native-gop-display-defer=1), in flip mode until its own job is done, or swaps programmed before it still wait: then it waits in
-// fInFlight and jobDoneAction completes it.
+// the composition (GopCompose.h): layer 0 the frame at (0, 0), layer 1 WindowServer's cursor at its origin (it swaps the
+// cursor as a layer of its own, also alone: 'swap layers 0x2: 1: 128x128'), layers 2 and 3 only logged (no position is known for
+// them; none was seen with a surface). A swap waits in fInFlight until its own job is done and the ones programmed before it completed:
+// jobDoneAction completes it. One that asks for nothing new completes at once.
 static gopcompose::BaseGeometry layerGeometry(IOMFBSwapIORequest *swap, unsigned layer)
 {
     gopcompose::BaseGeometry g;   // unaligned words
@@ -2229,16 +1850,6 @@ void NativeGopDisplay::program_hardware_gated()
 {
     IOMFBSwapIORequest *swap = at<IOMFBSwapIORequest *>(this, kCurrentSwap);
     const uint32_t swapID = at<uint32_t>(swap, kSwapID);
-    uint64_t &submitted = fSubmitTime[swapID % 16];
-    if (submitted) {
-        uint64_t waited = 0;
-        absolutetime_to_nanoseconds(mach_absolute_time() - submitted, &waited);
-        submitted = 0;
-        fFenceWaits++;
-        fFenceWaitNs += waited;
-        if (waited > fFenceWaitMaxNs)
-            fFenceWaitMaxNs = waited;
-    }
     gopcompose::SwapLayers layers;
     layers.mask = at<uint8_t>(swap, kSwapLayers) & ((1u << kSwapLayerCount) - 1);
     for (unsigned layer = 0; layer < kSwapLayerCount; layer++)
@@ -2254,11 +1865,7 @@ void NativeGopDisplay::program_hardware_gated()
         const bool valid = at<uint8_t>(swap, kSwapDirtyValid) & 1;
         const gopexternal::Size mode = modeSize();
         layers.dirty = gopcompose::dirtyRegion(valid, dirty, mode.width, mode.height);
-        fPeriodFrames++;
-        if (layers.dirty.known) {
-            fDirtyFrames++;
-            fDirtyFramesAll++;
-        }
+        fDirtyFrames += layers.dirty.known;
         // Another size, format or row length than the frame before (a display mode change): its region is about another picture.
         IOSurface *frame = static_cast<IOSurface *>(const_cast<void *>(layers.surface[0]));
         const uint64_t shape = (ioSurfaceWidth(frame) & 0xffff) << 48 | (ioSurfaceHeight(frame) & 0xffff) << 32 |
@@ -2278,7 +1885,7 @@ void NativeGopDisplay::program_hardware_gated()
                        fSwapGaps);
         }
         // The first regions, with the layer's own rectangles beside them (what WindowServer means by them is read from these lines).
-        if (fDamageMode && (valid || fDirtyLogs < 2) && fDirtyLogs < 12) {
+        if (!isExternal() && (valid || fDirtyLogs < 2) && fDirtyLogs < 12) {
             fDirtyLogs++;
             const Rect &source = layers.geometry.source, &dest = layers.geometry.destination;
             GOPLOG("dirty region of swap %u: valid %u words %u %u %u %u -> %s %d,%d %dx%d; layer 0 source %d,%d %dx%d dest %d,%d %dx%d\n",
@@ -2287,19 +1894,15 @@ void NativeGopDisplay::program_hardware_gated()
                    layers.dirty.rect.x, layers.dirty.rect.y, layers.dirty.rect.w, layers.dirty.rect.h, source.x, source.y, source.w,
                    source.h, dest.x, dest.y, dest.w, dest.h);
         }
-        if (fDamageMode && fFrames == 99 && !fDirtyFramesAll)
+        if (!isExternal() && fFrames == 99 && !fDirtyFrames)
             GOPLOG("damage: none of WindowServer's first 100 frames named a dirty region: every frame is composed whole\n");
     }
     noteLayers(layers, swapID);
-    if (!fCursorMode) {   // native-gop-display-cursor=0: layer 1 is neither drawn nor held
-        layers.mask &= ~2u;
-        layers.surface[1] = nullptr;
-    }
     findGpu();
     gopcompose::LayerChange change;
     Job job = fPipe.swapJob(layers, fFlipMode, &change);
-    if (fRefreshPolicy == gopcompose::kRefreshOff)
-        fPipe.refreshLeft = 0;
+    if (isExternal())
+        fPipe.refreshLeft = 0;   // nothing of it is copied
     erhaiTrace(fTrace, kErhaiTraceSwapProgram, swapID, 0, uint32_t(job.content));
     for (const void *surface : change.taken)   // the layers' own references
         if (surface)
@@ -2309,48 +1912,31 @@ void NativeGopDisplay::program_hardware_gated()
             PE_initialize_console(nullptr, kPEDisableScreen);
             uint64_t ns = 0;
             absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-            fFirstFrameMs = ns / 1000000ull;
-            GOPLOG("first frame (swap %u); boot console released from the screen (at %llu ms)\n", swapID, fFirstFrameMs);
+            GOPLOG("first frame (swap %u); boot console released from the screen (at %llu ms)\n", swapID, ns / 1000000ull);
         }
         setProperty("frames-selected", fFrames, 64); // Selection only; presentation is counted by runJob.
-        uint64_t now = mach_absolute_time(), second = 0;
-        fLastFrameTime = now;
-        absolutetime_to_nanoseconds(now - fSecondStart, &second);
-        if (second >= 1000000000) {
-            if (fSecondFrames > fPeakFps)
-                fPeakFps = fSecondFrames;
-            fSecondStart = now;
-            fSecondFrames = 0;
-        }
-        fSecondFrames++;
     }
     // The job and the completion rule in one step under the lock: the copy thread cannot take a job that reads a surface this swap
     // releases between the check and the offer (the offer merges such a job into this one, which reads only what stays on screen).
     retainJob(job);
     IOLockLock(fCopyLock);
-    const gopcompose::Admission admission = gopcompose::admitSwap(fSlot, fBusy, job, change, fDefer);
+    const gopcompose::Admission admission = gopcompose::admitSwap(fSlot, fBusy, job, change);
     const uint64_t waitSerial = admission.waitSerial > fInFlight.lastSerial() ? admission.waitSerial : fInFlight.lastSerial();
     const bool wait = fInFlight.mustWait(waitSerial, fDoneSerial);
     if (wait && fInFlight.empty())
         fWaitSerial = waitSerial;
     if (wait && admission.abortBusy)   // the refresh in the way stops at its next row
         __atomic_store_n(&fAbortSerial, fBusy.serial, __ATOMIC_RELEASE);
-    if (admission.hadJob) {
-        if (admission.offer == gopcompose::Offer::Taken)
-            fCopyRequestTime = mach_absolute_time();
+    if (admission.hadJob)
         IOLockWakeup(fCopyLock, &fSlot, true);
-    }
     IOLockUnlock(fCopyLock);
-    if (admission.hadJob && admission.offer == gopcompose::Offer::Merged) {
-        if (!admission.displaced.refresh)
-            fCopiesSkipped++;   // a swap's job the copy thread had no time for: this newer state replaces it
+    if (admission.hadJob && admission.offer == gopcompose::Offer::Merged)
         releaseJob(admission.displaced);
-    }
     for (const void *released : change.released)   // still held by any job that reads them
         if (released)
             reinterpret_cast<const OSObject *>(released)->release();
     if (wait) {
-        fInFlight.push({swap, swapID, waitSerial, mach_absolute_time(), job.kind == Job::kCursor && !job.ordered});
+        fInFlight.push({swap, swapID, waitSerial, job.kind == Job::kCursor && !job.ordered});
         __atomic_store_n(&fInFlightCount, fInFlight.count, __ATOMIC_RELEASE);
         fPipe.pending = true;
         at<IOMFBSwapIORequest *>(this, kCurrentSwap) = nullptr;
@@ -2423,7 +2009,7 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
     }
     if (!keepBase && !surface) {
         request->cursor.op = kSm8750DpuCursorHide;
-    } else if (fHwCursor && pointer && !pointer->onPanel.empty()) {
+    } else if (pointer && !pointer->onPanel.empty()) {
         auto &c = request->cursor;
         const gopcompose::Overlay &o = pointer->overlay;
         c.op = kSm8750DpuCursorShow;
@@ -2447,7 +2033,7 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         c.glyphY = o.glyph.y;
         c.glyphW = o.glyph.w;
         c.glyphH = o.glyph.h;
-    } else if (fHwCursor) {
+    } else {
         request->cursor.op = kSm8750DpuCursorHide;
     }
     void *handoff = producerComplete ? reinterpret_cast<void *>(kSm8750DpuFlipProducerComplete) : nullptr;
@@ -2491,12 +2077,6 @@ bool NativeGopDisplay::completeInFlight()
         if (!popped)
             break;
         completed = true;
-        uint64_t waited = 0;
-        absolutetime_to_nanoseconds(mach_absolute_time() - e.start, &waited);
-        fDeferred++;
-        fDeferNs += waited;
-        if (waited > fDeferMaxNs)
-            fDeferMaxNs = waited;
         fPendingRelbufAbs = __atomic_load_n(&fLastLatchAbs, __ATOMIC_ACQUIRE);
         at<IOMFBSwapIORequest *>(this, kCurrentSwap) = e.swap;
         swap_complete_gated();
@@ -2534,8 +2114,6 @@ void NativeGopDisplay::queueRefresh(const Job &job)
     Job displaced;
     IOLockLock(fCopyLock);
     const gopcompose::Offer result = gopcompose::offer(fSlot, job, &displaced);
-    if (result == gopcompose::Offer::Taken)
-        fCopyRequestTime = mach_absolute_time();
     if (result != gopcompose::Offer::Dropped)
         IOLockWakeup(fCopyLock, &fSlot, true);
     IOLockUnlock(fCopyLock);
@@ -2593,39 +2171,33 @@ void NativeGopDisplay::noteLayers(const gopcompose::SwapLayers &swap, uint32_t s
         else if (layer == 1)
             GOPLOG("layer 1: %ux%u '%s' at (%d, %d) (swap %u): the cursor, %s\n", kind.width, kind.height, code, swap.cursor.destination.x,
                    swap.cursor.destination.y, swapID,
-                   !fCursorMode ? "not drawn (native-gop-display-cursor=0)"
-                   : kind.format != gopcompose::kFormatBGRA ? "not drawn (only 'BGRA' is blended)"
-                                                            : "blended over the frame at that origin (premultiplied alpha)");
+                   kind.format != gopcompose::kFormatBGRA ? "not drawn (only 'BGRA' is blended)"
+                                                          : "blended over the frame at that origin (premultiplied alpha)");
         else
             GOPLOG("layer %u: %ux%u '%s' (swap %u): not composed (no position is known for layers 2 and 3)\n", layer, kind.width,
                    kind.height, code, swapID);
     }
 }
 
-static void invalidateRows(const gopcompose::RowSource &source, int64_t x0, int64_t x1, int64_t y0, int64_t y1);
-
-// Layer 1 for a job (the copy thread): its glyph rectangle (IOSurface's origin and extents; the whole surface with
-// native-gop-display-cursor=2 or when the words are not consistent) where WindowServer puts it, at the size it gives it. Nothing on the
-// panel: no cursor, the cursor off, not 'BGRA'.
+// Layer 1 for a job (the copy thread): its glyph rectangle (IOSurface's origin and extents; the whole surface when the words
+// are not consistent) where WindowServer puts it, at the size it gives it. Nothing on the panel: no cursor, not 'BGRA'.
 NativeGopDisplay::Pointer NativeGopDisplay::pointerOf(const Job &job)
 {
     Pointer p;
     IOSurface *surface = static_cast<IOSurface *>(const_cast<void *>(job.overlay));
-    if (!surface || !fCursorMode)
+    if (!surface)
         return p;
     const uint64_t width = ioSurfaceWidth(surface), height = ioSurfaceHeight(surface);
     if (ioSurfacePixelFormat(surface) != gopcompose::kFormatBGRA || !width || !height || width > 16384 || height > 16384)
         return p;
-    IOSurfaceOriginAndExtents extents = {};
-    if (fCursorMode == 1)
-        extents = ioSurfaceOriginAndExtents(surface);
+    const IOSurfaceOriginAndExtents extents = ioSurfaceOriginAndExtents(surface);
     const auto geometry = gopscale::cursorGeometry(job.cursor, uint32_t(width), uint32_t(height));
     gopcompose::Overlay &o = p.overlay;
     p.surface = surface;
     o.visible = true;
     o.x = geometry.destination.x - geometry.source.x;
     o.y = geometry.destination.y - geometry.source.y;
-    o.glyph = gopcompose::glyphRect(uint32_t(width), uint32_t(height), fCursorMode == 1 ? extents.words : nullptr);
+    o.glyph = gopcompose::glyphRect(uint32_t(width), uint32_t(height), extents.words);
     gopcompose::hotSpot(extents.words, &o.hotX, &o.hotY);
     const Rect glyph = o.glyph;
     if (!gopscale::sameSize(geometry))
@@ -2651,8 +2223,7 @@ void NativeGopDisplay::scalePointer(Pointer &p, const gopcompose::BaseGeometry &
 {
     const Rect part = gopscale::scaledGlyph(p.overlay.glyph, geometry);
     gopcompose::RowSource rows;
-    Mapped map = {};
-    if (part.empty() || uint32_t(part.w) > kPointerMax || uint32_t(part.h) > kPointerMax || !openSource(p.surface, &rows, &map, false))
+    if (part.empty() || uint32_t(part.w) > kPointerMax || uint32_t(part.h) > kPointerMax || !openSource(p.surface, &rows, false))
         return;
     IOBufferMemoryDescriptor *&buffer = fPointers[fPointerNext];
     if (!buffer)
@@ -2661,12 +2232,6 @@ void NativeGopDisplay::scalePointer(Pointer &p, const gopcompose::BaseGeometry &
     auto *scratch = buffer ? static_cast<uint32_t *>(IOMalloc(scratchBytes)) : nullptr;
     if (!scratch)
         return;
-    if (map.cached) {
-        const auto first = gopscale::axis(part.y, 0, geometry.destination.h, geometry.source.y, geometry.source.h);
-        const auto last = gopscale::axis(int32_t(part.bottom() - 1), 0, geometry.destination.h, geometry.source.y, geometry.source.h);
-        invalidateRows(rows, 0, rows.width, first.lo, int64_t(last.hi) + 1);
-        __asm__ volatile("dsb sy" ::: "memory");
-    }
     gopscale::scaleGlyph(static_cast<uint32_t *>(buffer->getBytesNoCopy()), kPointerMax, part, p.overlay.glyph, rows, geometry, scratch);
     IOFree(scratch, scratchBytes);
     fPointerNext = (fPointerNext + 1) % kPointerBuffers;
@@ -2686,9 +2251,8 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
         return flipExternal(job, finished, covered, flipped);
     if (job.kind == Job::kFull && !job.refresh)
         fFrameCovered = covered;
-    switch (gopcompose::verdict(job, finished, fRefreshPolicy, fFrameCovered)) {
+    switch (gopcompose::verdict(job, finished, fFrameCovered)) {
     case gopcompose::Verdict::NotNeeded:
-        fRefreshSkipped++;   // the GPU had finished the frame before its copy read it; the last refresh still runs
         return;
     case gopcompose::Verdict::Unfinished: { // the previous composition stays on the panel; the ticks retry (swap_begin_gated)
         ++fUnfinishedTotal;
@@ -2696,7 +2260,6 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
         bool bootBack = false, preserved = false;
         if (!job.refresh) {
             fPanel.current = false;   // the next job composes the whole panel
-            fUnfinishedJobs++;
             const Rect whole = gopcompose::panelRect(uint32_t(fVideo.v_width), uint32_t(fVideo.v_height));
             const gopcompose::UnfinishedBootBack fallback =
                 gopcompose::unfinishedBootBack(fPanel, job.refresh, fFlippedSurface, fFlippedGeometry, whole);
@@ -2738,16 +2301,15 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
     // when the periodic whole composition is due.
     const uint64_t jobStart = mach_absolute_time();
     bool fullDue = false;
-    if (fDamageFullS && fLastFullCompose) {
+    if (fLastFullCompose) {
         uint64_t period = 0;
-        nanoseconds_to_absolutetime(uint64_t(fDamageFullS) * 1000000000ull, &period);
+        nanoseconds_to_absolutetime(kWholeSeconds * 1000000000ull, &period);
         fullDue = jobStart - fLastFullCompose >= period;
     }
     const bool frameCovered = job.refresh ? fFrameCovered : covered;
     gopcompose::Plan plan = gopscale::plan(fPanel, job, geometry, onPanel, whole, scaled, fFlipMode,
                                            __atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE),
-                                           gopcompose::damageAllowed(fDamageMode && !fDamageAuditOff, frameCovered, fullDue),
-                                           fHwCursor);
+                                           gopcompose::damageAllowed(!fDamageAuditOff, frameCovered, fullDue));
     Sm8750DpuFlipRequest request{};
     request.result = kSm8750DpuFlipPaused;   // until it is offered
     bool copied = false, latched = false;
@@ -2761,23 +2323,14 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
         if (flipOk) {
             *flipped = true;
             latched = request.latched != 0;
-            fFlips++;
             if (!plan.cursorOnlyFlip) {
                 setFlippedSurface(base, geometry);
                 if (scaled)
                     setProperty("frames-dpu-scaled", ++fHardwareScaledFrames, 64);
-            } else {
-                fCursorJobs++;
             }
         } else if (scaled && !plan.cursorOnlyFlip) {
             setProperty("hardware-scale-refusals", ++fHardwareScaleRefusals, 64);
         }
-    }
-    if (fDamageMode && !*flipped && job.kind == Job::kFull && !job.refresh) {   // why a frame was composed whole, or that none of it was
-        if (plan.full)
-            ++*(job.frameAll ? &fWholeNoRegion : !frameCovered ? &fWholeUncovered : fullDue ? &fWholePeriodic : &fWholeOther);
-        else if (plan.damage && !plan.count)
-            fDamageNothing++;
     }
     if (!*flipped && plan.count && base && compressed(base)) {   // not to be copied: the frame before stays
         fPanel.current = false;
@@ -2785,7 +2338,6 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
         return;
     }
     if (!*flipped && plan.count && compose(plan, job, base, pointer, &copied)) {   // a refresh a swap cut short
-        fRefreshAborts++;
         gopcompose::abortedJob(fPanel, plan, onPanel);
         return;
     }
@@ -2806,16 +2358,6 @@ void NativeGopDisplay::runJob(const Job &job, bool finished, bool covered, uint3
             if (!dpuFlip(nullptr, &request)) return;
             setFlippedSurface(nullptr, {});
         }
-        if (job.flip && (plan.full || plan.damage) && !job.refresh) {
-            fFlipCopies++;
-            if (plan.cursorForced && !fCursorForced++)
-                GOPLOG("flip mode: a cursor is on the panel: frames are composed into the boot framebuffer (the DPU has no cursor "
-                       "pipe yet); flips resume once it hides\n");
-        }
-    }
-    if (!onPanel.empty()) {
-        fCursorX = pointer.overlay.x;
-        fCursorY = pointer.overlay.y;
     }
     if (*flipped || (plan.count && plan.full))   // the panel shows the whole current state again
         __atomic_store_n(&fUnfinished, false, __ATOMIC_RELEASE);
@@ -2864,7 +2406,6 @@ void NativeGopDisplay::flipExternal(const Job &job, bool finished, bool covered,
                                                        mode.width, mode.height)
                                    : gopcompose::BaseGeometry{};
         if (dpuFlip(base, &request, covered, &geometry, job.kind == Job::kCursor, &pointer)) {
-            fFlips++;
             if (request.latched)
                 countShown(job, true, request.latchTimeAbs);
         }
@@ -2912,7 +2453,7 @@ IOReturn NativeGopDisplay::waitGpu(Job &job, uint32_t *fence)
     GpuFrame frame = {{job.base, job.overlay}, job.refresh ? start : UINT64_MAX,
                       timed ? goprefresh::fenceDeadlineAbs(start, __atomic_load_n(&fVsyncAbs, __ATOMIC_ACQUIRE), period, marginAbs) : 0,
                       period, 0, 0};
-    const bool moveCursor = !job.refresh && !job.ordered && !isExternal() && fHwCursor && fPanel.flipped;
+    const bool moveCursor = !job.refresh && !job.ordered && !isExternal() && fPanel.flipped;
     IOReturn status;
     for (;;) {
         // A mode change can finish during the wait. Only the cursor follows the new rate, the GPU still sees the original target.
@@ -2930,16 +2471,6 @@ IOReturn NativeGopDisplay::waitGpu(Job &job, uint32_t *fence)
     if (timed)
         __atomic_store_n(&gFrameTimed, false, __ATOMIC_RELEASE);
     *fence = frame.fence;
-    if (frame.done > start) {
-        uint64_t waited = 0;
-        absolutetime_to_nanoseconds(mach_absolute_time() - start, &waited);
-        fGpuWaits++;
-        fGpuWaitNs += waited;
-        if (waited > fGpuWaitMaxNs)
-            fGpuWaitMaxNs = waited;
-    }
-    if (status == kIOReturnTimeout)
-        fGpuUnfinished++;
     return status;
 }
 
@@ -2965,13 +2496,7 @@ void NativeGopDisplay::showCursor(Job &job)
     Sm8750DpuFlipRequest request{};
     if (!dpuFlip(nullptr, &request, true, nullptr, true, &pointer))
         return;
-    fFlips++;
-    fCursorJobs++;
     fPanel.cursor = pointer.onPanel;
-    if (!pointer.onPanel.empty()) {
-        fCursorX = pointer.overlay.x;
-        fCursorY = pointer.overlay.y;
-    }
     job.overlayChanged = false;
     if (request.latched)
         presented(job.newestContent(), true, 4u, request.latchTimeAbs);
@@ -3013,22 +2538,7 @@ void NativeGopDisplay::copyLoop()
             IOLockSleep(fCopyLock, &fSlot, THREAD_UNINT);
             continue;
         }
-        uint64_t waited = 0;
-        absolutetime_to_nanoseconds(mach_absolute_time() - fCopyRequestTime, &waited);
         IOLockUnlock(fCopyLock);
-        if (waited > 20000000) {
-            fWakeLate++;
-            if (waited > fWakeMaxNs)
-                fWakeMaxNs = waited;
-        }
-        if (fCopyAB) {   // native-gop-display-copy-ab: the read mode the work loop asked for, from this job on
-            const uint32_t wanted = __atomic_load_n(&fCopyModeWanted, __ATOMIC_ACQUIRE);
-            if (wanted != fCopyMode) {
-                releaseSurfaceMaps();
-                fCopyMode = wanted;
-                fAbSwitches++;
-            }
-        }
         uint32_t fence = 0;
         const IOReturn gpu = waitGpu(job, &fence);
         const bool finished = gpu != kIOReturnTimeout, covered = gpu == kIOReturnSuccess;
@@ -3060,14 +2570,13 @@ void NativeGopDisplay::copyLoop()
     IOLockUnlock(fCopyLock);
 }
 
-// The kernel address of a surface's memory, mapped once for the next jobs. *cached: the mapping is cacheable (copy mode bit 1).
-const uint8_t *NativeGopDisplay::surfaceBytes(IOSurface *surface, IOMemoryDescriptor *memory, bool *cached)
+// The kernel address of a surface's memory, mapped once for the next jobs.
+const uint8_t *NativeGopDisplay::surfaceBytes(IOSurface *surface, IOMemoryDescriptor *memory)
 {
     SurfaceMap *slot = &fSurfaceMaps[0];
     for (SurfaceMap &entry : fSurfaceMaps) {
         if (entry.surface == surface && entry.map->getMemoryDescriptor() == memory) {
             entry.used = ++fSurfaceMapClock;
-            *cached = (entry.map->getMapOptions() & kIOMapCacheMask) == kIOMapCopybackCache;
             return reinterpret_cast<const uint8_t *>(entry.map->getVirtualAddress());
         }
         if (entry.used < slot->used)
@@ -3076,44 +2585,29 @@ const uint8_t *NativeGopDisplay::surfaceBytes(IOSurface *surface, IOMemoryDescri
     if (slot->surface)
         dropSurfaceMap(*slot);
     // The memory's own direction, read-only only when that is refused (Sm8750DpuFlipClient.h, sm8750PrepareSurface): another holder
-    // that prepared it read-only first (Sm8750Dpu's window before 2026-11-15) makes XNU refuse a prepare that may write.
+    // that prepared it read-only first makes XNU refuse a prepare that may write.
     const Sm8750Prepared how = sm8750PrepareSurface(
         [memory](bool readOnly) { return memory->prepare(readOnly ? kIODirectionOut : kIODirectionNone) == kIOReturnSuccess; });
-    if (how == sm8750PrepareNone) {
-        fMapFailures++;
+    if (how == sm8750PrepareNone)
         return nullptr;
-    }
     if (how == sm8750PrepareReadOnly && fReadOnlyPrepares++ < 4)
         GOPLOG("a %llux%llu surface's memory is prepared read-only by another holder: read through a read-only prepare (%llu so far)\n",
               ioSurfaceWidth(surface), ioSurfaceHeight(surface), fReadOnlyPrepares);
-    IOMemoryMap *map = nullptr;
-    if (fCopyMode & kCopyCachedRead) {   // native-gop-display-copy bit 1: cacheable, invalidated before each read (compose)
-        map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
-        if (!map && !fCachedMapRefused) {
-            fCachedMapRefused = true;
-            GOPLOG("a cacheable mapping of a %llux%llu surface was refused: it is read uncached\n", ioSurfaceWidth(surface),
-                  ioSurfaceHeight(surface));
-        }
-    }
-    if (!map)
-        map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly);
+    IOMemoryMap *map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly);
     if (!map) {
         memory->complete();
-        fMapFailures++;
         return nullptr;
     }
     reinterpret_cast<OSObject *>(surface)->retain();
     *slot = {surface, map, ++fSurfaceMapClock};
-    *cached = (map->getMapOptions() & kIOMapCacheMask) == kIOMapCopybackCache;
     return reinterpret_cast<const uint8_t *>(map->getVirtualAddress());
 }
 
-// Copy mode bit 1: before a cacheable read of memory others write (the GPU through the SMMU, not snooping the CPU's caches), every
-// cache line of the range is cleaned and invalidated to the point of coherency by VA (DC CIVAC: a read-permission operation, so a
-// read-only mapping takes it; this kernel is not built IO-coherent, so IOKit's incoherent-IO flush would be a set/way flush of the
-// whole cache above its bulk size). Lines this alias never dirtied are only dropped; the next loads fetch what memory holds. It runs
-// after the job's fence wait, over exactly the rows (or row spans) the job reads; one barrier after the last range.
-static void invalidateForRead(const uint8_t *start, uint64_t length, bool barrier = true)
+// Before a cacheable read of memory others write (the GPU through the SMMU, not snooping the CPU's caches), every cache line of the
+// range is cleaned and invalidated to the point of coherency by VA (DC CIVAC: a read-permission operation, so a read-only mapping takes
+// it; this kernel is not built IO-coherent, so IOKit's incoherent-IO flush would be a set/way flush of the whole cache above its bulk
+// size). Lines this alias never dirtied are only dropped; the next loads fetch what memory holds.
+static void invalidateForRead(const uint8_t *start, uint64_t length)
 {
     uint64_t ctr;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
@@ -3121,8 +2615,7 @@ static void invalidateForRead(const uint8_t *start, uint64_t length, bool barrie
     const uintptr_t end = reinterpret_cast<uintptr_t>(start) + length;
     for (uintptr_t p = reinterpret_cast<uintptr_t>(start) & ~(line - 1); p < end; p += line)
         __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
-    if (barrier)
-        __asm__ volatile("dsb sy" ::: "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 
 struct GopShotRead {
@@ -3211,8 +2704,6 @@ int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryM
 // While held no swap completes, so WindowServer does not draw again into the frame being read (GopCompose.h, InFlight::readers).
 void NativeGopDisplay::holdFrame(bool hold)
 {
-    if (!fJobDone)   // no deferred completions
-        return;
     IOLockLock(fCopyLock);
     fInFlight.readers += hold ? 1 : -1;
     IOLockUnlock(fCopyLock);
@@ -3272,25 +2763,6 @@ void NativeGopDisplay::registerShot()
     fShotOid.oid_version = SYSCTL_OID_VERSION;
     sysctl_register_oid(&fShotOid);
     fShotRegistered = true;
-}
-
-// The rows [y0, y1) and columns [x0, x1) of a source (its own coordinates, clipped to it) that a composition reads.
-static void invalidateRows(const gopcompose::RowSource &source, int64_t x0, int64_t x1, int64_t y0, int64_t y1)
-{
-    x0 = gopcompose::max64(x0, 0);
-    y0 = gopcompose::max64(y0, 0);
-    x1 = gopcompose::min64(x1, source.width);
-    y1 = gopcompose::min64(y1, source.height);
-    if (x1 <= x0 || y1 <= y0)
-        return;
-    const unsigned pixelBytes = gopcompose::bytesPerPixel(source.format);
-    if (x0 == 0 && uint64_t(x1) == source.width) {   // whole rows: one range
-        invalidateForRead(source.bytes + uint64_t(y0) * source.rowBytes,
-                          uint64_t(y1 - y0 - 1) * source.rowBytes + uint64_t(x1) * pixelBytes, false);
-        return;
-    }
-    for (int64_t y = y0; y < y1; y++)
-        invalidateForRead(source.bytes + uint64_t(y) * source.rowBytes + uint64_t(x0) * pixelBytes, uint64_t(x1 - x0) * pixelBytes, false);
 }
 
 void NativeGopDisplay::stopCopies()
@@ -3358,7 +2830,7 @@ bool NativeGopDisplay::ensureBuffers()
 
 // A surface opened for one job: mapped (kept for the next jobs), prepared, its rows checked against its memory. base: layer 0 ('BGRA',
 // 'RGhA', or 'b3a8''s colour plane), else layer 1 ('BGRA').
-bool NativeGopDisplay::openSource(IOSurface *surface, gopcompose::RowSource *source, Mapped *mapped, bool base)
+bool NativeGopDisplay::openSource(IOSurface *surface, gopcompose::RowSource *source, bool base)
 {
     const uint64_t width = ioSurfaceWidth(surface), height = ioSurfaceHeight(surface);
     uint64_t rowBytes = ioSurfaceBytesPerRow(surface), offset = ioSurfaceBaseOffset(surface);
@@ -3389,14 +2861,12 @@ bool NativeGopDisplay::openSource(IOSurface *surface, gopcompose::RowSource *sou
                   width, height, format, rowBytes, offset, memory ? static_cast<uint64_t>(memory->getLength()) : 0ull);
         return false;
     }
-    bool cached = false;
-    const uint8_t *bytes = surfaceBytes(surface, memory, &cached);   // mapped and prepared once, kept for the next jobs
+    const uint8_t *bytes = surfaceBytes(surface, memory);   // mapped and prepared once, kept for the next jobs
     if (!bytes) {
         GOPLOG("cannot map a %llux%llu surface\n", width, height);
         return false;
     }
     *source = {bytes + offset, rowBytes, static_cast<uint32_t>(width), static_cast<uint32_t>(height), readFormat};
-    *mapped = {memory, cached};
     return true;
 }
 
@@ -3413,7 +2883,6 @@ struct NativeGopDisplay::BandJob {   // what the bands of one job share: compose
 struct NativeGopDisplay::Band {
     BandJob *shared;
     Rect rect;
-    uint64_t readNs, convertNs, writeNs;
     bool aborted;
 };
 
@@ -3458,7 +2927,6 @@ void NativeGopDisplay::composeBand(Band *band)
         band->aborted = true;
         return;
     }
-    uint64_t mark = mach_absolute_time();
     for (int32_t y = r.y; y < r.bottom(); y++) {
         if (r.empty()) break;
         if (job.refresh && __atomic_load_n(&fAbortSerial, __ATOMIC_ACQUIRE) == job.serial) {
@@ -3470,26 +2938,11 @@ void NativeGopDisplay::composeBand(Band *band)
             gopscale::row(line, scratch, y, r.x, static_cast<int32_t>(r.right()), base, geometry, xmap, scaleCache, *fTables);
         else
             count = gopcompose::readBaseSpan(line, scratch, y, r.x, static_cast<int32_t>(r.right()), haveBase ? &base : nullptr);
-        uint64_t now = mach_absolute_time(), ns = 0;
-        absolutetime_to_nanoseconds(now - mark, &ns);
-        band->readNs += ns;
-        mark = now;
         if (!scaled)
             gopcompose::convertBaseSpan(line, scratch, r.x, static_cast<int32_t>(r.right()), count, haveBase ? &base : nullptr, *fTables);
         if (haveCursor)
             gopcompose::blendOverlayRow(line, overlayScratch, y, r.x, static_cast<int32_t>(r.right()), &cursor, o, onPanel);
-        // Sampling is done once the bands have joined, from the complete scanout row below.
-        // A worker's private line contains only its own rectangle; sampling the full panel here
-        // counted the untouched part as black (and raced on the shared thumbnail buffers).
-        now = mach_absolute_time();
-        absolutetime_to_nanoseconds(now - mark, &ns);
-        band->convertNs += ns;
-        mark = now;
         memcpy(fScanout + uint64_t(y) * fVideo.v_rowBytes + uint64_t(r.x) * 4, line + r.x, static_cast<size_t>(r.w) * 4);
-        now = mach_absolute_time();
-        absolutetime_to_nanoseconds(now - mark, &ns);
-        band->writeNs += ns;
-        mark = now;
     }
     // Each worker drains its own WC stores before announcing completion to the copy thread.
     __asm__ volatile("dsb sy" ::: "memory");
@@ -3514,9 +2967,8 @@ void NativeGopDisplay::copyBandThreadMain(void *arg, wait_result_t)
 }
 
 // A plan's rectangles into the boot framebuffer (the copy thread): per row, layer 0's part read in one run and converted (black where
-// it has no pixel), layer 1's glyph blended over it, the row written at once (the framebuffer is write-combined). A plan for the whole
-// panel is a frame: its time, statistics and thumbnail are the periodic line's; a cursor plan redraws the cursor's old and new
-// rectangles only (the cursor line's time). A refresh stops at the next row when a swap asks (fAbortSerial): true then.
+// it has no pixel), layer 1's glyph blended over it, the row written at once (the framebuffer is write-combined). A refresh stops at the
+// next row when a swap asks (fAbortSerial): true then.
 bool NativeGopDisplay::compose(const gopcompose::Plan &plan, const Job &job, IOSurface *base, const Pointer &pointer, bool *copied)
 {
     const gopcompose::Overlay &o = pointer.overlay;
@@ -3524,99 +2976,26 @@ bool NativeGopDisplay::compose(const gopcompose::Plan &plan, const Job &job, IOS
     *copied = false;
     if (!fScanout || !plan.count || !ensureBuffers())
         return true;
-    const bool full = plan.full, refresh = job.refresh;
-    uint64_t partialLaps = 0;
-    uint64_t &prepareNs = full ? fPrepareNs : partialLaps, &readNs = full ? fReadNs : partialLaps;
-    uint64_t &convertNs = full ? fConvertNs : partialLaps, &writeNs = full ? fWriteNs : partialLaps;
-    const uint64_t abReadBefore = readNs;   // copy-ab: this copy's own read time
     const uint64_t began = mach_absolute_time();
-    uint64_t mark = began, now;
-    auto lap = [&](uint64_t &total) {
-        now = mach_absolute_time();
-        uint64_t ns;
-        absolutetime_to_nanoseconds(now - mark, &ns);
-        total += ns;
-        mark = now;
-    };
-    const bool first = full && !refresh && base && !fCopies && fSurfaceFormat == 0;
+    const bool first = plan.full && !job.refresh && base && fSurfaceFormat == 0;
     gopcompose::RowSource baseRows, cursorRows;
-    Mapped baseMap = {}, cursorMap = {};
-    const bool haveBase = base && openSource(base, &baseRows, &baseMap, true);
+    const bool haveBase = base && openSource(base, &baseRows, true);
     bool haveCursor = !onPanel.empty();
     if (haveCursor && pointer.scaled)
         cursorRows = {static_cast<const uint8_t *>(pointer.scaled->getBytesNoCopy()), kPointerMax * 4, uint32_t(o.glyph.w),
                       uint32_t(o.glyph.h), gopcompose::kFormatBGRA};
-    else if (haveCursor && !openSource(pointer.surface, &cursorRows, &cursorMap, false))
+    else if (haveCursor && !openSource(pointer.surface, &cursorRows, false))
         return true;
     if (base && !haveBase) return true;
-    const auto geometry = gopscale::resolve(job.geometry, baseRows.width, baseRows.height,
-                                            uint32_t(fVideo.v_width), uint32_t(fVideo.v_height));
-    const bool scaled = haveBase && !gopscale::identity(geometry, baseRows.width, baseRows.height,
-                                                        uint32_t(fVideo.v_width), uint32_t(fVideo.v_height));
-    lap(prepareNs);
-    if (baseMap.cached || cursorMap.cached) {   // native-gop-display-copy bit 1: the rows about to be read, from memory
-        for (unsigned i = 0; i < plan.count; i++) {
-            const Rect &r = plan.rect[i];
-            if (haveBase && baseMap.cached) {
-                if (scaled) {
-                    const Rect b = gopcompose::intersect(r, geometry.destination);
-                    if (!b.empty()) {
-                        const auto xx0 = gopscale::axis(b.x, geometry.destination.x, geometry.destination.w, geometry.source.x, geometry.source.w);
-                        const auto xx1 = gopscale::axis(int32_t(b.right() - 1), geometry.destination.x, geometry.destination.w, geometry.source.x, geometry.source.w);
-                        const auto yy0 = gopscale::axis(b.y, geometry.destination.y, geometry.destination.h, geometry.source.y, geometry.source.h);
-                        const auto yy1 = gopscale::axis(int32_t(b.bottom() - 1), geometry.destination.y, geometry.destination.h, geometry.source.y, geometry.source.h);
-                        invalidateRows(baseRows, xx0.lo, int64_t(xx1.hi) + 1, yy0.lo, int64_t(yy1.hi) + 1);
-                    }
-                } else {
-                    invalidateRows(baseRows, r.x, r.right(), r.y, r.bottom());
-                }
-            }
-            const Rect c = gopcompose::intersect(r, onPanel);
-            if (haveCursor && cursorMap.cached && !c.empty())
-                invalidateRows(cursorRows, int64_t(c.x) - o.x, c.right() - o.x, int64_t(c.y) - o.y, c.bottom() - o.y);
-        }
-        __asm__ volatile("dsb sy" ::: "memory");
-        lap(fInvalidateNs);
-        fInvalidates++;
-    }
-    // Each new frame's statistics, and the thumbnail when one is due: the first new frame, then once every fThumbPeriod s, on a new
-    // frame or on the refresh swap_begin_gated asked for. Both come from every kSampleStep-th pixel of every kSampleStep-th row as
-    // written to the panel (after conversion and the cursor), so they describe what the panel shows. The sampling time is counted as
-    // conversion.
-    FrameStats stats = {};
-    bool thumb = full && fThumbPeriod && (fThumbNext ? mach_absolute_time() >= fThumbNext : !refresh);
-    if (thumb && !fThumbLuma) {
-        fThumbLuma = static_cast<uint32_t *>(IOMalloc(kThumbCols * kThumbRows * sizeof(uint32_t)));
-        fThumbCount = static_cast<uint32_t *>(IOMalloc(kThumbCols * kThumbRows * sizeof(uint32_t)));
-        if (!fThumbLuma || !fThumbCount) {
-            if (fThumbLuma)
-                IOFree(fThumbLuma, kThumbCols * kThumbRows * sizeof(uint32_t));
-            if (fThumbCount)
-                IOFree(fThumbCount, kThumbCols * kThumbRows * sizeof(uint32_t));
-            fThumbLuma = fThumbCount = nullptr;
-            fThumbPeriod = 0;
-            GOPLOG("no memory for the thumbnail; thumbnails off\n");
-            thumb = false;
-        }
-    }
-    if (thumb) {
-        bzero(fThumbLuma, kThumbCols * kThumbRows * sizeof(uint32_t));
-        bzero(fThumbCount, kThumbCols * kThumbRows * sizeof(uint32_t));
-    }
-    const bool sample = full && (!refresh || thumb);
-    const uint64_t width = fVideo.v_width, height = fVideo.v_height;
     bool aborted = false;
-    unsigned workerCount = __atomic_load_n(&gCopyThreads, __ATOMIC_ACQUIRE);
-    if (workerCount < 1 || workerCount > 6)
-        workerCount = 4;
     BandJob shared = {this, &baseRows, &cursorRows, haveBase, haveCursor, &o, &onPanel, &job, nullptr, 0};
     Band bands[16] = {};
     unsigned bandCount = 0;
     for (unsigned i = 0; i < plan.count && bandCount < 16; i++) {
         const Rect &r = plan.rect[i];
-        const unsigned count = gopcopy::sliceCount(r.y, static_cast<int32_t>(r.bottom()), workerCount);
+        const unsigned count = gopcopy::sliceCount(r.y, static_cast<int32_t>(r.bottom()), kCopyThreads);
         for (unsigned j = 0; j < count && bandCount < 16; j++) {
-            const gopcopy::RowSlice slice = gopcopy::sliceAt(r.y, static_cast<int32_t>(r.bottom()), workerCount, j);
+            const gopcopy::RowSlice slice = gopcopy::sliceAt(r.y, static_cast<int32_t>(r.bottom()), kCopyThreads, j);
             bands[bandCount].shared = &shared;
             bands[bandCount].rect = {r.x, slice.y0, r.w, slice.y1 - slice.y0};
             ++bandCount;
@@ -3649,99 +3028,26 @@ bool NativeGopDisplay::compose(const gopcompose::Plan &plan, const Job &job, IOS
         IOLockUnlock(bandLock);
         IOLockFree(bandLock);
     }
-    for (unsigned i = 0; i < bandCount; i++) {
-        readNs += bands[i].readNs;
-        convertNs += bands[i].convertNs;
-        writeNs += bands[i].writeNs;
+    for (unsigned i = 0; i < bandCount; i++)
         aborted |= bands[i].aborted;
-    }
-    if (sample && !aborted) {
-        // The workers have now written every row.  Read the completed panel rows so the
-        // statistic describes exactly what the framebuffer contains, independent of the
-        // row partition and without concurrent writes to fThumbLuma/fThumbCount.
-        __asm__ volatile("dsb sy" ::: "memory");
-        for (uint64_t y = 0; y < height; y += kSampleStep) {
-            const uint32_t *row = reinterpret_cast<const uint32_t *>(fScanout + y * fVideo.v_rowBytes);
-            sampleRow(row, nullptr, 4, y, width, height, stats, thumb);
-        }
-    }
-    if (plan.damage && !refresh && !aborted && haveBase)   // a frame from its region: what it left out must still be on the panel
-        auditDamage(plan, baseRows, baseMap.cached, onPanel);
-    if (aborted)   // no statistics, no thumbnail (it is taken again)
+    if (aborted)
         return true;
+    if (plan.damage && !job.refresh && haveBase)   // a frame from its region: what it left out must still be on the panel
+        auditDamage(plan, baseRows, onPanel);
     *copied = bandCount != 0;
-    uint64_t ns;
-    absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
-    if (plan.damage) {   // a frame (or its refresh) from its damage: the damage line's figures
-        if (refresh) {
-            fDamageRefreshes++;
-            return false;
-        }
-        fDamageCopies++;
-        fDamageNs += ns;
-        if (ns > fDamageMaxNs)
-            fDamageMaxNs = ns;
-        fDamagePixels += uint64_t(gopcompose::planArea(plan));
-        return false;
+    if (first && haveBase) {
+        uint64_t ns;
+        absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+        GOPLOG("first copy %lux%lu format %#x into the framebuffer in %llu us\n", fVideo.v_width, fVideo.v_height, baseRows.format, ns / 1000);
     }
-    if (!full) {
-        fCursorJobs++;
-        fCursorNs += ns;
-        if (ns > fCursorMaxNs)
-            fCursorMaxNs = ns;
-        return false;
-    }
-    fCopies++;
-    fCopyNs += ns;
-    if (ns > fCopyMaxNs)
-        fCopyMaxNs = ns;
-    if (fCopyAB && haveBase) {
-        const unsigned m = baseMap.cached ? 1 : 0;
-        fAbReads[m]++;
-        fAbReadNs[m] += readNs - abReadBefore;
-        fAbCopyNs[m] += ns;
-    }
-    const uint32_t format = haveBase ? baseRows.format : 0;
-    if (first && haveBase)
-        GOPLOG("first copy %llux%llu format %#x into the framebuffer in %llu us\n", width, height, format, ns / 1000);
-    if (thumb) {
-        logThumbnail(stats, width, height, format, refresh);
-        uint64_t period;
-        nanoseconds_to_absolutetime(static_cast<uint64_t>(fThumbPeriod) * 1000000000ULL, &period);
-        fThumbNext = mach_absolute_time() + period;
-        fThumbRequested = false;
-        if (fThumbLimit && ++fThumbsTaken >= fThumbLimit) {
-            fThumbPeriod = 0;
-            GOPLOG("%u thumbnails taken, no more this boot (native-gop-display-thumbs)\n", fThumbsTaken);
-        }
-    }
-    if (refresh)
-        return false;
-    const uint64_t samples = stats.samples ? stats.samples : 1;
-    fLastLitPerMille = stats.lit * 1000 / samples;
-    fLastMean = (stats.red / samples) << 16 | (stats.green / samples) << 8 | stats.blue / samples;
-    fLastCenter = stats.centre;
-    if (!fFirstLitLogged && stats.samples && fLastLitPerMille >= 500) {   // the login window (or a desktop) reached the panel
-        fFirstLitLogged = true;
-        uint64_t nowNs = 0;
-        absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
-        const uint64_t nowMs = nowNs / 1000000ull;
-        GOPLOG("first lit frame: frame %llu, %llu.%llu%% non-black, mean #%06llx, at %llu ms (%llu ms after the first frame)\n", fFrames,
-              fLastLitPerMille / 10, fLastLitPerMille % 10, fLastMean, nowMs,
-              fFirstFrameMs && nowMs >= fFirstFrameMs ? nowMs - fFirstFrameMs : 0);
-    }
-    if (haveBase && format != gopcompose::kFormatBGRA && (fFrames <= 8 || fFrames % 50 == 0))
-        GOPLOG("frame %llu: %llu of %llu sampled pixels non-black, %llu nonzero in the source, centre #%06x\n", fFrames,
-              stats.lit, stats.samples, stats.raw, stats.centre);
     return false;
 }
 
 // After a frame composed from its damage (the copy thread, its surface still prepared): kAuditPoints panel pixels outside the plan's
 // rectangles and the cursor's old and new ones (GopCompose.h auditPoints) must show what the new frame has there, since its dirty
 // region said nothing changed there. Each point's base pixel is read and converted as compose() does and compared with the boot
-// framebuffer (one uncached load each way: some 20 us for the lot; copy mode bit 1 invalidates the pixel's line first). A difference
-// sets fAuditFailedNow (runJob turns damage off).
-void NativeGopDisplay::auditDamage(const gopcompose::Plan &plan, const gopcompose::RowSource &base, bool cached, const Rect &cursorNow)
+// framebuffer (one uncached load each way: some 20 us for the lot). A difference sets fAuditFailedNow (runJob turns damage off).
+void NativeGopDisplay::auditDamage(const gopcompose::Plan &plan, const gopcompose::RowSource &base, const Rect &cursorNow)
 {
     Rect exclude[5];
     unsigned excluded = 0;
@@ -3754,9 +3060,6 @@ void NativeGopDisplay::auditDamage(const gopcompose::Plan &plan, const gopcompos
     unsigned bad = 0;
     for (unsigned i = 0; i < points.count; i++) {
         const int32_t x = points.x[i], y = points.y[i];
-        if (cached && uint32_t(x) < base.width && uint32_t(y) < base.height)   // copy mode bit 1: this pixel from memory, as the rows were
-            invalidateForRead(base.bytes + uint64_t(y) * base.rowBytes + uint64_t(x) * gopcompose::bytesPerPixel(base.format),
-                              gopcompose::bytesPerPixel(base.format));
         const uint32_t count = gopcompose::readBaseSpan(fLine, fRow, y, x, x + 1, &base);
         gopcompose::convertBaseSpan(fLine, fRow, x, x + 1, count, &base, *fTables);
         const uint32_t wanted = fLine[x];
@@ -3768,67 +3071,10 @@ void NativeGopDisplay::auditDamage(const gopcompose::Plan &plan, const gopcompos
             fAuditWanted = wanted;
         }
     }
-    fAuditSamples += points.count;
-    fAuditMismatches += bad;
     if (bad) {
         fAuditFailedNow = true;
         fAuditBad = bad;
         fAuditCount = points.count;
-    }
-}
-
-// One sampled row (every kSampleStep-th pixel of LINE, 0xAARRGGBB as written to the panel) into STATS, and into the thumbnail's cells.
-// SOURCE, when given, is the row before conversion (PIXELBYTES a pixel), for the count of nonzero source pixels; else LINE's own.
-void NativeGopDisplay::sampleRow(const uint32_t *line, const uint8_t *source, unsigned pixelBytes, uint64_t y, uint64_t width,
-                                 uint64_t height, FrameStats &stats, bool thumb)
-{
-    const uint64_t centreY = height / 2 / kSampleStep * kSampleStep, centreX = width / 2 / kSampleStep * kSampleStep;
-    const uint64_t cellRow = y * kThumbRows / height;
-    for (uint64_t x = 0; x < width; x += kSampleStep) {
-        const uint32_t pixel = line[x];
-        const uint32_t red = pixel >> 16 & 255, green = pixel >> 8 & 255, blue = pixel & 255;
-        stats.samples++;
-        stats.red += red;
-        stats.green += green;
-        stats.blue += blue;
-        const uint32_t brightest = red > green ? (red > blue ? red : blue) : (green > blue ? green : blue);
-        stats.lit += brightest > 8;   // "non-black": any channel above 8 of 255
-        if (source)
-            stats.raw += pixelBytes == 8 ? *reinterpret_cast<const uint64_t *>(source + x * 8) != 0
-                                         : *reinterpret_cast<const uint32_t *>(source + x * 4) != 0;
-        else
-            stats.raw += (pixel & 0xffffff) != 0;
-        if (y == centreY && x == centreX)
-            stats.centre = pixel & 0xffffff;
-        if (thumb) {
-            const uint64_t cell = cellRow * kThumbCols + x * kThumbCols / width;
-            fThumbLuma[cell] += (54 * red + 183 * green + 19 * blue) >> 8;   // Rec. 709 luma weights, sum 256
-            fThumbCount[cell]++;
-        }
-    }
-}
-
-// The thumbnail: a header with what the frame is, then kThumbRows lines of kThumbCols characters, each cell's mean luma (0..255) as
-// one of " .:-=+*#%@" (dark to bright), as composed: the cursor is in it (since 2026-11-12).
-void NativeGopDisplay::logThumbnail(const FrameStats &stats, uint64_t width, uint64_t height, uint32_t format, bool refresh)
-{
-    static const char kRamp[] = " .:-=+*#%@";
-    const uint64_t samples = stats.samples ? stats.samples : 1, perMille = stats.lit * 1000 / samples;
-    const uint64_t mean = (stats.red / samples) << 16 | (stats.green / samples) << 8 | stats.blue / samples;
-    const char code[5] = {static_cast<char>(format >> 24), static_cast<char>(format >> 16), static_cast<char>(format >> 8),
-                          static_cast<char>(format), 0};
-    GOPLOG("thumb frame %llu%s: %llux%llu '%s', %llu.%llu%% non-black, mean #%06llx, centre #%06x, %ux%u cells of "
-          "%llux%llu px, ramp \" .:-=+*#%%@\"\n", fFrames, refresh ? " (screen unchanged)" : "", width, height, code, perMille / 10,
-          perMille % 10, mean, stats.centre, kThumbCols, kThumbRows, width / kThumbCols, height / kThumbRows);
-    char text[kThumbCols + 1];
-    for (unsigned row = 0; row < kThumbRows; row++) {
-        for (unsigned column = 0; column < kThumbCols; column++) {
-            const unsigned cell = row * kThumbCols + column;
-            const uint32_t luma = fThumbCount[cell] ? fThumbLuma[cell] / fThumbCount[cell] : 0;
-            text[column] = kRamp[luma * 10 / 256];
-        }
-        text[kThumbCols] = 0;
-        GOPLOG("thumb %02u |%s|\n", row, text);
     }
 }
 
@@ -4009,8 +3255,8 @@ bool NativeGopDisplay::createDisplayAttributes()
             break;
         }
         for (unsigned i = 0; i < 4; ++i) {
-            const uint32_t pw = i == 0 ? source.width : (i == 1 && fHwCursor) ? 512u : 0u;
-            const uint32_t ph = i == 0 ? source.height : (i == 1 && fHwCursor) ? 512u : 0u;
+            const uint32_t pw = i == 0 ? source.width : (i == 1 && fFlipMode) ? 512u : 0u;
+            const uint32_t ph = i == 0 ? source.height : (i == 1 && fFlipMode) ? 512u : 0u;
             OSNumber *w = OSNumber::withNumber(pw, 32);
             OSNumber *h = OSNumber::withNumber(ph, 32);
             if (w) pipeWidths->setObject(w);
@@ -4029,11 +3275,11 @@ bool NativeGopDisplay::createDisplayAttributes()
         if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", scale) && appendNumber(scalingLimits, "RGBLayer_MaxScale", scale)))
             break;
         // Expose Layer 1 for the hardware cursor (<= 512x512, matching DpuCursor::kMaxDim) while keeping general RGB/YUV multi-plane off.
-        const uint32_t maxLayers = fHwCursor ? 2u : 1u;
+        const uint32_t maxLayers = fFlipMode ? 2u : 1u;
         if (!appendNumber(numLayers, "MaxNumLayers", maxLayers, 32) || !setProperty("IOMFBNumLayers", numLayers))
             break;
         setProperty("IOMFBRGBMultiPlaneSupportKey", kOSBooleanFalse);
-        setProperty("IOMFBRGBSupportsCursorOnSCLregionKey", fHwCursor ? kOSBooleanTrue : kOSBooleanFalse);
+        setProperty("IOMFBRGBSupportsCursorOnSCLregionKey", fFlipMode ? kOSBooleanTrue : kOSBooleanFalse);
         setProperty("IOMFBYUVSupportKey", kOSBooleanFalse);
         setProperty("IOMFBYUV420UnSupported", kOSBooleanTrue);
         setProperty("IOMFBYUVPackedUnSupported", kOSBooleanTrue);
@@ -4071,7 +3317,7 @@ bool NativeGopDisplay::createDisplayAttributes()
         return false;
     }
     GOPLOG("layer policy: IOMFBNumLayers MaxNumLayers=%u (32-bit); %s; yuv=0\n",
-           fHwCursor ? 2u : 1u, fHwCursor ? "base + hw cursor plane (512x512)" : "single composed plane");
+           fFlipMode ? 2u : 1u, fFlipMode ? "base + hw cursor plane (512x512)" : "single composed plane");
     if (fBuiltin && fFlipMode && !setProperty("hardware-scale-api", uint64_t(kSm8750DpuFlipVersion), 32))
         return false;
     return true;
@@ -4277,13 +3523,13 @@ IOReturn NativeGopDisplay::nightShiftCall(const char *name, void *value)
     return dpu ? dpu->callPlatformFunction(name, false, value, nullptr, nullptr, nullptr) : kIOReturnNotReady;
 }
 
-// Each callback is forwarded when M4 is enabled. Deduplication here rate-limits the observer only.
+// Every call is forwarded; a matrix seen again is only not logged.
 IOReturn NativeGopDisplay::set_matrix(unsigned int location, unsigned long long const (*matrix)[3][3])
 {
-    if (!fColorLog)
+    if (!fDpuNightShift)
         return kIOReturnUnsupported;
     if (!matrix)
-        return fDpuNightShift ? kIOReturnBadArgument : kIOReturnUnsupported;
+        return kIOReturnBadArgument;
     uint64_t m[9];
     for (unsigned r = 0; r < 3; ++r)
         for (unsigned c = 0; c < 3; ++c)
@@ -4298,7 +3544,7 @@ IOReturn NativeGopDisplay::set_matrix(unsigned int location, unsigned long long 
     }
     const uint32_t changes = fMatrixChanges;
     IOLockUnlock(fCopyLock);
-    const IOReturn result = fDpuNightShift && location == gopcolor::kNightShiftLocation
+    const IOReturn result = location == gopcolor::kNightShiftLocation
         ? nightShiftCall("Sm8750DpuNightShiftMatrix", m) : kIOReturnUnsupported;
     if (changed && gopcolor::logged(changes)) {
         long long k[9];
@@ -4313,7 +3559,7 @@ IOReturn NativeGopDisplay::set_matrix(unsigned int location, unsigned long long 
 }
 IOReturn NativeGopDisplay::setBrightnessCorrection(unsigned int value)
 {
-    if (!fColorLog)
+    if (!fDpuNightShift)
         return kIOReturnUnsupported;
     IOLockLock(fCopyLock);
     const uint32_t calls = ++fCorrectionCalls;
@@ -4324,8 +3570,7 @@ IOReturn NativeGopDisplay::setBrightnessCorrection(unsigned int value)
     }
     const uint32_t changes = fCorrectionChanges, matrixCalls = fMatrixCalls;
     IOLockUnlock(fCopyLock);
-    const IOReturn result = fDpuNightShift ? nightShiftCall("Sm8750DpuNightShiftCorrection", reinterpret_cast<void *>(uintptr_t(value)))
-                                           : kIOReturnUnsupported;
+    const IOReturn result = nightShiftCall("Sm8750DpuNightShiftCorrection", reinterpret_cast<void *>(uintptr_t(value)));
     if (changed && gopcolor::logged(changes))
         GOPLOG("setBrightnessCorrection #%u (call %u): %#x (%u thousandths, 16.16), matrix calls %u; result %#x\n", changes,
                calls, value, gopcolor::u1616ToMilli(value), matrixCalls, result);

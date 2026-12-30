@@ -24,12 +24,12 @@ static void testPlanPolicy()
     PanelState panel;
 
     // 1. GPU fence timeout -> Unfinished -> retryJob recovers onto QSEED hardware scanout.
-    CHECK(verdict(frame, false, kRefreshUncovered, false) == Verdict::Unfinished);
+    CHECK(verdict(frame, false, false) == Verdict::Unfinished);
     pipe.swapDone(false);
     Job retry;
     CHECK(pipe.retryJob(true, &retry) && retry.refresh && !retry.flip);
-    CHECK(verdict(retry, false, kRefreshUncovered, false) == Verdict::Unfinished);
-    CHECK(verdict(retry, true, kRefreshUncovered, false) == Verdict::Draw);
+    CHECK(verdict(retry, false, false) == Verdict::Unfinished);
+    CHECK(verdict(retry, true, false) == Verdict::Draw);
     Plan recover = gopscale::plan(panel, retry, geometry, Rect{}, whole, true, true, true, false);
     CHECK(recover.tryFlip && recover.full && recover.count == 1 && recover.bootBack);
     commitJob(panel, recover, true, Rect{});
@@ -57,11 +57,10 @@ static void testPlanPolicy()
     Plan flipOff = gopscale::plan(PanelState{}, frame, geometry, Rect{}, whole, true, false, false, false);
     CHECK(!flipOff.tryFlip && flipOff.full && flipOff.count == 1);
 
-    // Separate cursor plane over a scaled frame composes on CPU and updates cursor rectangles cleanly.
+    // Refused with a cursor too: both are composed, and a cursor move over them redraws its rectangles only.
     const Rect cursorRect{100, 120, 64, 64};
-    Plan withCursor = gopscale::plan(fallbackPanel, frame, geometry, cursorRect, whole, true, true, false, false);
-    CHECK(!withCursor.tryFlip && withCursor.cursorForced && withCursor.full && withCursor.count == 1);
-    commitJob(fallbackPanel, withCursor, false, cursorRect);
+    commitJob(fallbackPanel, gopscale::plan(fallbackPanel, frame, geometry, cursorRect, whole, true, true, false, false), false, cursorRect);
+    CHECK(!fallbackPanel.flipped && (fallbackPanel.cursor == cursorRect));
     SwapLayers moveSwap;
     moveSwap.mask = 2;
     moveSwap.surface[1] = &cursorImg;
@@ -72,19 +71,19 @@ static void testPlanPolicy()
     Plan cursorOnly = gopscale::plan(fallbackPanel, cursorJob, geometry, cursorMoved, whole, true, true, false, false);
     CHECK(!cursorOnly.tryFlip && !cursorOnly.full && cursorOnly.count == 1);
 
-    // Hardware cursor enabled over QSEED-scaled desktop stays on DPU flip for both full and cursor-only swaps.
+    // A cursor over a QSEED-scaled desktop stays on DPU flip for both full and cursor-only swaps.
     PanelState hwScaledPanel;
-    Plan scaledHwCur = gopscale::plan(hwScaledPanel, frame, geometry, cursorRect, whole, true, true, false, false, true);
-    CHECK(scaledHwCur.tryFlip && !scaledHwCur.cursorOnlyFlip && !scaledHwCur.cursorForced);
+    Plan scaledHwCur = gopscale::plan(hwScaledPanel, frame, geometry, cursorRect, whole, true, true, false, false);
+    CHECK(scaledHwCur.tryFlip && !scaledHwCur.cursorOnlyFlip);
     commitJob(hwScaledPanel, scaledHwCur, true, cursorRect);
     CHECK(hwScaledPanel.flipped && (hwScaledPanel.cursor == cursorRect));
-    Plan scaledCurMove = gopscale::plan(hwScaledPanel, cursorJob, geometry, cursorMoved, whole, true, true, false, false, true);
-    CHECK(scaledCurMove.tryFlip && scaledCurMove.cursorOnlyFlip && !scaledCurMove.cursorForced);
+    Plan scaledCurMove = gopscale::plan(hwScaledPanel, cursorJob, geometry, cursorMoved, whole, true, true, false, false);
+    CHECK(scaledCurMove.tryFlip && scaledCurMove.cursorOnlyFlip);
     commitJob(hwScaledPanel, scaledCurMove, true, cursorMoved);
-    Plan scaledCurHide = gopscale::plan(hwScaledPanel, cursorJob, geometry, Rect{}, whole, true, true, false, false, true);
+    Plan scaledCurHide = gopscale::plan(hwScaledPanel, cursorJob, geometry, Rect{}, whole, true, true, false, false);
     CHECK(scaledCurHide.tryFlip && scaledCurHide.cursorOnlyFlip);
     commitJob(hwScaledPanel, scaledCurHide, true, Rect{});
-    CHECK(gopscale::plan(hwScaledPanel, cursorJob, geometry, Rect{}, whole, true, true, false, false, true).count == 0);
+    CHECK(gopscale::plan(hwScaledPanel, cursorJob, geometry, Rect{}, whole, true, true, false, false).count == 0);
 
     // Non-fullscreen destination does not try full-panel QSEED scanout, still composes on CPU.
     auto partial = geometry;
@@ -100,7 +99,6 @@ static void testPlanPolicy()
     nativeSwap.geometry = {whole, whole};
     nativeSwap.dirty = {true, {200, 300, 400, 500}};
     Pipeline pipeMain, pipeScale;
-    pipeMain.damage = pipeScale.damage = true;
     Job jMain = pipeMain.swapJob(nativeSwap, true, &change);
     Job jScale = pipeScale.swapJob(nativeSwap, true, &change);
     for (const Rect &c : {Rect{}, cursorRect, cursorMoved}) {
@@ -108,7 +106,7 @@ static void testPlanPolicy()
             Plan a = planJob(pMain, jMain, c, whole, dmg);
             Plan b = gopscale::plan(pScale, jScale, {whole, whole}, c, whole, false, true, false, dmg);
             CHECK(a.tryFlip == b.tryFlip && a.count == b.count && a.full == b.full &&
-                  a.damage == b.damage && a.bootBack == b.bootBack && a.cursorForced == b.cursorForced);
+                  a.damage == b.damage && a.bootBack == b.bootBack);
             for (unsigned i = 0; i < a.count; ++i)
                 CHECK(a.rect[i] == b.rect[i]);
             commitJob(pMain, a, a.tryFlip, c);
@@ -121,14 +119,13 @@ static void testPlanPolicy()
     undrawn.flipped = true;
     Job again;
     CHECK(pipeMain.retryJob(true, &again) && again.refresh && !again.flip);
-    CHECK(gopscale::plan(undrawn, again, {whole, whole}, Rect{}, whole, false, true, false, false, true).count == 0);
+    CHECK(gopscale::plan(undrawn, again, {whole, whole}, Rect{}, whole, false, true, false, false).count == 0);
     for (const bool flipped : {true, false}) {
         undrawn.flipped = flipped;
-        const Plan offered = gopscale::plan(undrawn, again, {whole, whole}, cursorRect, whole, false, true, true, false, true);
+        const Plan offered = gopscale::plan(undrawn, again, {whole, whole}, cursorRect, whole, false, true, true, false);
         CHECK(offered.tryFlip && !offered.cursorOnlyFlip && offered.full && offered.count == 1 && offered.bootBack);
     }
-    CHECK(!gopscale::plan(undrawn, again, {whole, whole}, cursorRect, whole, false, true, true, false, false).tryFlip);
-    CHECK(!gopscale::plan(undrawn, again, {whole, whole}, Rect{}, whole, false, false, true, false, true).tryFlip);
+    CHECK(!gopscale::plan(undrawn, again, {whole, whole}, Rect{}, whole, false, false, true, false).tryFlip);
 
     CHECK(gopscale::identity({whole, whole}, 3392, 2400, 3392, 2400));
     CHECK(gopscale::identity({whole, whole}, 3424, 2416, 3392, 2400));  // backing padding is not scaling
