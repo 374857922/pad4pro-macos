@@ -370,6 +370,7 @@ class SessionProxy(unittest.TestCase):
         self.server.confirm = lambda: dict(screen='confirm')
 
     def join(self, proxy, ssid='home', psk='secret'):
+        self.server.send(self.server.wifi())
         self.server.handle(dict(action='wifi_connect', ssid=ssid, psk=psk, proxy=proxy))
         message = json.loads(self.sent[-1])
         return message.get('error') or message['screen']
@@ -422,6 +423,19 @@ class SessionProxy(unittest.TestCase):
         closed.close()
         self.assertEqual(self.join(f'127.0.0.1:{port}'), 'proxy')
         self.assertEqual(self.calls.read_text().split(), ['connect', '--', 'home', 'secret'])
+        self.assertFalse(set(PROXY_VARIABLES) & set(os.environ))
+
+    def test_a_network_that_was_not_joined_leaves_no_proxy(self):
+        self.assertEqual(self.join(f'127.0.0.1:{self.proxy.port}', ssid='no-dns'), 'dns')
+        self.assertFalse(set(PROXY_VARIABLES) & set(os.environ))
+
+    def test_a_tap_made_on_the_screen_before_does_nothing(self):
+        self.assertEqual(self.join(''), 'confirm')
+        for action in (dict(action='wifi_scan'), dict(action='wifi_connect', ssid='home'), dict(action='check_update'),
+                       dict(action='mode', value='install')):
+            self.server.handle(action)
+            self.assertEqual(json.loads(self.sent[-1])['screen'], 'confirm')
+        self.assertEqual(self.calls.read_text().splitlines(), ['connect -- home secret'])
 
     def test_hyphen_prefixed_wifi_credentials_use_end_of_options(self):
         self.assertEqual(self.join('', ssid='-Home', psk='-example01'), 'confirm')

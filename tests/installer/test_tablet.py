@@ -1690,6 +1690,7 @@ class Protocol(unittest.TestCase):
         server.layouts = lambda: dict(screen='layouts')
         server.confirm = lambda: dict(screen='confirm')
         server.online = lambda: True
+        server.send(dict(screen='welcome'))
         server.handle(dict(action='mode', value='reinstall-macos'))
         server.handle(dict(action='layout', id='macos'))
         self.assertEqual(server.current()['screen'], 'account')
@@ -1705,6 +1706,7 @@ class Protocol(unittest.TestCase):
         server.handle(dict(action='default_account'))
         self.assertFalse(server.account)
         for mode in ('update', 'restore-android'):
+            server.send(dict(screen='welcome'))
             server.handle(dict(action='mode', value=mode))
             self.assertEqual(server.current()['screen'], 'confirm')
 
@@ -1714,6 +1716,7 @@ class Protocol(unittest.TestCase):
         server = setup.Server(sent.append, net='/nonexistent/erhai-net', release={}, reboot=lambda a: None,
                               installer_options={}, mark=lambda: None)
         server.probe = type('Probe', (), {'installed_layout': lambda self: 'macos', 'new_macos': lambda self: None})()
+        server.send(dict(screen='welcome'))
         server.handle(dict(action='mode', value='update'))
         error = self.check(sent[-1])
         self.assertEqual((error['screen'], error['step']), ('error', 'check'))
@@ -1734,6 +1737,7 @@ class Protocol(unittest.TestCase):
             server.online = lambda: True
             watch = threading.Thread(target=server.watch_host, daemon=True)
             watch.start()
+            server.send(server.welcome())
             server.handle(dict(action='check_update'))
             check = server.checking
             host.touch()

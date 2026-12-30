@@ -384,23 +384,24 @@ class Server(tablet.Events):
             self.send(self.wifi(error='proxy'))
             return
         self.use_proxy(f'http://{proxy[1]}:{int(proxy[2])}' if typed else None)
+
+        def failed(error):   # the download must not go through a proxy that is no longer on the screen
+            self.use_proxy(None)
+            self.send(self.wifi(error=error))
         self.send(self.wifi(connecting=ssid))
         try:
             self.erhai_net('connect', '--', ssid, psk)
         except RuntimeError as error:
             reason = str(error).split()[0] if str(error).split() else 'timeout'
-            self.send(self.wifi(error=reason if reason in ('auth', 'dhcp', 'dns', 'timeout') else 'timeout'))
-            return
+            return failed(reason if reason in ('auth', 'dhcp', 'dns', 'timeout') else 'timeout')
         except subprocess.TimeoutExpired:
-            self.send(self.wifi(error='timeout'))
-            return
+            return failed('timeout')
         if typed:
             try:
                 socket.create_connection((proxy[1].strip('[]'), int(proxy[2])), timeout=PROXY_TIMEOUT).close()
             except OSError as error:
                 self.report(f'HTTP proxy: {error}')
-                self.send(self.wifi(error='proxy'))
-                return
+                return failed('proxy')
         # Back from the next screen shows the list, not the connection that has finished.
         self.history[-1] = self.wifi()
         if self.mode == 'check-update':
@@ -594,7 +595,7 @@ class Server(tablet.Events):
                 if self.esp.get('default') != target:
                     raise RuntimeError('Could not verify the default system on the ESP')
                 self.send(self.welcome(saved=True))
-        elif kind == 'check_update':
+        elif kind == 'check_update' and screen == 'welcome':
             self.mode = 'check-update'
             self.change = self.target_release = None
             if self.online():
@@ -605,7 +606,7 @@ class Server(tablet.Events):
             # The release check failed; it runs again once a network is joined.
             self.mode = 'check-update'
             self.send(self.wifi(networks=self.scan()))
-        elif kind == 'mode':
+        elif kind == 'mode' and screen == 'welcome':
             self.mode = action['value']
             self.change = self.target_release = None
             self.account = {}
@@ -635,9 +636,9 @@ class Server(tablet.Events):
             # Back from the next screen shows the fields, not a fault that has been corrected.
             self.history[-1] = dict(screen='account', error=None)
             self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
-        elif kind == 'wifi_scan':
+        elif kind == 'wifi_scan' and screen == 'wifi':
             self.send(self.wifi(networks=self.scan()))
-        elif kind == 'wifi_connect':
+        elif kind == 'wifi_connect' and screen == 'wifi':
             self.connect(action['ssid'], action.get('psk', ''), action.get('proxy', ''))
         elif kind == 'confirm' and screen == 'confirm':
             self.network_change.clear()
