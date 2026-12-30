@@ -132,6 +132,7 @@ static constexpr size_t kSwapPrev = 4048;
 static constexpr size_t kRecBrightnessSet = 0x3b4;
 static constexpr size_t kRecBrightnessNits = 0x3be;
 static constexpr size_t kRecSwapID = 0xd8;
+static constexpr size_t kRecSwapLayers = 0x18c;   // the family's swap_submit copies it to kSwapLayers
 // IOMFBNotifyRequest
 static constexpr size_t kNotifyAsyncReference = 24;   // OSAsyncReference64 of the user client
 static constexpr size_t kNotifyMask = 120;            // which swap info words the client wants; bit 31: as 32-bit halves
@@ -528,7 +529,8 @@ private:
     uint32_t fSwapWaitActive = 0;
     uint32_t fSubmittingSwaps = 0;
     bool anySwapQueueActive() const;
-    void finishSwap(uint32_t swapID);
+    void finishSwap(uint32_t swapID, bool shown);
+    const void *fShownFrame = nullptr;   // work loop: layer 0 of the last swap shown, only compared
     void reconcileIdle_gated();
     void recordVblankEdge(uint64_t edgeAbs, uint64_t hwSeq);
     void wakeSwapWaiters();
@@ -1365,8 +1367,8 @@ void NativeGopDisplay::reconcileIdle_gated()
         setProperty("swap-finishes-unseen", unseen, 64);
 }
 
-// The family completed swapID (notify_swap_done_gated) or aborted it (abort_swap_gated).
-void NativeGopDisplay::finishSwap(uint32_t swapID)
+// The family completed swapID (notify_swap_done_gated; shown: its frame is the one on screen) or aborted it (abort_swap_gated).
+void NativeGopDisplay::finishSwap(uint32_t swapID, bool shown)
 {
     IOLock *const lock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE);
     if (!lock)
@@ -1378,6 +1380,8 @@ void NativeGopDisplay::finishSwap(uint32_t swapID)
     if (latchAbs)
         absolutetime_to_nanoseconds(latchAbs, &latchNs);
     IOLockLock(lock);
+    if (shown)
+        fSwapTimeline.noteShown(swapID);
     fSwapTimeline.noteFinished(swapID, latchNs);
     thread_wakeup(reinterpret_cast<event_t>(&fSwapTimeline));
     IOLockUnlock(lock);
@@ -1402,7 +1406,7 @@ IOReturn NativeGopDisplay::abort_swap_gated(IOMFBSwapIORequest *swap, IOMFBSwapI
 {
     const uint32_t abortedID = swap ? at<uint32_t>(swap, kSwapID) : 0;
     const IOReturn ret = IOMobileFramebufferLegacy::abort_swap_gated(swap, head, state);
-    finishSwap(abortedID);
+    finishSwap(abortedID, false);
     reconcileIdle_gated();
     return ret;
 }
@@ -1414,6 +1418,11 @@ IOReturn NativeGopDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsi
     IOLock *const waitLock = __atomic_load_n(&fSwapWaitLock, __ATOMIC_ACQUIRE);
     const bool offline = (__atomic_load_n(&at<uint8_t>(this, kHardwareStarted), __ATOMIC_ACQUIRE) & 1u) != 0 &&
                          __atomic_load_n(&at<uint32_t>(this, kHardwarePowered), __ATOMIC_ACQUIRE) == 0;
+    if (waitLock) {
+        IOLockLock(waitLock);
+        fSwapTimeline.noteWaitForAll(swapID, options);
+        IOLockUnlock(waitLock);
+    }
     if (!waitLock || offline || gopswap::isPowerWaitOption(options)) {
         const IOReturn familyResult = IOMobileFramebufferLegacy::swap_wait(client, swapID, options, timeout);
         ERHAI_TRACE(fTrace, kErhaiTraceSwapWait, swapID, goprefresh::packSwapWaitB(familyResult, familyResult),
@@ -1515,6 +1524,7 @@ IOReturn NativeGopDisplay::swap_start(unsigned int *swapID, IOUserClient *client
 IOReturn NativeGopDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, unsigned int *out)
 {
     uint32_t recSwapID = 0;
+    bool holds = false;
     if (rec) {
         memcpy(&recSwapID, reinterpret_cast<const uint8_t *>(rec) + kRecSwapID, sizeof(recSwapID));
         erhaiTrace(fTrace, kErhaiTraceSwapSubmit, recSwapID);
@@ -1544,9 +1554,13 @@ IOReturn NativeGopDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, 
         --fSubmittingSwaps;
         if (ret != kIOReturnSuccess && recSwapID)
             fSwapTimeline.rollbackSubmit(recSwapID, prevSubmitted, prevHadSubmitted);
+        else
+            holds = fSwapTimeline.holds(recSwapID, recSwapID && (reinterpret_cast<const uint8_t *>(rec)[kRecSwapLayers] & 1));
         thread_wakeup(reinterpret_cast<event_t>(&fSwapTimeline));
         IOLockUnlock(waitLock);
     }
+    if (holds)
+        swap_wait(nullptr, recSwapID, gopswap::kSwapWaitCompleted, 0);
     return ret;
 }
 
@@ -3577,8 +3591,13 @@ IOReturn NativeGopDisplay::set_frame_info_notification_state_gated(IOMFBNotifyRe
 // clients (swap_info_notify_dispatch_gated, which calls do_swap_info_notify_gated per request).
 IOReturn NativeGopDisplay::notify_swap_done_gated(unsigned int swapID, ::SwapInfoBlob *, unsigned int *, unsigned int)
 {
-    finishSwap(swapID);
     IOMFBSwapIORequest *swap = at<IOMFBSwapIORequest *>(this, kCurrentSwap);
+    // A swap the family drops shows its frame only if that is on screen already (dropNoOpSwaps_gated).
+    const void *frame = at<void *>(swap, kSwapMainSurface);
+    const bool shown = (at<uint8_t>(swap, kSwapLayers) & 1) && (!at<uint32_t>(swap, kSwapDropReasons) || frame == fShownFrame);
+    if (shown)
+        fShownFrame = frame;
+    finishSwap(swapID, shown);
     if (at<uint32_t>(swap, kSwapDropReasons)) {
         fPendingRelbufAbs = 0;
         return kIOReturnUnsupported;
