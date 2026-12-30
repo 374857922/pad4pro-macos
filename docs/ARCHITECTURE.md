@@ -224,7 +224,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 安装、更新和“检查新版本”用同一个函数换这份环境：先看 ESP 放不放得下，把新的一份整套写进它自己的目录并读回核对，再用一次改名换掉 `EFI/UniXNU/unixnu.toml`，让“安装与更新”指向新目录，最后删掉旧目录。在哪一步断电，这一项指的都是完整的一份。“检查新版本”从 GitHub 的发布列表里找比正在运行的更新的一版，`installer.img` 按那一版的 `PREBUILT-SHA256SUMS` 核对，再由 `erhai-self-image --any` 检查格式后解出；它只写 ESP，并记下一次性启动请求 `menu`，重启后停在启动菜单。换 macOS 的启动文件和系统，由新版本的环境自己做。
 
-`installer.img` 在格式化 ESP 之后、下载系统文件之前就取好，ESP 上已有这一份时不再下载。组装完系统盘，下载区就并入了系统盘，这之后的步骤只读写本机的盘，断网不会让 13 GiB 白下。它和预构建包先写到 `.part` 文件，连接断开时自动重试并从断开处接着下，重试用尽后留下的部分给下一次用。
+`installer.img` 在 ESP 备好之后、下载系统文件之前就取好，ESP 上已有这一份时不再下载。组装完系统盘，下载区就并入了系统盘，这之后的步骤只读写本机的盘，断网不会让 13 GiB 白下。它和预构建包先写到 `.part` 文件，连接断开时自动重试并从断开处接着下，重试用尽后留下的部分给下一次用。
 
 ## 安装器的安全设计
 
@@ -236,9 +236,13 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 **Android 在哪个槽**：活动槽答不了，`fastboot --set-active` 只改活动槽。`tools/installer/slots.py` 看内容：两个槽的系统共用 `super` 的空间，后写的才完整；每个槽的 vbmeta 记着各分区哈希树的根，树的顶层块在分区里，根对得上就是完整的。`misc` 里 Android 自己记的更新状态说明有没有更新停在快照里。结果有四种：`a`、`b`、更新没完成、判断不了（活动槽的 vbmeta 没有描述系统分区或关了校验，或者两个槽都完整而 vbmeta 不同，按 A 槽处理）。
 
-**先备份，备份在 ESP 上**：在改分区表之前什么都不写；分区表一改，先格式化 ESP，把分区表和 A 槽的三个启动分区备份到 `EFI/erhai-installer/backup/`，按平板上算出的 SHA-256 核对。`backup.json` 最后写，没有它的目录不算备份。原厂 Android 的启动分区依次取自平板现在的（`boot_a` 没有被 Linux 或 Stage 0 改过，`vendor_boot_a` 是 A 槽 vbmeta 描述的那份）、已有的 ESP 备份、Ubuntu 切换器的存档。以后的安装保留第一份备份，重新装过 Android 时才换。
+**先备份，备份在 ESP 上**：分区表一改，就把改之前的分区表和 A 槽的三个启动分区备份到 ESP 的 `EFI/erhai-installer/backup/`，按平板上算出的 SHA-256 核对。`backup.json` 最后写，没有它的目录不算备份。原厂 Android 的启动分区依次取自平板现在的（`boot_a` 没有被 Linux 或 Stage 0 改过，`vendor_boot_a` 是 A 槽 vbmeta 描述的那份）、已有的 ESP 备份、Ubuntu 切换器的存档。以后的安装保留第一份备份，重新装过 Android 时才换。
 
-**不再先写安装环境、不再试启动**：`boot_a` 在最后一步才写，写完整分区读回核对。在那之前复位，平板启动 `boot_a` 里原来的内容，再运行一次 `fastboot boot installer.img` 就能接着装。
+**备份和启动菜单不断档**：再次安装时 ESP 的位置没变，就不格式化，只删掉 `EFI/erhai-installer/` 和 `EFI/UniXNU/` 以外的文件；备份、安装环境和启动菜单一直在，中途断电后从菜单的“安装与更新”接着装。位置要变时，新分区表会带走旧 ESP 上的备份，所以先把备份里原厂的 `boot_a` 写回它的分区，再改分区表：新 ESP 上还没有备份时断电，原厂的 `boot_a` 仍在平板上，下次从那里备份。`init_boot_a` 和 `vendor_boot_a` 只有恢复 Android 时才写；它们已经不是原厂内容时（Ubuntu 换过），单有 `boot_a` 回不到 Android，就都不写回，这段时间里备份只在内存里。
+
+**写 ESP 上的文件**：安装和更新都是先写成 `.NEW`，从盘上读回核对，再改名换掉旧的。安装时启动菜单在它要启动的文件之后写，新版本没有的旧文件最后删；重装 macOS 写到一半断电，启动菜单和安装环境还能用。
+
+**不再先写安装环境、不再试启动**：新的 `boot_a` 在最后一步才写，写完整分区读回核对。在那之前复位，平板启动 `boot_a` 里原来的内容，再运行一次 `fastboot boot installer.img`，或在还有启动菜单时选“安装与更新”，就能接着装。
 
 **AVB 属性继承**：最终的 `boot_a` 封装时，`os_version` 和 `security_patch` 取自写之前的 `boot_a`（`tools/boot-hook.py` 的 `seal_boot_version`）。ABL 是否接受启动镜像只看这些字段，所以不用再试启动一次。剩下的失败有三种：ABL 拒绝、Stage 0 本身坏了、写 `boot_a` 时断电。处理办法相同：进 fastboot，再运行同一条 `fastboot boot`。写了一半的 `boot_a` 不能用来继承属性，这时布局从 ESP 上的记录读出，属性取自 ESP 备份里的原厂 `boot_a`；ESP 上没有这份备份时安装器拒绝写，要改走电脑路线并加 `--android-backup`。
 
@@ -248,7 +252,7 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 **可以续跑**：做完的每一步记在 ESP 的 `EFI/erhai-installer/state.json`，日志同步到 `install.log`。重新启动安装环境后，欢迎屏把中断的操作放在第一项。分区表和保存的计划一致、布局没有改选时，只做没做完的步骤，否则从头计划；改选了地区，或上次、这次填了自己的账户，会重新组装系统盘。最后删掉状态文件。
 
-**更新**：ESP 上的文件先全部写成 `.NEW`、同步并读回核对，再改名替换；旧的 `BOOT.BIN` 和 `UniXNU.efi` 留作 `.PREV`。换 macOS 版本时，新系统在这两步之间写到磁盘上，见[更换 macOS](#更换-macos)。要换 `boot_a` 时同样继承 AVB 属性、写入后读回，失败就还原原来的 `boot_a` 和 ESP 文件。
+**更新**：ESP 上的文件先全部写成 `.NEW` 并读回核对，再一起改名替换；旧的 `BOOT.BIN` 和 `UniXNU.efi` 留作 `.PREV`。换 macOS 版本时，新系统在这两步之间写到磁盘上，见[更换 macOS](#更换-macos)。要换 `boot_a` 时同样继承 AVB 属性、写入后读回，失败就还原原来的 `boot_a` 和 ESP 文件。
 
 **恢复 Android**：先刷回原厂的三个启动分区，再还原分区表、擦除 `userdata` 和 `metadata`。备份在 ESP 上，还原分区表会覆盖 ESP，所以顺序是这样：刷完启动分区、还原分区表之前复位，ESP 还在，可以再来一次。电脑路线是同一个顺序。备份里的 `vendor_boot` 要和 A 槽 vbmeta 描述的一致，否则不写。前 14 个分区的类型和属性随 Android 更新变化，保持现在的样子。Android 在 B 槽时不写启动分区，平板停在 fastboot，由用户运行 `fastboot --set-active=b`：它改每个 A/B 分区的属性和 UFS 的启动 LUN，安装器只改 `boot_a` 一项。
 

@@ -913,7 +913,10 @@ class Installer:
                 path = '/run/esp/' + target
                 self.channel.run(f'mkdir -p {quote(str(PurePosixPath(path).parent))} && '
                                  f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync')
-                need(self.channel.run(f'sha256sum {path}.NEW').split()[0] == digest(local), f'{target} readback mismatch')
+        # Mounted anew: the one above answers from the page cache.
+        with self.mounted_esp(esp):
+            for local, target in files:
+                need(self.channel.run(f'sha256sum /run/esp/{target}.NEW').split()[0] == digest(local), f'{target} readback mismatch')
 
     def name_files(self, files, esp, replaced=False):
         """Give the staged files their names: (ESP path, the name the file there keeps, or None) pairs. With the system REPLACED,

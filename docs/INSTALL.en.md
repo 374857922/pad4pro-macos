@@ -110,11 +110,11 @@ These are the defaults, and a clean installation can change them. On the tablet,
 | --- | --- |
 | Partition table | The space after `userdata` is laid out again: `linux_rootfs` (60 GiB) and `linux_data` with Linux, then `macos_esp` (1 GiB), `macos_nvram` (8 MiB) and `macos` |
 | `userdata`, `metadata` | Erased. `userdata` shrinks to 16 GiB or the size chosen |
-| `macos_esp` | Formatted FAT32; receives the boot files, the device identity, the sensor calibration pack, the installation environment and the installer's backup (see [Recovery](#recovery)) |
+| `macos_esp` | Formatted FAT32 (an ESP that keeps its place is not formatted, only its old files are removed); receives the boot files, the device identity, the sensor calibration pack, the installation environment and the installer's backup (see [Recovery](#recovery)) |
 | `macos_nvram` | Zeroed |
 | `macos` | The system disk is assembled directly on the partition |
 | `linux_rootfs`, `linux_data` | Layouts with Linux: created again and erased, so an existing Ubuntu is lost; no system is written into them |
-| `boot_a` | Written last, then the whole partition is read back and compared; then marked as started successfully in the partition table of the disk that holds it: only the A/B attribute bits of the `boot_a` entry and the checksums change, and the sectors before the change are kept on the ESP |
+| `boot_a` | When a later installation moves `macos_esp`, the stock `boot_a` in the backup is written back before the partition table changes. The new one is written last, then the whole partition is read back and compared; then marked as started successfully in the partition table of the disk that holds it: only the A/B attribute bits of the `boot_a` entry and the checksums change, and the sectors before the change are kept on the ESP |
 | `init_boot_a`, `vendor_boot_a` | Not written. Layouts with Android require them to be stock, or the installation is refused |
 | Stock bootloaders and firmware (xbl, abl, tz, hyp, aop, devcfg, uefi), Android system partitions, slot B, vbmeta, persist and calibration partitions, dtbo, recovery, misc | Not written |
 
@@ -122,9 +122,9 @@ Before writing, the installer backs up the partition table and slot A's `boot_a`
 
 ### Power loss or reset midway
 
-`boot_a` is written in the last step. A power loss, reset or forced restart before then starts the system `boot_a` held, which may not boot; after a power loss while `boot_a` itself is being written the tablet cannot start from it, and the steps are the same. How far the installation got is recorded in `EFI/erhai-installer/state.json` on the ESP. Then:
+The new `boot_a` is written in the last step. A power loss, reset or forced restart before then starts the system `boot_a` held, which may not boot; after a power loss while `boot_a` itself is being written the tablet cannot start from it, and the steps are the same. How far the installation got is recorded in `EFI/erhai-installer/state.json` on the ESP. Then:
 
-1. [enter fastboot](#entering-fastboot) and run `fastboot -s SERIAL boot installer.img` again;
+1. choose "Install and update" if the boot menu still comes up; otherwise [enter fastboot](#entering-fastboot) and run `fastboot -s SERIAL boot installer.img` again;
 2. the first option on the welcome screen is the operation that stopped; choose it, go through the following screens again and hold to start;
 3. once the installer has checked that the partition table is the one it planned, it carries on where it stopped; finished steps are not repeated. The layout screen has the previous layout and region selected: another region assembles the system disk again, another layout starts the installation over.
 

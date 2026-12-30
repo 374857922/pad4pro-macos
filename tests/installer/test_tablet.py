@@ -269,7 +269,10 @@ class FakeShell(LocalSerial):
             elif words[1].startswith('--set-alignment'):
                 fake = host.FakeSerial(t.table, b'')
                 fake.run(command)
-                t.table = fake.table
+                before, t.table = t.table, fake.table
+                for p in before.parts:
+                    if p.name == 'macos_esp' and not any((p.first, p.last) == (q.first, q.last) for q in t.table.parts):
+                        shutil.rmtree(self.root / f'espfs/sda{p.number}')
                 t.sysfs()
                 t.events.append(('table', 'gpt'))
             return ''
@@ -953,6 +956,62 @@ class TabletFlows(unittest.TestCase):
                 self.stop_after(app, stop) if stop else self.run_installer(app)
                 self.run_installer(self.installer(t, 'install', 'macos', run=1))
                 self.assertEqual(self.backup(t), self.backup(first))
+
+    def test_a_cut_leaves_androids_boot_and_a_way_back_in(self):
+        """Before each write of an installation over an earlier one: Android's original boot image is on the tablet, and where the
+        ESP stays the boot menu starts the installer from it."""
+        for case, mode, layout, sizes, stays in (
+                ('in place', 'install', 'macos', None, True), ('another layout', 'install', 'android-linux-macos', None, False),
+                ('other sizes', 'install', 'android-macos', dict(android=96), False),
+                ('macOS again', 'reinstall-macos', None, None, True)):
+            with self.subTest(case):
+                t, _ = self.install('android-macos', self.tablet(name=case.replace(' ', '-')))
+                before = t.table.part('macos_esp')
+                app = self.installer(t, mode, layout, run=1, sizes=sizes)
+                states = []
+
+                def watched(write, t=t, stays=stays, states=states):
+                    def call(*args, **kwargs):
+                        files = t.esp()
+                        states.append(files)
+                        kept = tablet.BACKUP + '/android/boot_a.img', tablet.BACKUP + '/backup.json'
+                        self.assertTrue(self.boot_a(t) == self.android_boot or
+                                        kept[1] in files and files.get(kept[0]) == self.android_boot)
+                        if stays:
+                            directory = main.menu_config.installer_directory(files[main.MENU].decode())
+                            self.assertEqual({name: files.get(f'{directory}/{name}') for name in tablet.ENV}, OWN_ENV)
+                            self.assertIn('EFI/UniXNU/UniXNU.efi', files)
+                        return write(*args, **kwargs)
+                    return call
+                app._stage_put, app.drop_others = watched(app._stage_put), watched(app.drop_others)
+                app.fb.flash, app.channel.simple = watched(app.fb.flash), watched(app.channel.simple)
+                self.run_installer(app)
+                self.assertGreater(len(states), 20)
+                self.check_installed(t, layout or 'android-macos', **(sizes or {}))
+                after = t.table.part('macos_esp')
+                self.assertEqual((before.first, before.last) == (after.first, after.last), stays)
+
+    def test_an_installation_leaves_init_boot_and_vendor_boot_as_they_are(self):
+        """Ubuntu's here, with Android's on the ESP that the new GPT takes away: only restore-android writes them."""
+        t, _ = self.install('macos')
+        ubuntu = {name: host.sealed_boot(b'ubuntu ' + name.encode(), host.AUX_BYTES) for name in ('init_boot_a', 'vendor_boot_a')}
+        for name, data in ubuntu.items():
+            (t.root / 'dev/disk/by-partlabel' / name).write_bytes(data)
+        self.run_installer(self.installer(t, 'install', 'linux-macos', run=1))
+        self.check_installed(t, 'linux-macos')
+        self.assertEqual({name: (t.root / 'dev/disk/by-partlabel' / name).read_bytes() for name in ubuntu}, ubuntu)
+        for name, data in zip(('init_boot_a', 'vendor_boot_a'), self.aux):
+            self.assertEqual(self.esp_files(t)[f'{tablet.BACKUP}/android/{name}.img'], data)
+
+    def test_an_installation_stopped_between_the_gpt_and_the_backup_still_has_androids_boot(self):
+        for index, (layout, sizes) in enumerate([('android-linux-macos', None), ('android-macos', dict(android=96)), ('macos', None)]):
+            with self.subTest(layout=layout, sizes=sizes):
+                t, _ = self.install('android-macos', self.tablet(name=f'between-{index}'))
+                self.stop_after(self.installer(t, 'install', layout, run=1, sizes=sizes), 'table:gpt')
+                self.run_installer(self.installer(t, 'install', layout, run=2, sizes=sizes))
+                self.check_installed(t, layout, **(sizes or {}))
+                self.run_installer(self.installer(t, 'restore-android'))
+                self.assertEqual((self.boot_a(t), t.table), (self.android_boot, host.stock_table()))
 
     def test_a_full_install_keeps_the_tablets_debug_channel(self):
         t, _ = self.install('android-linux-macos')
@@ -1984,11 +2043,11 @@ class Protocol(unittest.TestCase):
             inst = tablet.TabletInstaller(mode, **kwargs)
             orig_files = inst.write_esp_files
 
-            def flaky_files(table, keep):
+            def flaky_files(table):
                 if fail_files:
                     fail_files.pop()
                     raise RuntimeError('simulated ESP write failure')
-                return orig_files(table, keep)
+                return orig_files(table)
             inst.write_esp_files = flaky_files
             return inst
 
