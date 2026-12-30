@@ -85,11 +85,16 @@ static void testPlanPolicy()
     commitJob(hwScaledPanel, scaledCurHide, true, Rect{});
     CHECK(gopscale::plan(hwScaledPanel, cursorJob, geometry, Rect{}, whole, true, true, false, false).count == 0);
 
-    // Non-fullscreen destination does not try full-panel QSEED scanout, still composes on CPU.
+    // The DPU has the frame in any part of the panel; what reaches past its edges is the CPU's.
     auto partial = geometry;
-    partial.destination.w /= 2;
+    partial.destination = {0, 246, 3392, 1908};
     Plan letterbox = gopscale::plan(PanelState{}, frame, partial, Rect{}, whole, true, true, false, false);
-    CHECK(!letterbox.tryFlip && letterbox.full && letterbox.count == 1);
+    CHECK(letterbox.tryFlip && letterbox.full && letterbox.count == 1);
+    for (const Rect &off : {Rect{-1, 0, 3392, 2400}, Rect{0, 600, 3392, 1908}}) {
+        partial.destination = off;
+        Plan cut = gopscale::plan(PanelState{}, frame, partial, Rect{}, whole, true, true, false, false);
+        CHECK(!cut.tryFlip && cut.full && cut.count == 1);
+    }
 
     // 3. Default 200% (!scaled) equivalence to gopcompose::planJob across swap, damage, cursor and refresh.
     PanelState pMain, pScale;

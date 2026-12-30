@@ -109,7 +109,7 @@ int main(int argc, char **argv)
     uint64_t digest;
   };
   static const Case cases[] = {
-      {"four mixers", 3, 4, 1321, 0x4d0dc0a3ce38add0ull},
+      {"four mixers", 3, 4, 1345, 0x1222fd4c13c9f064ull},
       {"two pipes by a crop", 0, 4, 321, 0xf676bb476fcca2aaull},
       {"two pipes by address", 1, 4, 241, 0x1fbbce03530aa662ull},
       {"one pipe, two rectangles", 2, 4, 227, 0x4a0dfdfa274b1d6dull},

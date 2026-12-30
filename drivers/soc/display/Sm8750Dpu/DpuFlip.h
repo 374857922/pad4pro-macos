@@ -208,6 +208,7 @@ struct Target {
   uint32_t sourceX = 0, sourceY = 0, sourceWidth = kPanelWidth, sourceHeight = kPanelHeight;
   uint32_t flags = 0, flagsStride = 0;   // the flags' address of a compressed surface; no stride: plain rows
   bool tenBit = false, extended = false;
+  scale::Box to{0, 0, kPanelWidth, kPanelHeight};   // on the panel; the mixers' border is black
 };
 constexpr uint32_t rectAddress(uint32_t offset, const Target &t)
 {
@@ -215,19 +216,19 @@ constexpr uint32_t rectAddress(uint32_t offset, const Target &t)
 }
 inline bool isScaled(const Target &t)
 {
-  return t.surface && (t.sourceWidth != kPanelWidth || t.sourceHeight != kPanelHeight || t.sourceX || t.sourceY);
+  return t.surface && (t.sourceWidth != kPanelWidth || t.sourceHeight != kPanelHeight || t.sourceX || t.sourceY || t.to != Target{}.to);
 }
 inline bool sameScale(const Target &a, const Target &b)
 {
   const bool sa = isScaled(a), sb = isScaled(b);
   if (!sa && !sb) return true;
   return sa == sb && a.sourceX == b.sourceX && a.sourceY == b.sourceY &&
-         a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight && a.tenBit == b.tenBit;
+         a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight && a.tenBit == b.tenBit && a.to == b.to;
 }
 inline bool sameTarget(const Target &a, const Target &b)
 {
   return a.base == b.base && a.stride == b.stride && a.flags == b.flags && a.flagsStride == b.flagsStride && a.surface == b.surface &&
-         a.tenBit == b.tenBit && a.extended == b.extended &&
+         a.tenBit == b.tenBit && a.extended == b.extended && a.to == b.to &&
          a.sourceX == b.sourceX && a.sourceY == b.sourceY &&
          a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight;
 }
@@ -251,7 +252,8 @@ inline Need checkSurface(const Sm8750DpuFlipRequest &r, uint32_t outputWidth = k
   const uint32_t w = r.sourceWidth ? r.sourceWidth : outputWidth, h = r.sourceHeight ? r.sourceHeight : outputHeight;
   if (!sm8750DpuReads(r.format)) n.result = kSm8750DpuFlipFormat;
   else if (r.planes > 1) n.result = kSm8750DpuFlipPlanes;
-  else if (!w || !h || w > 8192 || h > 8192 || uint64_t(r.sourceX) + w > r.width || uint64_t(r.sourceY) + h > r.height) n.result = kSm8750DpuFlipSize;
+  else if (!w || !h || w > 8192 || h > 8192 || uint64_t(r.sourceX) + w > r.width || uint64_t(r.sourceY) + h > r.height ||
+           uint64_t(r.panelX) + r.panelWidth > outputWidth || uint64_t(r.panelY) + r.panelHeight > outputHeight) n.result = kSm8750DpuFlipSize;
   else if (r.rowBytes > 0xffff || r.width > r.rowBytes / 4 || r.rowBytes % kRowAlign) n.result = kSm8750DpuFlipStride;
   else if (r.offset % kRowAlign) n.result = kSm8750DpuFlipAlign;
   if (n.result != kSm8750DpuFlipShown) return n;
@@ -575,10 +577,11 @@ class Flipper {
     for (unsigned i = 0; i < path.count; ++i) {
       const PipeState &ps = path.pipe[i];
       const uint64_t b = kMdp + kPipes[ps.pipe].base;
+      const bool beside = scaleReady && isScaled(t) && !scale::part(scaling[i], t.to).w;   // none of the frame here: black
+      const bool scales = scaleReady && isScaled(t) && !beside;
       if (scaleReady && scaleChanged) {
-        if (isScaled(t)) {
-          const unsigned row = scale::program(hw, b, scaling[i], t.sourceWidth, t.sourceHeight, kPanelWidth, kPanelHeight,
-                                              t.sourceX, t.sourceY, t.tenBit);
+        if (scales) {
+          const unsigned row = scale::program(hw, b, scaling[i], t.sourceWidth, t.sourceHeight, t.to, t.sourceX, t.sourceY, t.tenBit);
           // Read back what the scaler holds, so a log shows whether the table and filter landed.
           if (i == 0 && row < scale::kSepLuts)
             hw.note("QSEED %ux%u: table %u, op mode %08x, LUT ctrl %08x, LUT words 0/16/32 %08x %08x %08x", t.sourceWidth,
@@ -594,7 +597,7 @@ class Flipper {
           plainRows[i].restore(hw, b);
       }
       if (layoutChanged || (ubwcReady && scaleChanged))   // the scaler's words, just written, include it
-        hw.wr(b + kOpMode, plainRows[i].opMode | (scaleReady && isScaled(t) ? scale::kPixelExtension : 0) | (compressed ? ubwc::kOpModeDecompress : 0));
+        hw.wr(b + kOpMode, plainRows[i].opMode | (scales ? scale::kPixelExtension : 0) | (compressed && !beside ? ubwc::kOpModeDecompress : 0));
       if (rangeChanged) extended::program(hw, ps.pipe, t.extended);
       if (compressed) {
         hw.wr(b + kSrc2Addr, t.flags);
@@ -605,8 +608,13 @@ class Flipper {
       if (ps.multirect) hw.wr(b + kSrc1Addr, rectAddress(ps.offset[1], t));
       hw.wr(b + kYStride0, ps.multirect ? t.stride << 16 | t.stride : (ps.ystride0 & 0xffff0000u) | t.stride);
       const uint32_t clear = t.surface ? path.clear : 0, depth = t.tenBit ? ubwc::kFormatTenBit : 0;
-      hw.wr(b + kSrcFormat, (compressed ? (ps.format[0] & ~(clear | ubwc::kFormatFrameMask)) | ubwc::kFormatFrameUbwc
-                                        : ps.format[0] & ~clear) | depth);
+      uint32_t format = (ps.format[0] & ~clear) | depth;
+      if (compressed) format = (format & ~ubwc::kFormatFrameMask) | ubwc::kFormatFrameUbwc;
+      if (beside) {
+        format = (ps.format[0] & ~clear) | output::kSolidFill;
+        hw.wr(b + kConstColor, 0);
+      }
+      hw.wr(b + kSrcFormat, format);
       if (ps.multirect) hw.wr(b + kSrcFormatRec1, (ps.format[1] & ~clear) | depth);
     }
     // Follow staged values, not current: rollback must restore a failed flush too.
@@ -1242,10 +1250,11 @@ class Flipper {
     const bool extended = r.format == kFourccExtended;
     if ((r.flagsRowBytes && !ubwcReady) || (extended && !extendedReady)) return refuse(r, kSm8750DpuFlipFormat);
     const uint32_t sw = r.sourceWidth ? r.sourceWidth : width, sh = r.sourceHeight ? r.sourceHeight : height;
-    if (sw != width || sh != height || r.sourceX || r.sourceY) {
+    const scale::Box whole{0, 0, width, height}, to = r.panelWidth ? scale::Box{r.panelX, r.panelY, r.panelWidth, r.panelHeight} : whole;
+    if (sw != width || sh != height || r.sourceX || r.sourceY || to != whole) {
       if (!scaleReady) return refuse(r, kSm8750DpuFlipSize);
       for (unsigned i = 0; i < path.count; ++i)
-        if (!scale::supported(scaling[i], sw, sh, kPanelWidth, kPanelHeight)) return refuse(r, kSm8750DpuFlipSize);
+        if (!scale::supported(scaling[i], sw, sh, to)) return refuse(r, kSm8750DpuFlipSize);
     }
     for (unsigned i = 0; i < smmu::kSlots; ++i)
       if (slots.slot[i].key == r.surface && slots.slot[i].key2 != r.memory) cleanEpochs[i] = {};
@@ -1298,7 +1307,7 @@ class Flipper {
     }
     const uint32_t start = Out::kSurfaces.iova(unsigned(s)) + uint32_t(r.offset);
     const Target t{start + uint32_t(r.flagsBytes), uint32_t(r.rowBytes), true, r.sourceX, r.sourceY, sw, sh,
-                   r.flagsRowBytes ? start : 0, r.flagsRowBytes, r.flagsRowBytes || r.format != kFourccBgra, extended};
+                   r.flagsRowBytes ? start : 0, r.flagsRowBytes, r.flagsRowBytes || r.format != kFourccBgra, extended, to};
     const bool baseChanged = !(s == slots.shown && sameTarget(current, t) && programmedValid && sameTarget(programmed, t));
     const bool curNewProgram = pc.apply && (!cursorProgrammedValid || !cursorProgrammed.sameGeometry(pc.target) ||
                                             cursorSlots.pending >= 0);

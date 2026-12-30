@@ -71,7 +71,7 @@ struct DpuModel {
     const uint32_t pipeAct = rd(kMdp + kCtlBase + kCtlPipeActive);
     for (unsigned i = 0; i < kPipeCount; ++i) {
       if (!((pipeAct >> kPipes[i].activeBit) & 1u)) continue;
-      if (!act(i, kSrcSize) || !act(i, kSrc0Addr)) continue;
+      if (!act(i, kSrcSize) || !act(i, kSrc0Addr) || (act(i, kSrcFormat) & output::kSolidFill)) continue;
       const bool two = act(i, kMultirect) & 1u;
       for (unsigned r = 0; r < (two ? 2u : 1u); ++r) {
         const uint32_t addr = act(i, r ? kSrc1Addr : kSrc0Addr), xy = act(i, r ? kSrcXyRec1 : kSrcXy),

@@ -1017,6 +1017,59 @@ static void testTenBits()
   CHECK(dma.dpu.rd(kMdp + kPipes[4].base + kSrcFormat) == 0x000276ff && dma.dpu.rd(kMdp + kPipes[4].base + kSrcFormatRec1) == 0x000276ff);
 }
 
+// A frame in a part of the panel: the pipes it reaches draw it there, the others are black, and the next frame has the whole panel again.
+static void testBoxed()
+{
+  Rig r(3);
+  for (unsigned i = 0; i < 4; ++i) r.dpu.regs[kMdp + kPipes[i].base + kOutXy] = i % 2 * (kPanelWidth / 4);   // two on a pair of mixers
+  CHECK(r.ready() && r.f.scaleReady && r.f.ubwcReady);
+  const std::map<uint64_t, uint32_t> boot = r.dpu.regs;
+  FakeSurface rows(0x900000000ull, 1080ull * 7680), tiles(0x910000000ull, 33000000), native(0x920000000ull, 2400ull * 13568);
+  const auto boxed = [&](const scale::Box &to, bool compressed) {
+    Sm8750DpuFlipRequest q = req(compressed ? &tiles : &rows, 7680);
+    q.width = 1920;
+    q.height = 1080;
+    q.sourceWidth = 1920;
+    q.sourceHeight = 1080;
+    if (compressed) q.flagsBytes = 0x9000, q.flagsRowBytes = 128;
+    q.panelX = to.x;
+    q.panelY = to.y;
+    q.panelWidth = to.w;
+    q.panelHeight = to.h;
+    return r.f.request(q);
+  };
+  const auto fits = [&](const scale::Box &to, bool compressed) {
+    uint32_t drawn = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+      const uint64_t b = kMdp + kPipes[i].base;
+      const uint32_t at = r.dpu.rd(b + kOutXy), size = r.dpu.rd(b + kOutSize), format = r.dpu.rd(b + kSrcFormat), mode = r.dpu.rd(b + kOpMode);
+      const uint32_t left = i / 2 * (kPanelWidth / 2) + (at & 0xffffu), right = left + (size & 0xffffu);
+      if (format & output::kSolidFill) {
+        if ((right > to.x && left < to.x + to.w) || r.dpu.rd(b + kConstColor) || (mode & (scale::kPixelExtension | ubwc::kOpModeDecompress))) return false;
+        continue;
+      }
+      if (left < to.x || right > to.x + to.w || at >> 16 != to.y || size >> 16 != to.h || !(r.dpu.rd(b + 0xa04) & 1u) ||
+          !(mode & scale::kPixelExtension) || (mode & ubwc::kOpModeDecompress) != compressed) return false;
+      drawn += right - left;
+    }
+    return drawn == to.w && r.f.fsr() == 0 && !r.f.underruns();
+  };
+  for (const scale::Box &to : {scale::Box{0, 246, 3392, 1908}, {96, 0, 3200, 2400}, {1021, 0, 1350, 2400}, {736, 660, 1920, 1080}})
+    for (const bool compressed : {false, true}) {
+      CHECK(boxed(to, compressed) == kSm8750DpuFlipShown && fits(to, compressed));
+      Sm8750DpuFlipRequest q = req(&native);
+      CHECK(r.f.request(q) == kSm8750DpuFlipShown);
+      for (unsigned i = 0; i < 4; ++i)
+        for (const uint32_t off : {kOutXy, kOutSize, kSrcXy, kSrcSize, kOpMode}) {
+          const auto was = boot.find(kMdp + kPipes[i].base + off);
+          CHECK(r.dpu.rd(kMdp + kPipes[i].base + off) == (was == boot.end() ? 0 : was->second));
+        }
+      // From one box to the next.
+      CHECK(boxed({1021, 0, 1350, 2400}, compressed) == kSm8750DpuFlipShown && boxed(to, !compressed) == kSm8750DpuFlipShown && fits(to, !compressed));
+    }
+  CHECK(boxed({0, 600, 3392, 1908}, false) == kSm8750DpuFlipSize && boxed({1, 0, 3392, 2400}, false) == kSm8750DpuFlipSize);
+}
+
 static void testHiDPIValidation()
 {
   Rig r;
@@ -1452,6 +1505,7 @@ int main(int argc, char **argv)
   testHiDPIValidation();
   testCompressed();
   testTenBits();
+  testBoxed();
   testCompressedOddCursor();
   testVblankOffDelay();
   testCursorPlane();

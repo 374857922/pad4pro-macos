@@ -1959,6 +1959,10 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
             request->sourceY = geometry->source.y;
             request->sourceWidth = geometry->source.w;
             request->sourceHeight = geometry->source.h;
+            request->panelX = geometry->destination.x;
+            request->panelY = geometry->destination.y;
+            request->panelWidth = geometry->destination.w;
+            request->panelHeight = geometry->destination.h;
         }
         request->format = gopcompose::plainFormat(format);
         request->planes = planes;

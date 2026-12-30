@@ -65,7 +65,7 @@ inline Plan plan(const gopcompose::PanelState &panel, const gopcompose::Job &job
         draw.cursorOnlyFlip = true;
       }
     }
-    const bool canFlip = flipEnabled && job.base && geometry.destination == whole;
+    const bool canFlip = flipEnabled && job.base && gopcompose::intersect(geometry.destination, whole) == geometry.destination;
     // Try DPU scaling on swaps and post-fence-timeout retries, never on post-fallback VBL refreshes.
     if (canFlip && ((!job.refresh && job.flip && fullJob) || (job.refresh && retryPending)))
       draw.tryFlip = true;

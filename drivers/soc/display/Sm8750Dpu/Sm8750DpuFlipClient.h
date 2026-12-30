@@ -22,7 +22,7 @@
 
 #define kSm8750DpuServiceClass "Sm8750Dpu"
 #define kSm8750DpuFlipFunction "Sm8750DpuFlip"
-#define kSm8750DpuFlipVersion 9u
+#define kSm8750DpuFlipVersion 10u
 
 // The output every request names: the panel, or the display on the USB-C port (Sm8750DpuOutput.h starts and stops it). A board without
 // [display.external] has only the first.
@@ -143,8 +143,9 @@ struct Sm8750DpuFlipRequest {
   uint32_t flagsRowBytes;     // 0: plain rows
   uint32_t format;            // one of sm8750DpuReads. Compressed pixels have ten bits under each name
   uint32_t planes;            // its plane count (0 or 1 for 'BGRA')
-  // Full-panel source ROI; zero width/height keeps the legacy native request.
+  // The part of the surface shown, and where the panel shows it, black around it; no width: the output's size, all of the output.
   uint32_t sourceX, sourceY, sourceWidth, sourceHeight;
+  uint32_t panelX, panelY, panelWidth, panelHeight;
   Sm8750DpuCursorRequest cursor;
   // out
   uint32_t result;            // Sm8750DpuFlipResult
