@@ -8,7 +8,7 @@
 # Every C, C++ or Objective-C source with a main() in a tests directory is named in a run or in a script it starts.
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
 # Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
-# llvm.
+# llvm qemu-user.
 
 [[test]]
 name = "read-only-syscfg"
@@ -320,6 +320,17 @@ name = "camera"
 paths = ["drivers/soc/camera/", "drivers/board/erhai/camera/", "drivers/common/rpmh/CmdDb.h", "boards/erhai/board.toml"]
 run = '''
 make -s -C drivers/soc/camera test OUT="$OUT" CXX="c++ -fsanitize=address,undefined -fno-sanitize-recover=all"
+'''
+
+[[test]]
+name = "camera-denoise"
+paths = ["drivers/soc/camera/ErhaiCameraIsp.h", "drivers/soc/camera/tests/denoise_host.c"]
+run = '''
+build="-std=gnu11 -O1 -Wall -Wextra -Werror -fno-sanitize-recover=all -pthread -Idrivers/soc/camera -Idrivers/board/erhai/camera"
+cc $build -fsanitize=address,undefined drivers/soc/camera/tests/denoise_host.c -lm -o "$OUT/host"
+"$OUT/host"
+aarch64-linux-gnu-gcc $build -static drivers/soc/camera/tests/denoise_host.c -lm -o "$OUT/arm64"
+qemu-aarch64 "$OUT/arm64"
 '''
 
 [[test]]
