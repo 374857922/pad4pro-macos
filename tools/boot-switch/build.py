@@ -51,9 +51,7 @@ def main() -> int:
 
     sdk = os.environ.get("MACOS_SDK") or os.environ["SDK"]
     cc = os.environ.get("CC", "/usr/lib/llvm-21/bin/clang")
-    ld = os.environ.get("LD") or ("/opt/apple-toolchain/bin/aarch64-apple-darwin-ld"
-                                  if Path("/opt/apple-toolchain/bin/aarch64-apple-darwin-ld").is_file()
-                                  else "/usr/lib/llvm-21/bin/ld64.lld")
+    ld = os.environ.get("LD", "/opt/apple-toolchain/bin/aarch64-apple-macos-ld")
     signer = os.environ.get("SIGNER", "/usr/local/bin/rcodesign")
 
     macos_obj = out / "boot-switch-macos.o"

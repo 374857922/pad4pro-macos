@@ -1176,6 +1176,11 @@ paths = ["tests/build/test_build_keys.py", "tools/build", "tools/build-support/"
 run = "python3 tests/build/test_build_keys.py"
 
 [[test]]
+name = "build-available"
+paths = ["tests/build/test_available.py", "tools/", "userland/"]
+run = "python3 tests/build/test_available.py"
+
+[[test]]
 name = "build-preflight"
 paths = ["tools/build-support/preflight.py", "tests/build/test_preflight.py"]
 run = "python3 -m unittest -v tests/build/test_preflight.py"

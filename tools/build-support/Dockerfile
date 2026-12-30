@@ -109,3 +109,24 @@ RUN ln -sf /opt/apple-toolchain/bin/rcodesign /usr/local/bin/rcodesign \
  && ln -sf /opt/apple-toolchain/bin/rustup-init /usr/local/bin/rustup-init \
  && echo /opt/apple-toolchain/lib >/etc/ld.so.conf.d/apple-toolchain.conf && ldconfig
 ENV PATH=/opt/apple-toolchain/bin:/usr/lib/llvm-21/bin:$PATH
+
+# What Apple's clang links from its runtime library for `@available`: compiler-rt/lib/builtins/os_version_check.c.
+# Ubuntu's LLVM has no such library for macOS, and of its functions the SDK's libSystem exports the arithmetic but
+# not this one. clang finds it here by itself; aarch64-apple-macos-ld is ld64 with it, for links without clang.
+COPY <<'EOF' /tmp/available.c
+#include <stdbool.h>
+#include <stdint.h>
+struct build_version { uint32_t platform, version; };
+extern bool _availability_version_check(uint32_t count, const struct build_version *versions);
+int32_t __isPlatformVersionAtLeast(uint32_t platform, uint32_t major, uint32_t minor, uint32_t patch)
+{
+    const struct build_version wanted = {platform, major << 16 | minor << 8 | patch};
+    return _availability_version_check(1, &wanted);
+}
+EOF
+RUN set -eu; cd /tmp; library=$(clang -print-resource-dir)/lib/darwin/libclang_rt.osx.a; mkdir -p "${library%/*}"; \
+    for arch in arm64 arm64e; do \
+      clang -target "$arch-apple-macos14.0" -ffreestanding -fvisibility=hidden -Os -Wall -Werror -c available.c -o "$arch.o"; done; \
+    llvm-libtool-darwin -static -o "$library" arm64.o arm64e.o; rm available.c arm64.o arm64e.o; \
+    linker=/opt/apple-toolchain/bin/aarch64-apple-macos-ld; \
+    printf '#!/bin/sh\nexec /opt/apple-toolchain/bin/aarch64-apple-darwin-ld "$@" %s\n' "$library" >"$linker"; chmod 755 "$linker"

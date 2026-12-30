@@ -129,7 +129,7 @@ def _container_compile():
     (root / 'usr/local/bin').mkdir(parents=True, exist_ok=True)
     sdk = os.environ['MACOS_SDK']
     cc = '/usr/lib/ccache/clang'
-    ld = '/opt/apple-toolchain/bin/aarch64-apple-darwin-ld'
+    ld = '/opt/apple-toolchain/bin/aarch64-apple-macos-ld'
     signer = '/usr/local/bin/rcodesign'
     for name, folder, src_files, frameworks in [
         ('gop-shot', 'gop-shot', ('gop-shot.c', 'Decompress.m'),
