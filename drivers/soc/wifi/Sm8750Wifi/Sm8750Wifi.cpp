@@ -1611,24 +1611,16 @@ struct FirmwarePlan {
   FwLayout layout;
   uint32_t bytes = 0, segments = 0, tableEntries = 0;
   uint64_t sblBus = 0, tableBus = 0, contextBus = 0, segmentBus[kMhiMaxSegments] = {};
-  const char *partition = nullptr;
-  const char *directory = nullptr;
   int rc = 0;
 };
 
-// The image straight from the tablet's own modem_a into the DMA window: the boot loader into its buffer, each 512 KiB segment into
-// its own, then the BHIe vector table. The file is never held whole in the heap and nothing of it is logged.
+// The image into the DMA window: the boot loader into its buffer, each 512 KiB segment into its own, then the BHIe vector table.
+// Nothing of it is logged.
 bool loadFirmware(FirmwarePlan &plan)
 {
-  plan.rc = sm8750_wifi_firmware_open(&plan.partition);
+  plan.rc = sm8750_wifi_firmware_stat(kAmssName, &plan.bytes);
   if (plan.rc) {
-    note("firmware: no partition (%d: %s)", plan.rc,
-         plan.rc == Sm8750WifiFwNotReady ? "NativeUfs has not published it yet" : "not mounted");
-    return false;
-  }
-  plan.rc = sm8750_wifi_firmware_stat(kAmssName, &plan.bytes, &plan.directory);
-  if (plan.rc) {
-    note("firmware: %s not found on %s (%d)", kAmssName, plan.partition, plan.rc);
+    note("firmware: no %s (%d%s)", kAmssName, plan.rc, plan.rc == Sm8750WifiFwNotReady ? ": not handed over yet" : "");
     return false;
   }
   uint8_t magic[kElfMagicBytes] = {};
@@ -1638,9 +1630,8 @@ bool loadFirmware(FirmwarePlan &plan)
     note("firmware: %s (%u bytes) has no usable layout", kAmssName, plan.bytes);
     return false;
   }
-  note("firmware: %s/%s on %s, %u bytes: boot loader %u bytes, %s image %u bytes at %u", plan.directory, kAmssName,
-       plan.partition, plan.bytes, plan.layout.sblBytes, plan.layout.split ? "a second ELF" : "the whole file",
-       plan.layout.imageBytes, plan.layout.imageOffset);
+  note("firmware: %s, %u bytes: boot loader %u bytes, %s image %u bytes at %u", kAmssName, plan.bytes, plan.layout.sblBytes,
+       plan.layout.split ? "a second ELF" : "the whole file", plan.layout.imageBytes, plan.layout.imageOffset);
   plan.segments = (plan.layout.imageBytes + kMhiSegBytes - 1) / kMhiSegBytes;
   if (plan.segments > kMhiMaxSegments) {
     note("firmware: %u segments of 512 KiB is more than the %u this driver plans for", plan.segments, kMhiMaxSegments);
@@ -1703,7 +1694,6 @@ int level4(const LinkState &link)
   noteIdentity("at the start", boot);
   FirmwarePlan plan;
   if (!loadFirmware(plan)) {
-    sm8750_wifi_firmware_close();
     safeOff(gHw);
     return -2;
   }
@@ -1899,7 +1889,7 @@ int wlfwSendMessage(void *, uint8_t *buffer, uint32_t length)
 uint32_t wlfwFileSize(void *, const char *name)
 {
   uint32_t bytes = 0;
-  return sm8750_wifi_firmware_stat(name, &bytes, nullptr) ? 0 : bytes;
+  return sm8750_wifi_firmware_stat(name, &bytes) ? 0 : bytes;
 }
 int wlfwFileRead(void *, const char *name, uint64_t offset, void *to, uint32_t bytes)
 {
@@ -2335,7 +2325,7 @@ struct PassEnd {
   bool failed = false;        // that level failed
   bool opened = false;        // the port opened on this pass (Wi-Fi was back)
   uint64_t level7At = 0;      // when level 7 began on this pass (the profile's wait is counted from here)
-  uint64_t profileAt = 0;     // when the join profile was handed to this pass's first join 
+  uint64_t profileAt = 0;     // when the join profile was handed to this pass's first join
 };
 PassEnd gPass;
 Ce gCe;
@@ -2935,7 +2925,6 @@ extern "C" int sm8750_wifi_net_menu_join_profile(const struct sm8750_wifi_profil
   gJoinRequest.accept(generation, nowMs());
   IOLockUnlock(gProfileLock);
   workKick();
-  note("Sm8750WifiBootJoinReceiptV1: SET20 accepted; Sm8750WifiSET20Generation=%u", generation);
   note("Sm8750WifiMenuJoinProfile: menu join profile set (generation %u): a network name of %u byte(s), %s%s, the access point %s (none of it is logged)",
        generation, unsigned(incoming->ssid_len), sm8750_wifi_security_name(incoming->security),
        incoming->psk_len ? " with a passphrase" : "", (incoming->flags & Sm8750WifiProfileBssid) ? "given" : "not given");
@@ -3114,8 +3103,9 @@ uint32_t liveEnd(End end)
   return ended;
 }
 
-// The access point's block-ack action frames (category 3, WifiBa.h): an ADDBA request is kept for its TID here, and the ladder's turn (baTurn) sets up the TID's queue for the window and sends our
-// response; a DELBA of the access point's sets the TID back to a window of one. The completions of our responses are taken here.
+// The access point's block-ack action frames (category 3, WifiBa.h): an ADDBA request is kept for its TID here, and the ladder's
+// turn (baTurn) sets up the TID's queue for the window and sends our response; a DELBA of the access point's sets the TID back to a
+// window of one. The completions of our responses are taken here.
 uint32_t gAddbaRequests, gBaOther;   // since the boot (the counters' line)
 struct BaTidState {
   bool pending = false, delba = false, active = false, descTaken = false, queueSent = false;
@@ -6108,7 +6098,6 @@ __attribute__((noinline)) void ladderReset()
   gArena.used = 0;
   gArena.allocations = 0;
   gArena.failures = 0;
-  sm8750_wifi_firmware_close();
   renew(gImage);
   renew(gContexts);
   renew(gIpcr);
@@ -7057,7 +7046,6 @@ void Sm8750Wifi::runPass(uint32_t pass)
   levelBegin(5, kLevelDeadlineMs);
   rc = level5();
   levelEnd();
-  sm8750_wifi_firmware_close();
   if (rc) chipPut();   // level 5's failures end in safeOff too
   writeSummary("level 5");
   e.level = 5;

@@ -13,7 +13,7 @@ system sleep.
 |---|---|---|
 | 2 | the PMU's rails (shared with Bluetooth) and WLAN_EN | `WifiSurvey.h` (cmd-db and the PMIC's regulators), `WifiBringup.h` |
 | 3 | PCIe0, its PHY, the endpoint and its SMMU stream | `WifiBringup.h`, `WifiPhySeq.h` |
-| 4 | the firmware over MHI: BHI, BHIe, mission mode | `WifiMhi.h`, `WifiPbl.h`, `WifiIrq.h`, `WifiSmmuWindow.h`, `WifiFirmware.c`, `WifiSha256.h`, `WifiRddm.h` (its crash dump) |
+| 4 | the firmware over MHI: BHI, BHIe, mission mode | `WifiMhi.h`, `WifiPbl.h`, `WifiIrq.h`, `WifiSmmuWindow.h`, `../WifiFirmware.cpp`, `WifiSha256.h`, `WifiRddm.h` (its crash dump) |
 | 5 | the firmware's QMI service over the IPC router | `WifiChannels.h`, `WifiQrtr.c`, `WifiQmi.h`, `WifiWlfw.h` |
 | 6 | the copy engine, the host transport, the firmware's messages, two passive scans | `WifiCe.h`, `WifiHtc.h`, `WifiWmi.h`, `WifiHtt.h`, `WifiLink.h` |
 | 7 | the joins and the scans the system asks for | `WifiSta.h`, `WifiAssoc.h`, `WifiDot11.h`, `WifiHtVht.h`, `WifiHe.h`, `WifiSae.h`, `WifiBip.h`, `WifiBa.h`, `WifiNameScan.h` |

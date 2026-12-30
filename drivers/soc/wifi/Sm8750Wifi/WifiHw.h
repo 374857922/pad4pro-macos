@@ -324,11 +324,9 @@ constexpr RasEvent kRasEvents[] = {
   {"UR", 3, 0x03},     {"CA", 3, 0x04},     {"CTO", 3, 0x05},
 };
 constexpr unsigned kRasEventCount = sizeof kRasEvents / sizeof kRasEvents[0];
-// The firmware file (never in this repository): the stock modem_a FAT, image/peach/amss20.bin = ath12k's amss.bin, 6930496 bytes.
+// The firmware file: image/peach/amss20.bin of the stock modem partition = ath12k's amss.bin.
 // BHI carries its first 512 KiB (the secondary boot loader); BHIe carries the second ELF that follows when the bytes at 512 KiB are
 // "\177ELF" (peach), else the whole file (WCN7850). Segments of 512 KiB, as the 13T's cnss2 cuts them.
-constexpr const char *const kFirmwarePartitions[] = {"modem_a", "modem_b"};
-constexpr const char *const kFirmwareDirs[] = {"image/peach", "image"};
 constexpr const char *kAmssName = "amss20.bin";
 constexpr uint32_t kMhiSblBytes = 512 * 1024, kMhiSegBytes = 512 * 1024, kMhiMaxSegments = 32;
 // The identity of the stock file Ubuntu runs (xiaomipad-8pro-mainline firmware/sm8750-wlan.json, stock build OS3.0.303.0.WPYCNXM:

@@ -11,8 +11,6 @@
 //   3. the device reports READY; the host gives it its MHI context arrays and asks for M0;
 //   4. the secondary boot loader runs (EE = SBL); BHIe takes the rest of the image as a table of 512 KiB segments;
 //   5. the device reaches mission mode (EE = AMSS). Level 4 stops there: channels, QRTR and QMI are level 5 and up.
-// The firmware file is read at run time from the tablet's own `modem_a` FAT (`image/peach/amss20.bin`); nothing is ever staged in
-// this repository, and the image is dropped from memory when level 4 ends.
 #pragma once
 #include <stdint.h>
 #include "WifiHw.h"
