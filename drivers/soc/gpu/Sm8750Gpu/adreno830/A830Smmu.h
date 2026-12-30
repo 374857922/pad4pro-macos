@@ -115,7 +115,7 @@ enum : uint16_t {
  *   smmu_faults counts faults of enabled banks; irq_off bit 3 = 710 (CB0), bit 4 = 712 (CB2). */
 enum : uint32_t {A830SmmuIrqOffGpu=1u<<3,A830SmmuIrqOffGmu=1u<<4};
 
-/* Platform services, injected (host models drive every sequence): the kernel binding is A830SmmuKernelPlatform. */
+/* Platform services, injected (host models drive every sequence). */
 struct A830SmmuPlatform {
     void *cookie;
     uint64_t (*now_us)(void *cookie);                  /* monotonic */
@@ -314,8 +314,4 @@ public:
  * 64-bit store for 64-bit registers, dsb sy as the barrier. mmio must stay valid for the io's life. */
 struct A830SmmuMmio {volatile uint8_t *base;size_t bytes;};
 IOReturn A830SmmuBindMmio(A830SmmuMmio *mmio,ArmSmmu4KIo *io);
-/* The kernel platform: mach time, IODelay, scm for CP_SMMU_APERTURE (may be null), notify for the fault bottom half (may be
- * null; called with notify_cookie). The SPI members stay null: the orchestrator copies the PaganiArmCpu entry points it
- * resolved (Adreno830Os::spi_attach/spi_disable/spi_enable) into them. One kernel platform per boot. */
-IOReturn A830SmmuKernelPlatform(A830SmmuPlatform *platform,Sm8750Scm *scm,void (*notify)(void *),void *notify_cookie);
 #endif

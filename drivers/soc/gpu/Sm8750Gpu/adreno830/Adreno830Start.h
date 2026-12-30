@@ -124,9 +124,4 @@ enum : unsigned {Adreno830BoardIrqCount=10};
 inline constexpr Adreno830Firmware Adreno830Board::*Adreno830BoardFirmware[]={
     &Adreno830Board::gmu_fw,&Adreno830Board::sqe_fw,&Adreno830Board::aqe_fw,&Adreno830Board::zap_fw};
 
-#ifdef GPU_HOST_TEST
-extern "C" void adreno830_start_reset(void);   /* host tests only: forget that adreno830_start() already ran */
-void adreno830_set_os(const Adreno830Os *os);  /* host tests only: the kernel services the stages use */
-Adreno830Device *adreno830_device_for_test(void);
-#endif
 #endif

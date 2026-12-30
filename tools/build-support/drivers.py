@@ -181,7 +181,7 @@ def graphics():
     board = gpu / 'Sm8750Gpu/board'
     core = TURNIPMETAL / 'kernel'
     smmu = core / 'ArmSmmu4K'
-    units = 'Ring SmmuContext GmuContext GpuContext GmuMemory Pwrup Firmware FirmwareDefaults Sha256 KernelTime'.split()
+    units = 'Ring SmmuContext GmuContext GpuContext GmuMemory Pwrup Firmware FirmwareDefaults Sha256'.split()
     sources = [*sorted(core.glob('*.cpp')), *(a / ('NativeAdreno' + n + '.cpp') for n in units)]
     sources += [a / 'Adreno830Status.cpp']
     sources += [a / ('A830' + n + '.cpp') for n in

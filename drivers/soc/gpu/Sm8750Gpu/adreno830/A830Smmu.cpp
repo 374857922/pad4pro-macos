@@ -2,8 +2,6 @@
 #include "A830Smmu.h"
 #include "A830Regs.h"
 #include <string.h>
-#include <IOKit/IOLib.h>
-#include <kern/clock.h>
 
 /* ARCHITECTURE 4.5 (survey, take-over, LPAC, aperture, release), 4.6.4 (TLB maintenance budget), 4.12 (context-fault
  * interrupts, storm guard, polling), 4.17 (restore after a CX collapse). Every register access goes through io_; nothing here
@@ -1070,39 +1068,5 @@ IOReturn A830SmmuBindMmio(A830SmmuMmio *,ArmSmmu4KIo *io)
 {
     if(io)*io={};
     return kIOReturnUnsupported;
-}
-#endif
-
-#ifndef GPU_HOST_TEST
-namespace {
-struct KernelPlatform {Sm8750Scm *scm;void (*notify)(void *);void *cookie;} kernelPlatform;
-uint64_t kernelNowUs(void *)
-{
-    uint64_t nanoseconds=0;
-    absolutetime_to_nanoseconds(mach_absolute_time(),&nanoseconds);
-    return nanoseconds/1000;
-}
-void kernelDelayUs(void *,uint32_t microseconds) {IODelay(microseconds);}
-void kernelNotify(void *cookie)
-{
-    const KernelPlatform *k=static_cast<const KernelPlatform *>(cookie);
-    if(k->notify)k->notify(k->cookie);
-}
-int kernelAperture(void *cookie,uint32_t context_bank,int64_t *x0)
-{
-    const KernelPlatform *k=static_cast<const KernelPlatform *>(cookie);
-    if(!k->scm)return -1;
-    Sm8750SmcResult result{};
-    const Sm8750ScmStatus status=Sm8750ScmSetGpuSmmuAperture(k->scm,context_bank,&result);
-    if(x0)*x0=result.x0;
-    return status==Sm8750ScmOk?0:1;
-}
-}
-IOReturn A830SmmuKernelPlatform(A830SmmuPlatform *platform,Sm8750Scm *scm,void (*notify)(void *),void *notify_cookie)
-{
-    if(!platform)return kIOReturnBadArgument;
-    kernelPlatform={scm,notify,notify_cookie};
-    *platform={&kernelPlatform,kernelNowUs,kernelDelayUs,nullptr,nullptr,nullptr,kernelNotify,scm?kernelAperture:nullptr,nullptr};
-    return kIOReturnSuccess;
 }
 #endif

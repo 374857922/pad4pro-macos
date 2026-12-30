@@ -26,7 +26,7 @@
 
 class A830Gmu;
 
-/* Time and CPU services. The kernel set is A830GmuKernelOs() (NativeAdrenoKernelTime); host tests inject a model. */
+/* Time and CPU services; host tests inject a model. */
 struct A830GmuOs {
     void *cookie;
     uint64_t (*now_us)(void *cookie);              /* monotonic microseconds */
@@ -131,8 +131,7 @@ struct A830GmuHooks {
     void *gx_cookie;
 };
 
-/* Interrupt plumbing (ARCHITECTURE 4.12.1). The kernel set is A830GmuKernelIrqOps(): armcpu_spi_attach/disable/enable of
- * PaganiArmCpu and a kernel-high, once-only thread_call. disable/enable may be null (device-side masking only). */
+/* Interrupt plumbing (ARCHITECTURE 4.12.1). disable/enable may be null (device-side masking only). */
 struct A830GmuIrqOps {
     IOReturn (*attach)(uint32_t intid,bool edge,void (*handler)(void *),void *context,uint32_t *readback,uint64_t *router);
     IOReturn (*disable)(uint32_t intid);
@@ -307,8 +306,4 @@ enum : uint32_t {A830StatusIrqOffHfi=1u<<1,A830StatusIrqOffGmu=1u<<2};
 bool A830GmuDwordWindow(uint32_t dword,unsigned *window,uint32_t *offset);
 int A830GmuReadDword(const A830GmuIo &io,uint32_t dword,uint32_t *value);
 int A830GmuWriteDword(const A830GmuIo &io,uint32_t dword,uint32_t value);
-
-/* Kernel services (defined in kernel builds only). */
-const A830GmuOs *A830GmuKernelOs();
-const A830GmuIrqOps *A830GmuKernelIrqOps();
 #endif

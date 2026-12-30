@@ -1,10 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "A830Hfi.h"
 #include "Adreno830Status.h"
-#ifndef GPU_HOST_TEST
-#include <IOKit/IOLib.h>
-#include <kern/clock.h>
-#endif
 
 namespace {
 /* The shared region is Normal non-cacheable on both sides (CPU write-combined, GMU NC): queue data and indexes are
@@ -610,36 +606,3 @@ IOReturn A830Hfi::drainDebug()
     unlock();
     return result;
 }
-
-/* ---- kernel services ------------------------------------------------------------------------------------------------ */
-
-#ifndef GPU_HOST_TEST
-namespace {
-IOLock *hfiLock;
-void kernelSleep(void *,uint32_t microseconds) {IODelay(microseconds);}   /* blocks above the platform spin threshold */
-uint64_t kernelNow(void *)
-{
-    uint64_t nanoseconds=0;
-    absolutetime_to_nanoseconds(mach_absolute_time(),&nanoseconds);
-    return nanoseconds/1000;
-}
-void kernelLock(void *) {IOLockLock(hfiLock);}
-void kernelUnlock(void *) {IOLockUnlock(hfiLock);}
-}
-
-IOReturn A830HfiKernelServices(A830HfiIo *io)
-{
-    if(!io)return kIOReturnBadArgument;
-    if(!__atomic_load_n(&hfiLock,__ATOMIC_ACQUIRE)) {
-        IOLock *lock=IOLockAlloc();
-        if(!lock)return kIOReturnNoMemory;
-        IOLock *expected=nullptr;
-        if(!__atomic_compare_exchange_n(&hfiLock,&expected,lock,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))IOLockFree(lock);
-    }
-    io->sleep=kernelSleep;
-    io->now=kernelNow;
-    io->lock=kernelLock;
-    io->unlock=kernelUnlock;
-    return kIOReturnSuccess;
-}
-#endif
