@@ -29,9 +29,6 @@
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <string.h>
-#include <sys/sysctl.h>
-#include <sys/errno.h>
-#include <Sm8750BoardTemps.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 SYSCTL_DECL(_machdep);
