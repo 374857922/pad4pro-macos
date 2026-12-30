@@ -3061,10 +3061,8 @@ bool rearmJoin()
 
 bool level8Event(uint32_t id, const uint8_t *payload, uint32_t length);
 
-// Level 7's background scan (review of today's merges, #1): a fast restart publishes no scan list, and the published one is the
-// menu's and every registry reader's; once the fast join's port has been open 10 s, one passive scan of every channel runs
-// beside the association (the firmware leaves the channel between its beacons), its frames fill the link's list as level 6's
-// do, and the list is published at its end.
+// Level 7's background scan: one passive scan of every channel beside the association (the firmware leaves the channel between its
+// beacons) or on the idle radio. Its frames fill the link's list as level 6's do.
 enum : uint32_t { kBgScanNone = 0, kBgScanArmed, kBgScanSent, kBgScanOver };
 uint32_t gBgScan, gBgScanIdNow, gBgScanSeed, gBgScanCount;
 bool gBgScanDone, gBgScanRefused;
@@ -5842,18 +5840,14 @@ __attribute__((noinline)) void bgScanTurn(IOService *owner, uint64_t now, bool m
         scanRoundAbort(gLink.scan);
       }
     }
-    // (review of ee9980a, #1 and #6) a list is published only from a scan that ran to its end and found more than it began
-    // with; a refusal, a timeout or a stop keeps the list published before (a fast pass's one seeded entry must never replace
-    // the boot's whole list)
-    // (a list that began with more than the fast pass's one seeded entry is published refreshed even when it did not grow: its
-    // entries' signals and ages are the scan's; and one that forgot a network is published, so that airportd stops seeing it)
-    const bool publish = gBgScanDone && !gBgScanRefused && (gLink.scan.count > gBgScanSeed || gBgScanSeed > 1 || expired);
+    // A scan that was refused, cut short or ran out of time heard only a part: the list published before stays.
+    const bool publish = gBgScanDone && !gBgScanRefused;
     note("level 7: the background scan %s after %llu ms: %u network(s) in the list (%u before it), %s",
          gBgScanRefused ? "did not complete" : gBgScanDone ? "ended" : stopping ? "was cut short by the stop" : "ran out of time",
          (unsigned long long)(now - gBgScanAt), gLink.scan.count, gBgScanSeed,
          publish ? "published" : "not published: the list published before stays");
     if (publish) publishScan(owner, gLink.scan);
-    liveBgEnded(gBgScanDone && !gBgScanRefused);
+    liveBgEnded(publish);
   }
 }
 
