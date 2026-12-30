@@ -542,6 +542,9 @@ def collection(output, inputs, persistent):
     ensure_collection_env(output, inputs)
     run(sys.executable, REPO / 'tools/build-support/collection.py', output, *mode,
         env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+    header = output / 'builder/out/k27/xnu/security/mac_policy.h'
+    if header.is_file():  # a prebuilt kernel has no headers; the build it came from made this check
+        run(sys.executable, REPO / 'tools/build-support/kc/kc-hooks.py', output / f'kernelcollection{suffix}.bin', header)
     if driver_versions() != versions or collection_link_version(persistent, kernel_sha, versions) != link_ver:
         sys.exit('Driver inputs changed during compilation. Run the collection build again.')
     pc['store_tree'](cache_root, 'collection', link_ver, coll_items,
@@ -850,6 +853,7 @@ def firmware_version(esp):
         'input': board_cfg['input'],
         'boot': board_cfg.get('boot', {}),
         'touch': [board_cfg.get('touch'), board_cfg['display']['panel']['active']],
+        'display_scale': board_cfg['adt']['chosen']['u32']['display-scale'],
         'product_name': board_cfg['adt']['product']['string']['product-name'],
         'esp_name': layout['ESP_NAME'],
         'linux_rootfs_name': layout.get('LINUX_ROOTFS_NAME') if esp else None,
@@ -1098,7 +1102,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         # Sleep defaults aligned with Linux sm8750.dtsi (domain_ss3 0x0200c354: 7.2 ms entry+exit, 10.15 ms min-residency;
         # OSI enabled via sm8750-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12), which the
         # kernel reserves before the ADSP starts; sm8750-llcc-island-live=1 reads it again at suspend entry.
-        wake_mask = 0x5 | (0x2 if lid else 0) | (0x20 if touch else 0)
+        wake_mask = 0x5 | (0x2 if lid else 0) | (0x10 if lid and 'kbd_gpio' in sleep_cfg else 0) | (0x20 if touch else 0)
         args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-state=3 sm8750-sleep-poll=250'
                  f' sm8750-llcc-island-live=1 sm8750-sleep-wake={wake_mask:#x}'
                  f' sm8750-policy-lid={int(lid and sleep_cfg["lid_enabled"])}')

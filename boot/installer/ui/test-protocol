@@ -53,7 +53,7 @@ def main():
                  selected='android-macos')
     # A tap on a label that is not on the screen ends the run.
     restore = [step for m, labels in zip([m for m in samples if m.get('mode') == 'restore-android'],
-                                         [['确认恢复 Android'], ['正在恢复 Android'], ['已恢复 Android', '重启进入 Android']])
+                                         [['确认恢复 Android'], ['正在恢复 Android'], ['已恢复 Android', '重启进入 Android'], ['已恢复 Android', '重启']])
                for step in (m, *({'tap': label} for label in labels))]
     def downloading(state):
         return dict(progress, steps=[dict(step, file='boot.tar.zst', transfer=state)
@@ -70,7 +70,7 @@ def main():
         {'tap': '当前已是最新版本 (0.14.0)'},
         dict(welcome_installed, update_check={'state': 'error', 'detail': 'network unreachable'}),
         {'tap': '无法检查更新：network unreachable'},
-        {'tap': '重装 macOS'},
+        {'tap': '更换网络或代理'}, {'tap': '重装 macOS'},
         first['layouts'], {'tap': 'Android + Ubuntu + macOS'}, {'tap': 'English · US'}, {'tap': '继续'},
         {'tap': '调整大小'}, {'press': [310, 620]}, {'move': [984, 900]}, {'release': 1}, {'tap': '120 GB'}, {'tap': '117 GB'},
         # Continue does nothing while the number is out of range.
@@ -132,7 +132,7 @@ def main():
     want = [
         {'action': 'lang', 'value': 'en'}, {'action': 'lang', 'value': 'zh'}, {'action': 'wifi_open'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'install'},
         {'action': 'default_system', 'value': 'linux'}, {'action': 'default_system', 'value': 'android'}, {'action': 'reboot'},
-        {'action': 'check_update'}, {'action': 'check_preview'}, {'action': 'reboot'},
+        {'action': 'check_update'}, {'action': 'check_preview'}, {'action': 'reboot'}, {'action': 'change_network'},
         {'action': 'mode', 'value': 'reinstall-macos'},
         *({'action': 'layout', 'id': 'android-linux-macos', 'region': 'en_US', 'sizes': {'android': android, 'linux': linux}}
           for android, linux in ((16, 221), (120, 99), (120, 274))), {'action': 'back'},
@@ -148,7 +148,7 @@ def main():
         {'action': 'pause'}, {'action': 'resume'}, {'action': 'cancel_download'},
         {'action': 'change_network'},
         {'action': 'reboot'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'update'}, {'action': 'reboot'},
-        {'action': 'reboot'},
+        {'action': 'reboot'}, {'action': 'reboot'},
         {'action': 'back'}, {'action': 'poweroff'},
     ]
     if run.returncode or got != want:

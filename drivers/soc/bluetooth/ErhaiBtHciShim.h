@@ -119,6 +119,7 @@ struct ErhaiBtHciShim {
   ScanTrans scanTrans = ScanTrans::Idle;
   bool leScanActive = false;
   uint16_t pendingScanOpcode = 0;  // a standard scan command on the wire, not a translated one
+  bool scanHeld = false;           // the next scan command waits in txBuf for that one's answer
   bool pendingScanEnable = false;
   uint16_t scanReplyOpcode = 0xfdd0u;
   uint8_t scanReplySub2 = 0x01u;
@@ -247,14 +248,17 @@ struct ErhaiBtHciShim {
 
   bool isLeHandle(uint16_t handle) const { return findLeHandle(handle) >= 0; }
 
-  bool translating() const { return scanTrans != ScanTrans::Idle || advRandTrans != AdvRandTrans::Idle; }
+  bool waitingForController() const
+  {
+    return scanTrans != ScanTrans::Idle || advRandTrans != AdvRandTrans::Idle || (scanHeld && pendingScanOpcode);
+  }
   bool txPending() const
   {
-    return txReady || txHave != 0 || txDiscard != 0 || synthTxLen != 0 || translating();
+    return txReady || txHave != 0 || txDiscard != 0 || synthTxLen != 0 || waitingForController();
   }
   bool hasTxWork(bool hostQueued = false) const
   {
-    return txReady || synthTxLen != 0 || (hostQueued && !translating());
+    return txReady || synthTxLen != 0 || (hostQueued && !waitingForController());
   }
   bool hasDrainableRx() const
   {
@@ -768,7 +772,13 @@ struct ErhaiBtHciShim {
     }
   }
 
-  // Bluetooth Core Vol 4 Part E 7.8.11 and 7.8.65: LE Set (Extended) Scan Enable.
+  // LE Set (Extended) Scan Parameters and Enable: Bluetooth Core Vol 4 Part E 7.8.10, 7.8.11, 7.8.64, 7.8.65.
+  static bool scanCommand(uint16_t opcode)
+  {
+    return opcode == 0x200bu || opcode == 0x200cu || opcode == 0x2041u || opcode == 0x2042u;
+  }
+
+  // The Enable ones, 7.8.11 and 7.8.65.
   static bool directScan(uint16_t opcode, uint8_t plen)
   {
     return (opcode == 0x200cu && plen == 2u) || (opcode == 0x2042u && plen == 6u);
@@ -1190,7 +1200,8 @@ struct ErhaiBtHciShim {
       txReady = true;
       return 1;
     }
-    if (translating()) return 0;
+    if (waitingForController()) return 0;
+    scanHeld = false;
     for (;;) {
       while (txDiscard > 0) {
         const uint32_t want = txDiscard < kTxBufBytes ? uint32_t(txDiscard) : uint32_t(kTxBufBytes);
@@ -1232,7 +1243,10 @@ struct ErhaiBtHciShim {
                                                  (txBuf[3] >= 20u && txBuf[5] == 0x39u)) && txBuf[4] == 0x04u;
         const bool bcmScan = opcode == 0xfe29u && txBuf[3] == 9u;
         // Leave the next scan in txBuf: its translation needs the result, and both may use 0x2042.
-        if (pendingScanOpcode && (srsScan || bcmScan || directScan(opcode, txBuf[3]))) return 0;
+        if (pendingScanOpcode && (srsScan || bcmScan || directScan(opcode, txBuf[3]))) {
+          scanHeld = true;
+          return 0;
+        }
         if (srsScan) {
           translateSrsScan(txBuf + 4, txBuf[3]);
           return 1;

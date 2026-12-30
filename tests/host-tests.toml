@@ -378,6 +378,19 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 '''
 
 [[test]]
+name = "audio-input-tap"
+paths = ["drivers/soc/audio/Sm8750Audio/AudioInputTap.h", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/soc/audio/tests/input_tap.cpp"]
+run = '''
+d=drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp
+grep -q '!sm8750_audio_client_type_allowed(type, isInput)) return' "$d"
+grep -q 'isTap && !sm8750_audio_tap_selector_allowed(selector)) return' "$d"
+grep -q 'options = isTap ? kIOMapReadOnly : 0' "$d"
+test "$(grep -c '"is running", runningForHal()' "$d")" = 3
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio drivers/soc/audio/tests/input_tap.cpp -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "audio-device-controls"
 paths = ["drivers/soc/audio/AudioDeviceControls.h", "drivers/soc/audio/tests/device_controls.cpp", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/common/privilege/"]
 run = '''
@@ -681,6 +694,11 @@ run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
 name = "power-charge"
 paths = ["drivers/soc/power/", "drivers/board/erhai/charge/", "boards/erhai/board.toml"]
 run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OUT/ErhaiPowerBoard.h && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I$OUT -Idrivers/soc/power -Idrivers/board/erhai/charge -Idrivers/soc/power/protocol drivers/soc/power/tests/charge.cpp -o $OUT/t && $OUT/t"
+
+[[test]]
+name = "power-otg-source"
+paths = ["drivers/soc/power/OtgSource.h", "drivers/soc/power/ChargeLevers.h", "drivers/soc/power/protocol/BatteryBattmgr.h", "drivers/soc/power/tests/otg.cpp"]
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/otg.cpp -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-controls"
@@ -1037,7 +1055,7 @@ run = "python3 tests/image/test_system_swap.py"
 
 [[test]]
 name = "image-project-links"
-paths = ["tests/image/test_project_links.py", "image/project-links.sh"]
+paths = ["tests/image/test_project_links.py", "image/project-links.sh", "image/system-settings"]
 run = "python3 tests/image/test_project_links.py"
 
 [[test]]
@@ -1095,6 +1113,11 @@ run = "python3 -m unittest tests/build/test_desktop_collection.py"
 name = "build-cache"
 paths = ["tests/build/", "tools/build", "tools/build-support/", "tools/boot-build-kc.py", "tools/boot-switch/", "tools/installer-pack", "tools/installer/sparse.py", "tools/project_identity.py", "boards/erhai/board.toml", "boot/stage0/handoff.h", "image/org.erhai.boot-healthy.plist"]
 run = "python3 tests/build/test_build_cache.py"
+
+[[test]]
+name = "kc-hooks"
+paths = ["tests/build/test_kc_hooks.py", "tools/build-support/kc/kc-hooks.py", "tools/build-support/kc/ptrauth_disc.py"]
+run = "python3 tests/build/test_kc_hooks.py"
 
 [[test]]
 name = "board-dir"
@@ -1361,6 +1384,7 @@ paths = [
   "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-observe-touch-pdc-across-s2idle.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-add-touch-PDC-wakeup-in-s2idle.patch",
+  "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch",
   "tests/kernel/test_pdc_wake.c",
 ]
 run = '''
@@ -1371,6 +1395,7 @@ git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h \
   "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-observe-touch-pdc-across-s2idle.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-touch-PDC-wakeup-in-s2idle.patch"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch"
 ! grep -qiE '^\+.*(0x16000000|GICD|sm8750-rtc-wake)' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch" || exit 1
 grep -q 'armcpu_spi_attach' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch"
 grep -q 'armcpu_spi_set_enabled' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch"
@@ -1422,6 +1447,7 @@ paths = [
   "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-add-touch-PDC-wakeup-in-s2idle.patch",
+  "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch",
   "tests/kernel/test_pm_wake_and_cancel.c",
 ]
 run = '''
@@ -1441,6 +1467,7 @@ git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/pa
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-end-a-sleep-at-a-wake-the-user-scheduled.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-touch-PDC-wakeup-in-s2idle.patch"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_pm_wake_and_cancel.c -o "$OUT/t"
 "$OUT/t"
@@ -1760,6 +1787,21 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
+name = "kernel-pmic-log"
+paths = [
+  "kernel/patches/xnu-12377.121.6/local/arm64-say-who-reset-the-tablet-from-the-PMIC-s-own-log.patch",
+  "tests/kernel/test_pmic_log.c",
+]
+run = '''
+git init -q "$OUT/xnu"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/erhai_pmic_log.h \
+  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-say-who-reset-the-tablet-from-the-PMIC-s-own-log.patch"
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$OUT/xnu/osfmk/arm64" tests/kernel/test_pmic_log.c -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "kernel-panic-record"
 paths = [
   "kernel/patches/xnu-12377.121.6/local/arm64-keep-the-panic-string-and-the-console-before-it-across.patch",
@@ -2069,6 +2111,11 @@ paths = ["tests/installer/test_ota_auth.py", "tests/installer/test_sign_installe
 run = "python3 tests/installer/test_ota_auth.py && python3 tests/installer/test_sign_installer_ota.py"
 
 [[test]]
+name = "installer-slots"
+paths = ["tests/installer/test_slots.py", "tools/installer/slots.py", "tools/build-support/avbtool.py"]
+run = "python3 tests/installer/test_slots.py"
+
+[[test]]
 name = "installer-tablet"
 paths = ["tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
 run = "python3 tests/installer/test_tablet.py"
@@ -2102,4 +2149,26 @@ for h in IOKit/IOLib.h IOKit/IOService.h IOKit/IOTypes.h IOKit/hidevent/IOHIDEve
   echo '#include "hid_sensor_fixture.h"' > "$OUT/host/$h"
 done
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -Idrivers/common/hid -Idrivers/common/hid/tests -Idrivers/soc/thermal -Idrivers/soc/power drivers/common/hid/tests/hid_sensor_host.cpp -o "$OUT/t" && "$OUT/t"
+'''
+
+[[test]]
+name = "aop-audio-plugin"
+paths = ["userland/aop-audio-plugin/", "drivers/soc/audio/Sm8750Audio/AudioTiming.h", "tools/build-support/desktop.py"]
+run = '''
+p=userland/aop-audio-plugin
+grep -q '(s == kProp_AVTC || s == kProp_AVTE) && !erhai_aop_platform_client(inClientPID)' "$p/ErhaiAOPAudioPlugin.m"
+for t in aop_ring_host platform_client; do
+    cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$p" -Idrivers/soc/audio/Sm8750Audio "$p/tests/$t.c" -lm -o "$OUT/$t"
+    "$OUT/$t"
+done
+python3 - "$OUT" <<'PY'
+# The image links the bundle, not its files, from the folder that coreaudiod looks in.
+import runpy, sys
+from pathlib import Path
+out, bundle = Path(sys.argv[1]), 'Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver'
+(out / 'file').write_bytes(b'')
+files = [dict(source=str(out / 'file'), path=f'Library/{bundle}/Contents/{name}', volume='Project', mode=0o644) for name in ('Info.plist', 'MacOS/ErhaiAOPAudioPlugin')]
+listing = runpy.run_path('tools/build-support/desktop.py')['relocate'](files, out)
+assert listing.read_text() == f'Library/{bundle}\topt/erhai/{bundle}\n', listing.read_text()
+PY
 '''

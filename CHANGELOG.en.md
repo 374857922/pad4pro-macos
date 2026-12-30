@@ -3,6 +3,60 @@
 
 [中文](CHANGELOG.md)
 
+## 1.1.0
+
+2026-12-30
+
+This release improves reliability and everyday use. The desktop, the lock screen and the login window share one on-screen keyboard, which splits in two in landscape; the power key with a volume key takes a screenshot; the touch screen no longer reacts to a closed keyboard cover while an external display is in use. XProtect runs again, and text recognition in Photos and Live Text works again. "Hey Siri" is a new option.
+
+**On-screen keyboard, keyboard cover and pen**
+
+- **The lock screen and the login window** use the desktop's on-screen keyboard, which is accurate in portrait (#1054, #1037). In landscape, holding the hide key splits it into two halves for two thumbs; holding it again joins them (#754).
+- **Screenshots**: press the power key and the volume key beside it together (#816).
+- **Keyboard cover**: attaching it or waking no longer dims the screen by a step (#941); the pointer no longer jumps ahead around a key press (#840); the menu bar shows the cover's battery (#1057); a key of the cover wakes the tablet, by @wuyi-levard.
+- **With the cover closed and an external display in use**, touch and pen are off, so the cover no longer touches the screen (#969).
+- **A first generation pen** is found when it is laid on the charger (#424).
+- **The volume keys** follow the orientation of the screen, by @SimonD0711.
+
+**Display and graphics**
+
+- **True Tone and Night Shift** are computed in linear light, so saturated colours keep their hue; translucent gradients have no bands; a touch ends the low refresh rate of a still picture at once. By @stmtc233.
+- **The GPU clock during video** is no longer raised by an interface that redraws now and then (#929); Low Power Mode lets the GPU go to 607 MHz, so the desktop no longer drops frames (#925).
+- **The progress bar at start-up** is drawn in full (#902). Thanks to @stmtc233 for the scale of the start-up screen.
+- **The graphics driver** is TurnipMetal 1.1.0; see its [changelog](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
+
+**External displays and USB**
+
+- Unplugging a display, changing its mode and changing pictures in quick succession are more stable. Thanks to @Jack4A and @chinghoi.
+- **The USB-C port** detects a device again after it was empty or held an unpowered drive or dock (#986, #886).
+- Apple's USB keyboards, mice and other input devices are handled by the system's own driver.
+
+**Power**
+
+- **A charger connected after the battery ran out** turns the screen on; no forced restart is needed.
+- **Fast charging ends before a restart or shutdown**, so a tablet restarted with its charger connected is no longer left at 5 W (#979).
+
+**System**
+
+- **All eight CPU cores**: sometimes one core stopped working after a start, until the next restart. This no longer happens.
+- **XProtect and endpoint security** run again.
+- **Text recognition**: search in Photos and Live Text work again.
+- **"Hey Siri"** is in System Settings → Siri and is off by default. While it is on, the microphone listens all the time and the menu bar shows no recording indicator. By @wuyi-levard.
+- **A program whose signed pointer fails its check** is ended by itself; the system no longer restarts.
+- Each tablet shows its own model name. After an abnormal restart, the cause recorded by the power chip can be read.
+
+**Wireless**
+
+- **With AirDrop open to everyone**, Wi-Fi on 5 GHz no longer stops periodically (#906); a connected tablet no longer scans every two minutes.
+- **802.1X enterprise networks** leave enough time to confirm the certificate (#607).
+- **Bluetooth**: its thread sleeps while it waits for an answer during a search or a transfer, and no data is lost under heavy traffic; fixes by @John962-65, @percyHu1997 and @lester2pastm.
+- **The microphone gain** follows the system's setting, by @percyHu1997.
+
+**Installation and updates**
+
+- **Installations that keep Android**: when Android is in slot B, or a system update has not finished, the installer says so and stops before it writes anything (#970, #977).
+- When the check for a new version fails, another network can be chosen, and the Wi-Fi step can be reached again before the installation starts; an interrupted reinstall resumes with its own settings; a reinstall of the same macOS reuses the files already downloaded. By @bisucrose, @percyHu1997, @matyle and @John962-65.
+
 ## 1.0.1
 
 2026-12-29

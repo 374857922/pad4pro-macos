@@ -53,7 +53,7 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 - 换一个能访问 GitHub 的网络，例如在路由器上配置了代理的网络，或开着代理的电脑、手机共享出来的热点；
 - 或者在电脑、手机上运行代理软件并允许局域网连接，在安装器 Wi‑Fi 屏的“HTTP 代理（可选）”里填它的地址和端口（例如 `192.168.1.10:7890`），这次的所有下载都经过它。只支持 HTTP 代理，多数代理软件的 HTTP 端口或混合端口都可以。
 
-下载开始以后也可以换：点进度屏上的“更换网络或代理”，回到 Wi‑Fi 屏。
+检查更新失败时，提示下面有“更换网络或代理”：回到 Wi‑Fi 屏，连上后自动重新检查。下载开始以后也可以换：点进度屏上的“更换网络或代理”，回到 Wi‑Fi 屏。
 
 网络没有提供 DNS 时，Wi‑Fi 屏会直接提示。按 IP 地址填写的 HTTP 代理由代理解析域名，这时平板不需要 DNS。
 
@@ -76,6 +76,16 @@ Release 的预构建包不含 Apple 文件，也没有和 Apple 内核扩展链�
 - **备份到哪里**：局域网里的 SMB 共享（Mac 或 NAS），或者接在 USB-C 口的硬盘。
 - **能恢复什么**：和 Apple 芯片的 Mac 一样，时间机器不恢复系统本身。系统用本项目的安装器重装，账户、应用和文件再用“迁移助理”从备份里取回。
 - **什么时候需要**：在平板上选“更新”会保留 macOS 的用户数据；“重装 macOS”和“全新安装”会清空，之前先备份。
+
+## “迁移助理”传完后每次开机都要求重启怎么办
+
+从另一台 Mac 迁移时，数据传完先放在暂存区，重启之后才由系统搬到位。停在“重新启动”那一页时，先等几分钟，让它搬完，再按 Command-Q 退出这一页进入桌面。下一次开机还出现，在“终端”里运行下面这条命令，把输出附在 Issue 里：
+
+```sh
+grep -E 'SMShoveStep|systemmigrationd' /var/log/install.log | tail -n 200
+```
+
+有 `Shove failed` 的，说明数据没有搬成功。
 
 ## 默认账户和密码是什么
 
@@ -103,6 +113,13 @@ fastboot reboot
 
 第一种情况恢复后又能启动 7 次。布局里有 Android 的，从启动菜单进一次 Android 的桌面，它会写上“启动成功”的标记，之后不再计数；没有 Android 的，用 0.15.0 或更新的版本[更新](INSTALL.md#升级)一次，它会写上这个标记，数据保留。
 
+## 安装器说 Android 在 B 槽，或者系统更新没有完成
+
+- **`Android is in slot B`**：Android 现在在 B 槽，A 槽的启动分区是旧版本，装完后 Android 会黑屏。没有写入任何内容。请先启动 Android，用本地安装装一次同版本的完整包，让系统换到 A 槽，再来安装。
+- **`Android has not finished a system update`**：Android 的系统更新还没完成，一部分还在 `userdata` 里，擦掉以后 Android 起不来。没有写入任何内容。请先启动 Android，等更新完成，再来安装。
+
+两条只针对含 Android 的全新安装。macOS 布局、更新和“重装 macOS”不受影响；自制系统的 vbmeta 没有描述系统分区或者关了校验时，不作这个判断。“恢复 Android”不受第一条限制，见[恢复 Android](INSTALL.md#恢复-android)。
+
 ## 哪些不能用，有哪些限制
 
 不能用：
@@ -115,7 +132,7 @@ fastboot reboot
 
 已知限制：
 
-- 睡眠时系统不在后台更新数据（Mac 上的“电能小憩”）：平板只在你按电源键、打开键盘盖、插上充电器，或到了应用、`pmset` 预约的时间时醒来。
+- 睡眠时系统不在后台更新数据（Mac 上的“电能小憩”）：平板只在你按电源键、打开键盘盖、按键盘盖上的键、插上充电器，或到了应用、`pmset` 预约的时间时醒来。
 - 外接显示器同时只能接一台；平板只有一个 USB-C 口，要同时接显示器、外设和充电，需要带供电的扩展坞。
 - 用平板上的“屏幕共享”连接别的 Mac 时请选“标准”：“高性能”用 4:4:4 的视频，这块芯片只能解码 4:2:0，画面是黑的。
 - 没有 Ubuntu 时，可以从「安装与更新」修改默认系统，但不能改倒计时，见[启动菜单](INSTALL.md#启动菜单)。
@@ -155,7 +172,7 @@ sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bo
 | 隔空投送的配对码 | 关闭 | 用配对码时，同一个 Apple 账户的设备互相看不到，见[上文](#登录了-apple-账户隔空投送和接力能用吗) |
 | Apple Music 的 HLS 串流（`noHLS`） | 关闭 | “音乐”默认用的 HLS 串流需要 Apple 的安全芯片，在平板上播放不了；关闭后，歌曲改用 Apple 的 256 kbps AAC 文件，仍由系统校验订阅。只通过 HLS 提供的无损和杜比全景声不能用 |
 | 蓝牙 GATT MTU | 512（原生 527） | 官方键盘取下后走蓝牙时，它的 HID 报告描述符有 567 字节，超过 ATT 属性 512 字节的上限；MTU 为 517 时系统只读到前 516 字节，键盘和触控板都用不了。每次开机检查一遍 |
-| 后台服务：watchdogd、mobileactivationd、prngseedd、xprotectd、endpointsecurityd，下载 Apple 智能模型的 modelcatalogd 和 ModelCatalogAgent，以及提示 macOS 更新的 SoftwareUpdateNotificationManager | 关闭 | 前五个在这台平板上跑起来有害：反复重启、让调用它们的程序一直等待，或者退出时让内核出错。macOS 把所有不是虚拟机的 Mac 都算作支持 Apple 智能，会给这里没有的神经网络引擎下载几 GB 的模型，所以不下载模型，Apple 智能的功能显示为模型不可用；Spotlight 和 Siri 照常可用。macOS 的更新在这里装不了，所以不提示。触控 ID、NFC、蜂窝等服务照常运行，自己发现没有硬件，和没有这些硬件的 Mac 一样。清单和每项的原因见 `image/disabled-jobs`。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
+| 后台服务：watchdogd、mobileactivationd、prngseedd，下载 Apple 智能模型的 modelcatalogd 和 ModelCatalogAgent，以及提示 macOS 更新的 SoftwareUpdateNotificationManager | 关闭 | 前三个在这台平板上跑起来有害：反复重启、让调用它们的程序一直等待，或者退出时让内核出错。macOS 把所有不是虚拟机的 Mac 都算作支持 Apple 智能，会给这里没有的神经网络引擎下载几 GB 的模型，所以不下载模型，Apple 智能的功能显示为模型不可用；Spotlight 和 Siri 照常可用。macOS 的更新在这里装不了，所以不提示。触控 ID、NFC、蜂窝等服务照常运行，自己发现没有硬件，和没有这些硬件的 Mac 一样。清单和每项的原因见 `image/disabled-jobs`。升级时也会在开机时关闭；新版本不再关闭的服务，升级后开机时重新打开 |
 
 新账户的默认壁纸是系统自带的静态壁纸 Mac Blue：动态壁纸常驻约 164 MB 内存，其中约 100 MB 是显存。动态壁纸都还在，可以在系统设置里换回。屏幕保护程序、唤醒时要不要密码和 Spotlight 都和原生一样。安全方面的不同见[安全说明](../SECURITY.md)。
 
@@ -195,6 +212,14 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 
 没有看到提示，或者点了“取消”，把键盘盖取下再吸附一次。不想再用，在“系统设置 › 蓝牙”里忽略这个设备。
 
+## 没有键盘怎么打字、怎么截图
+
+手指点进文本框，屏幕键盘就升起；锁屏和登录页上它一直在屏幕顶部。用鼠标点文本框不会升起，菜单栏的键盘图标随时可以打开或收起它。横屏时长按右下角的收起键，键盘分成左右两半，再长按一次合回整条。
+
+同时短按电源键和旁边的音量键，截取全屏，等于按 ⇧⌘3。
+
+锁屏和登录页上的键盘如果没有出现或按不动，同时短按这两个键，换成系统自带的辅助功能键盘，再按一次换回来。
+
 ## 手写笔写不出来怎么办
 
 手写笔要先经蓝牙收到平板的指令，才向屏幕发信号。登录后运行的应用 ErhaiPen 负责这一步：
@@ -225,7 +250,7 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 - **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。
 - **应用崩溃**：崩溃报告在 `/Library/Logs/DiagnosticReports` 和 `~/Library/Logs/DiagnosticReports`。
 - **内核日志**：`sudo dmesg > ~/Desktop/kernel-log.txt`。
-- **平板自己重启了**：重启后尽快运行 `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` 和 `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt`，附上这两个文件：前者写明上一次是怎么结束的（正常重启、内核 panic、看门狗或启动守卫的复位），后者是重启前的内核日志。
+- **平板自己重启了**：重启后尽快运行 `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` 和 `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt`，附上这两个文件：前者写明上一次是怎么结束的（正常重启、内核 panic、启动守卫的复位），以及电源芯片记下的最近三次复位（软件或看门狗、供电电压下降、过温、电源故障、长按按键），后者是重启前的内核日志。
 - **充电慢或充不进**：拔下充电器后、重启之前，运行 `ioreg -r -c ErhaiPower -d 1 | grep LastCharge > ~/Desktop/last-charge.txt`，附上这个文件，写明充电器的型号。它记着最近一次充电走的通路、最高功率、时长和充电器报告的档位。
 - **桌面突然退回登录界面**：这是窗口服务器退出，不是重启。0.14.1 及更早版本的图形驱动会引起它，先更新到 0.15.0 或更新的版本。更新后仍然出现的，附上 `/Library/Logs/DiagnosticReports` 里时间对得上的 `WindowServer` 报告和这时段的系统日志。
 - **安装或升级出错**：附上出错屏的“停在”和原因，以及 ESP 上的 `EFI/erhai-installer/install.log`（取法见[提 Issue](INSTALL.md#提-issue)）；电脑路线附上 `tools/install` 在终端里的完整输出。不要附上备份文件。

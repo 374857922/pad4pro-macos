@@ -864,6 +864,7 @@ class Sm8750Bluetooth : public IOService {
   IOService *fRadio = nullptr;
   uint64_t fNextStats = 0;
   uint64_t fTxPackets = 0, fRxPackets = 0, fCompletions = 0, fLeReports = 0, fShimRxDelivered = 0;
+  uint32_t fScanRefusals = 0;
   // The LE link's events (bt-lemask1): connections (LE [Enhanced] Connection Complete), Data Length Change, PHY Update Complete,
   // Disconnection Complete; the first few are logged with status/handle/reason only (never an address).
   uint64_t fLeConnections = 0, fLeLengthChanges = 0, fLePhyUpdates = 0, fDisconnections = 0, fLinkEventsLogged = 0;
@@ -1111,6 +1112,9 @@ void Sm8750Bluetooth::pump()
           ++fCompletions;
           if (fCompletions <= 24)
             note("bt-path1: command complete opcode=%04x status=%02x", le16(packet + 3), bytes > 5 ? packet[5] : 255);
+          else if (bytes > 5 && packet[5] && ErhaiBtHciShim::scanCommand(le16(packet + 3)) && ++fScanRefusals <= 64)
+            note("bt-path1: the controller refused scan command %04x: status %02x, %s before it", le16(packet + 3), packet[5],
+                 fShim->leScanActive ? "scanning" : "not scanning");
         }
         if (type == kH4Event && bytes >= 3 && packet[0] == 0x3e && (packet[2] == 2 || packet[2] == 0x0d)) ++fLeReports;
         if (type == kH4Event) {

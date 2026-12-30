@@ -277,6 +277,24 @@ static void clockAndHeartbeat() {
     clk.reset();
     assert(clk.next(5) == 5);
 
+    // Ten frames read together after a pause keep a scan interval between them; the lead is gone within half a second.
+    clk.reset();
+    clk.paced(1000);
+    uint64_t time = clk.next(1000);
+    for (unsigned i = 0; i < 10; ++i) {
+        clk.paced(1075);
+        const uint64_t at = clk.next(1075);
+        assert(at == (i ? time + 7 : 1075));
+        time = at;
+    }
+    for (unsigned i = 1; i <= 63; ++i) {
+        clk.paced(1075 + 8 * i);
+        const uint64_t at = clk.next(1075 + 8 * i);
+        assert(at - time >= 7 && at - time <= 8);
+        time = at;
+    }
+    assert(time == 1075 + 8 * 63);
+
     // Split packet from Contacts::update through FrameClock produces strictly increasing MT2 timestamps.
     Contacts raw{}, last{};
     raw.slots[0] = {100, 100, 2};
