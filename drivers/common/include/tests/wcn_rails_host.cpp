@@ -294,15 +294,13 @@ static void testVoltageRules()
 
 static void testFaults()
 {
-  {   // a voted rail that cannot be read: refused, nothing sent; blind votes it
+  {   // a voted rail that cannot be read: refused, nothing sent
     Model m;
     m.reg("smpd4").unreadable = true;
     volatile uint32_t state = 0, lock = 0;
     Radio bt(&m, &state, &lock, Sm8750WcnTagBt, false);
     CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnRailRead && bt.rails.step == -Sm8750WcnStepRead);
     CHECK(m.txs.empty() && state == 0 && lock == 0 && bt.saw(Sm8750WcnRailsFailed));
-    bt.rails.blind = 1;
-    CHECK(sm8750_wcn_rails_get(&bt.rails, SM8750_WCN_BT) == Sm8750WcnOk && m.txs.size() == 5 && (state & SM8750_WCN_BT));
   }
   {   // a missing PHY LDO is only read: no refusal
     Model m;

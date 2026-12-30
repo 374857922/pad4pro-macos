@@ -657,7 +657,7 @@ inline int uartUp(Bringup &b, const Hw &hw, const Options &o)
     on = true;
     for (unsigned i = 0; i < kBranchCount; ++i) {
       u.cbcr[i] = hw.read(hw.ctx, kWinGcc, kBranches[i].cbcr);
-      on = on && branchRuns(kBranches[i], u.cbcr[i], u.voteAfter, true);
+      on = on && branchRuns(kBranches[i], u.cbcr[i], u.voteAfter);
     }
     if (on) break;
     hw.udelay(hw.ctx, 10);
@@ -884,7 +884,7 @@ inline int uartResume(Bringup &b, const Hw &hw, const Options &o)
   for (u.branchPolls = 0; u.branchPolls < 200; ++u.branchPolls) {
     on = true;
     for (unsigned i = 0; i < kBranchCount; ++i)
-      on = on && branchRuns(kBranches[i], u.cbcr[i] = hw.read(hw.ctx, kWinGcc, kBranches[i].cbcr), u.voteAfter, true);
+      on = on && branchRuns(kBranches[i], u.cbcr[i] = hw.read(hw.ctx, kWinGcc, kBranches[i].cbcr), u.voteAfter);
     if (on) break;
     hw.udelay(hw.ctx, 10);  // Linux drivers/clk/qcom/clk-branch.c clk_branch_wait(): 200 x 10 us
   }

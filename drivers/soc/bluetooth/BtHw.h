@@ -146,8 +146,6 @@ constexpr unsigned kPmuPowerUpMs = 50;
 // FW: the stock bluetooth_a FAT image, directory image/, names unchanged: gngbtfw20.mbn (232436 bytes, the ROM 0x20 rampatch, an
 // ELF), gngbtnv20.bin (13399 bytes) and 25 board-specific gngbtnv20.bXX (13399 bytes; b2e and b3e 13291). btqca's names:
 // qca/gngbtfw%02x.mbn by ROM version, qca/gngbtnv%02x.b%02x by board id (else .bin).
-constexpr const char *const kFirmwarePartitions[] = {"bluetooth_a", "bluetooth_b"};
-constexpr const char *const kFirmwareDirs[] = {"image"};
 constexpr uint32_t kStockRampatchBytes = 232436, kStockNvmBytes = 13399;
 constexpr uint8_t kStockRom = 0x20;
 // The largest file level 4 holds in memory at once (the rampatch is read whole once, then sent from memory).

@@ -26,7 +26,7 @@
 //           safe outcome).
 //   get     under the lock. Rails up (bit 31): every voted rail is read back over SPMI and must read enabled; then the client's bit is
 //           added and nothing is sent. Otherwise the vote, the rules of Sm8750Wifi's level 2 (steps 201..203): every rail and the two
-//           PHY LDOs read (a voted rail that cannot be read refuses the vote unless `blind`); the six rails in piano's DT supply
+//           PHY LDOs read (a voted rail that cannot be read refuses the vote); the six rails in piano's DT supply
 //           order, one VRM transaction each: mode NPM, a voltage (the DT minimum, or what the PMIC reports when that is higher and
 //           within the DT maximum; no voltage command above the maximum) and the enable; 5 ms; every rail read again: none lower,
 //           none that was enabled now disabled, the PHY LDOs (one is the UFS PHY's PLL) never voted; then the reference clock, which
@@ -73,7 +73,7 @@ enum {
 enum {
     Sm8750WcnOk = 0,
     Sm8750WcnArgument = -2,
-    Sm8750WcnRailRead = -4,                    // a voted rail's PMIC state could not be read (and not blind)
+    Sm8750WcnRailRead = -4,                    // a voted rail's PMIC state could not be read
     Sm8750WcnRailVote = -5,                    // a VRM transaction was refused or did not complete
     Sm8750WcnRailDropped = -6,                 // a rail read back lower, or disabled after it was enabled
     Sm8750WcnBusy = -16,                       // the PMU lock stayed held past the bound
@@ -158,7 +158,6 @@ typedef struct Sm8750WcnRails {
     uint32_t tag;                             // this kext's: nonzero, its own
     uint32_t bound_ms;                        // 0: Sm8750WcnDefaultBoundMs
     const Sm8750WcnRailsOps *ops;
-    int blind;                                // vote a rail whose state could not be read (Sm8750Wifi's sm8750-wifi-blind)
     uint16_t ppid[SM8750_WCN_RAIL_COUNT];      // the caller's survey; 0: found here with ops->pmic_type
     // The last get/put, as this kext saw it:
     Sm8750WcnRailRecord rail[SM8750_WCN_RAIL_COUNT];
@@ -332,7 +331,7 @@ static inline int sm8750_wcn_rails_vote(Sm8750WcnRails *r, uint32_t *added)
         sm8750_wcn_rail_read(r, i, 0);
     }
     for (unsigned i = 0; i < SM8750_WCN_RAIL_COUNT; ++i)
-        if (sm8750_wcn_rail_table[i].order && !r->rail[i].read && !r->blind) {
+        if (sm8750_wcn_rail_table[i].order && !r->rail[i].read) {
             r->step = -Sm8750WcnStepRead;
             return r->error = Sm8750WcnRailRead;
         }
@@ -386,7 +385,6 @@ static inline int sm8750_wcn_rails_vote(Sm8750WcnRails *r, uint32_t *added)
         const Sm8750WcnRailRecord *x = &r->rail[i];
         const Sm8750WcnRail *t = &sm8750_wcn_rail_table[i];
         if (!t->order) continue;
-        if (r->blind && !x->read_after) continue;
         if (!x->read_after || !(x->enable_after & 0x80u) ||
             x->millivolts_after < t->min_mv || x->mode_after < t->min_mode) {
             r->step = -Sm8750WcnStepCheck;
@@ -542,7 +540,7 @@ static inline void sm8750_wcn_kernel_report(void *c, uint32_t event, uint32_t a,
     IOLog("%s: wcn rails (ours %#x): %s\n", k->label, k->rails.tag, line);
 }
 #define SM8750_WCN_KERNEL_RAILS(name, tag, label, vrm, pmic, pmic_type)                                                           \
-    Sm8750WcnKernelRails name = {{&sm8750_wcn_rails_state, &sm8750_wcn_pmu_owner, (tag), 0, &name.ops, 0, {}, {}, 0, 0, 0, 0, 0, 0,  \
+    Sm8750WcnKernelRails name = {{&sm8750_wcn_rails_state, &sm8750_wcn_pmu_owner, (tag), 0, &name.ops, {}, {}, 0, 0, 0, 0, 0, 0,     \
                                  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nullptr},                                                                   \
                                 {&name, (vrm), (pmic), (pmic_type), sm8750_wcn_kernel_sleep, sm8750_wcn_kernel_mutex_lock,            \
                                  sm8750_wcn_kernel_mutex_unlock, sm8750_wcn_kernel_report},                                         \

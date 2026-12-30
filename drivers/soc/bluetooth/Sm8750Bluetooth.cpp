@@ -605,7 +605,6 @@ SM8750_WCN_KERNEL_RAILS(gWcn, Sm8750WcnTagBt, "Sm8750Bluetooth", wcnVrm, wcnPmic
 int hwPmuLock(void *, int take) { return sm8750_wcn_pmu_lock(&gWcn.rails, take); }
 int hwRailsGet(void *)
 {
-  gWcn.rails.blind = 0;   // shared rail changes require a valid PMIC reading
   if (!readCmdDb()) note("rails: not every resource is known; the helper refuses what it cannot vote");
   return sm8750_wcn_rails_get(&gWcn.rails, SM8750_WCN_BT);
 }
@@ -1250,7 +1249,7 @@ void Sm8750Bluetooth::survey()
   note("codec self check: %s", line);
 
   stage(1, "GCC: the QUP2 wrapper's and SE6's clocks, the SE6 clock source (read only)");
-  const Clocks c = surveyClocks(load, false);
+  const Clocks c = surveyClocks(load);
   reportClocks(c);
 
   stage(2, "TLMM: the UART's pins and the PMU's WLAN_EN (read only)");
