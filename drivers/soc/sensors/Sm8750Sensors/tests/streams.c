@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2026, Leo Zhang. All rights reserved.
-// Host tests of level 4 (SensorsStream.c over Sm8750Rotate's AutoStream.c, docs/drivers/sensors.md section 5c) against a
+// Host tests of the streams (SensorsStream.c over Sm8750Rotate's AutoStream.c, docs/drivers/sensors.md section 5c) against a
 // simulated hub that reads every request as the hub would (QMI 0x20, TLV 0x01, sns_client_request_msg) and answers with the message
 // shapes of the sensor client service (libqmi's SSC description, libssc's and Android's sns_client / sns_std_sensor messages, facts
 // only): responses with the client id, reports 0x21 carrying sns_client_event_msg with sensor events 1025 (lux; m/s^2 vectors,
 // packed and unpacked floats), the physical configuration event 768 and the error event 130. The hub also checks the client's rules
 // (one request outstanding per client, no enable on a streaming client). Synthetic values only.
-//   bytes     the enable (514 on change, 513 {sample_rate 10 Hz}, with batching) and the disable (10) byte for byte; a report byte for byte
+//   bytes     the enable (514 on change, 513 {sample_rate 10 Hz}) and the disable (10) byte for byte; a report byte for byte
 //   inert     no consumer, no service, no sensor: nothing is sent (battery)
 //   light     the first sample at once, smoothing, the hysteresis, lux rate limited, darkness; 20 display off/on cycles resume at the
 //             room's level (Ubuntu v1.1.1), the first event before the answer, re-arm, a streaming light sensor at its lowest rate
 //   accel     10 Hz while the cover is detached and the display on; the four edges, flat; cover, display and sleep teardown
 //   guard     no token no request, refusals, missing answers and error events told to the guard
 //   sleep     disables before the sleep; a hub that does not answer: the port closed, a fresh client after the wake
-//   service   a new generation and a new default sensor start over; the level-3 list feeding the streams end to end
+//   service   a new generation and a new default sensor start over; the sensor list feeding the streams end to end
 //   log       the stream log's limiter
 #include <math.h>
 #include "check.h"
@@ -468,16 +468,15 @@ static void test_bytes(void)
     wr16(want + 8, w - message + 2);
     wr16(want + 10, w - message);
     CHECK(same_bytes(last_req[SS_LIGHT], last_req_length[SS_LIGHT], want, w));
-    // batching (sm8750-sensors-accel-batch=200): request {batching 1 {batch_period 1 = 200000 us}, payload 2}
-    cfg.accel_batch_ms = 200;
+    // the accelerometer: request {payload 2 {sample_rate 10 Hz}}, no batching
     fresh(&cfg);
     bring_up(0);
     conditions(0, 1, 1, 1, 0);
     ss_tick(&eng);
-    static const uint8_t request[] = {0x22, 13, 0x0a, 4, 0x08, 0xc0, 0x9a, 0x0c, 0x12, 5, 0x0d, 0x00, 0x00, 0x20, 0x41};
+    static const uint8_t request[] = {0x22, 7, 0x12, 5, 0x0d, 0x00, 0x00, 0x20, 0x41};
     CHECK(last_req_length[SS_ACCEL] == 12 + 31 + sizeof request);   // QMI 7 + TLV 3 + u16 2; suid 20, msg_id 5, susp_config 6
     CHECK(same_bytes(last_req[SS_ACCEL] + 43, sizeof request, request, sizeof request));
-    CHECK(hub[SS_ACCEL].batch_us == 200000 && hub[SS_ACCEL].rate_bits == fb(10.0f) && hub[SS_LIGHT].requests == 0);
+    CHECK(hub[SS_ACCEL].batch_us == -1 && hub[SS_ACCEL].rate_bits == fb(10.0f) && hub[SS_LIGHT].requests == 0);
     // a report written byte for byte (QMI 0x21: TLV 0x01 u64 client id, TLV 0x02 u16 n + {suid, events {1025, timestamp, {data
     // 300.0f, status 3}}}), into the light's stream, an "ambient_light" sensor's: its first sample
     cfg.light_rgb = 0;
@@ -504,7 +503,7 @@ static void test_bytes(void)
     wr16(ind + body - 2, n - body);
     deliver(SS_LIGHT, ind, n);
     CHECK(out.lux == 300 && out.seq == 1 && (out.changed & (SS_OUT_LIGHT_STATE | SS_OUT_LUX)) == (SS_OUT_LIGHT_STATE | SS_OUT_LUX));
-    printf("PASS bytes: 514, 513 {10 Hz}, batching and 10 as libssc's request messages; a report byte for byte\n");
+    printf("PASS bytes: 514, 513 {10 Hz} and 10 as libssc's request messages; a report byte for byte\n");
 }
 
 // ---------------------------------------------------------------- inert
@@ -787,10 +786,9 @@ static void test_guard(void)
     SgGuard g;
     sg_init(&g, NULL);
     SgDsp d = {1, 0, SG_CHARGER_UP, 1, 1, NULL};
-    sg_observe(&g, &d, 0);
-    CHECK(sg_observe(&g, &d, g.cfg.settle_ms) == SG_RUN);
+    CHECK(sg_observe(&g, &d, 0) == SG_RUN);
     unsigned granted = 0;
-    for (unsigned k = 0; k < 40; ++k) granted += (unsigned)sg_may_request(&g, g.cfg.settle_ms);
+    for (unsigned k = 0; k < 40; ++k) granted += (unsigned)sg_may_request(&g, 0);
     CHECK(granted == g.cfg.bucket);
     printf("PASS guard: no token no request, port and hub refusals, missing answers and error events told to the guard, its "
            "tokens\n");
@@ -841,7 +839,7 @@ static void test_sleep(void)
     printf("PASS sleep: disables before the sleep, idle in time; unanswered: ports closed, fresh clients after the wake\n");
 }
 
-// ---------------------------------------------------------------- service, the level-3 list end to end
+// ---------------------------------------------------------------- service, the sensor list end to end
 static ScClient list;
 static uint8_t list_req[300];
 static uint32_t list_req_length, list_sent;
@@ -941,7 +939,7 @@ static void test_service(void)
     SsConfig cfg;
     ss_defaults(&cfg);
     fresh(&cfg);
-    // the level-3 list finds both sensors; the streams take them only once their attributes are read
+    // the sensor list finds both sensors; the streams take them only once their attributes are read
     static const ScOps lops = {NULL, list_now, list_send, list_may, list_result, list_trace, list_changed};
     sc_init(&list, &lops);
     sc_service(&list, 1, 1);
@@ -1005,7 +1003,7 @@ static void test_service(void)
     ss_from_list(&eng, &list);
     run(1000);
     CHECK(!eng.ch[SS_LIGHT].found && closes[SS_LIGHT] == 0 && closes[SS_ACCEL] == 2 && hub[SS_LIGHT].requests == light_sent);
-    printf("PASS service: the level-3 list feeding both streams, generations, the service gone and back, a new default sensor, an "
+    printf("PASS service: the sensor list feeding both streams, generations, the service gone and back, a new default sensor, an "
            "unavailable one, junk\n");
 }
 

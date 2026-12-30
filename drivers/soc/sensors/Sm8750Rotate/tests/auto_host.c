@@ -2,8 +2,8 @@
 // Copyright (c) 2026, Leo Zhang. All rights reserved.
 // Host tests of Sm8750Rotate's portable C (docs/drivers/sensors.md section 5a), synthetic inputs only, ASan/UBSan:
 //   touch    TouchRotation.h: which rotations are taken
-//   rotate   AutoRotate.c over SensorsPolicy's ps_rotation_step: settle and interval, the cover (forced 0, held, at attach only,
-//            ignored, unknown), the detach hold and contact bounce, confirmation by reading back, refusal and backoff, giving up,
+//   rotate   AutoRotate.c over SensorsPolicy's ps_rotation_step: settle and interval, the cover (forced 0, held,
+//            unknown), the detach hold and contact bounce, confirmation by reading back, refusal and backoff, giving up,
 //            rotations made by hand, the user's lock, observing only, touch retries, deadlines
 //   stream   (stream_tests.h) AutoStream.c, the sensor streams' off/on lifecycle
 #include "check.h"
@@ -63,7 +63,7 @@ static void test_rotate(void)
 {
     ParConfig c;
     par_defaults(&c);
-    CHECK(c.rot.degrees[PS_EDGE_LEFT] == 90 && c.rot.degrees[PS_EDGE_RIGHT] == 270 && c.cover_lock == PAR_LOCK_HOLD);
+    CHECK(c.rot.degrees[PS_EDGE_LEFT] == 90 && c.rot.degrees[PS_EDGE_RIGHT] == 270);
     CHECK(par_edge_of_degrees(&c, 90) == PS_EDGE_LEFT && par_edge_of_degrees(&c, 180) == PS_EDGE_BOTTOM &&
           par_edge_of_degrees(&c, 45) == PS_EDGE_NONE);
 
@@ -135,24 +135,6 @@ static void test_rotate(void)
     CHECK(at(4499).apply == -1 && at(4500).apply == -1 && at(5099).apply == -1);
     CHECK(at(5100).apply == 90);
 
-    // at attach only: attaching turns to 0, a rotation chosen while attached then stays
-    ParConfig once = c;
-    once.cover_lock = PAR_LOCK_AT_ATTACH;
-    start(&once);
-    turn(PS_EDGE_RIGHT, 1000, 270);
-    par_cover(&a, PAR_COVER_ATTACHED, 5000);
-    CHECK(at(5000).apply == 0);
-    par_applied(&a, 0, 1, 5000);
-    par_observed(&a, 0, 5100);
-    CHECK(a.force == 0);
-    par_observed(&a, 90, 7000);
-    CHECK(at(7000).apply == -1 && at(9000).apply == -1 && a.shown == 90);
-    // and the cover ignored: attached rotates like detached
-    ParConfig ignore = c;
-    ignore.cover_lock = PAR_LOCK_IGNORE;
-    start(&ignore);
-    par_cover(&a, PAR_COVER_ATTACHED, 500);
-    turn(PS_EDGE_LEFT, 1000, 90);
     // no ErhaiKeyboard: detached by default; or attached when configured so (then 0 is forced from the start)
     par_init(&a, &c);
     par_observed(&a, 0, 0);

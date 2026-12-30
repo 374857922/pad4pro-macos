@@ -2,7 +2,7 @@
 // Copyright (c) 2026, Leo Zhang. All rights reserved.
 // sm8750-rotated: automatic display rotation on native macOS for piano (docs/drivers/sensors.md section 5a). A launchd agent
 // (org.erhai.sm8750-rotated.plist: the login window's session and each user's, so it acts at the login window too) that
-//   reads    Sm8750Sensors' "sm8750-sensors-edge" (its level 4: "top", "left", "bottom", "right", "none"; a number 0..3 is taken
+//   reads    Sm8750Sensors' "sm8750-sensors-edge" ("top", "left", "bottom", "right", "none"; a number 0..3 is taken
 //            too) on each kIOMessageServicePropertyChange it sends (Sm8750Sensors is found by IOKit matching, and emits that
 //            interest notification whenever its edge changes); ErhaiKeyboard's "erhai-keyboard-attached" (0/1) on each
 //            kIOMessageServicePropertyChange it sends;
@@ -17,11 +17,6 @@
 //   sm8750-rotate=1   observe: inputs and decisions logged, nothing changed
 //   sm8750-rotate=2   + WindowServer's rotation
 //   sm8750-rotate=3   + ErhaiTouch, ErhaiAudio and ErhaiButtons told
-//   sm8750-rotate-map=T,L,B,R   degrees for the top/left/bottom/right edge up (default 0,90,180,270: CGDisplayRotation's sense, 90 = the
-//                              panel's left edge up)
-//   sm8750-rotate-settle=MS (600), -interval=MS (1000), -detach=MS (1500)   the policy's times (AutoRotate.h)
-//   sm8750-rotate-cover=N       2 (default) held at 0 while the cover is attached, 1 turned to 0 at attach only, 0 the cover ignored
-//   sm8750-rotate-test=1        the edge from the preference TestEdge instead of Sm8750Sensors (a test of everything but the sensor)
 // The user's rotation lock (ErhaiStatus's Lock Rotation sets it the same way): `defaults write org.erhai.sm8750-rotated Locked
 // -bool true`, then `notifyutil -p org.erhai.sm8750-rotated.prefs` (or SIGHUP). Command line, for the USB root shell: --probe
 // (what it sees; changes nothing), --set DEGREES [--touch] (one rotation, read back; --touch also tells the three drivers;
@@ -54,13 +49,12 @@
 #define PREFS_NOTIFICATION APP ".prefs"
 #define EDGE_PROPERTY "sm8750-sensors-edge"
 #define SEQ_PROPERTY "sm8750-sensors-seq"
-#define SENSORS_LEVEL_PROPERTY "sm8750-sensors"
 #define COVER_PROPERTY "erhai-keyboard-attached"
 #define SPEAKER_PROPERTY "erhai-speaker-rotation"
 #define BUTTONS_PROPERTY "erhai-buttons-rotation"
 
 static os_log_t gLog;
-static int gStderr, gLevel, gTestEdges, gRunning;   // gRunning: the agent's loop (not --probe / --set)
+static int gStderr, gLevel, gRunning;   // gRunning: the agent's loop (not --probe / --set)
 static ParAgent gAgent;
 
 static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -122,28 +116,6 @@ static long bootNumber(const char *name, long fallback, long lo, long hi)
     const long n = strtol(value, &end, 0);
     if (end == value) return fallback;
     return n < lo ? lo : n > hi ? hi : n;
-}
-
-static void configure(ParConfig *c)
-{
-    par_defaults(c);
-    char map[64];
-    if (bootArg("sm8750-rotate-map", map, sizeof map)) {
-        int d[4], k = 0;
-        for (char *p = map, *end; k < 4; ++k, p = end + 1) {
-            d[k] = (int)strtol(p, &end, 10);
-            if (end == p || !par_valid_degrees(d[k]) || (k < 3 && *end != ',')) break;
-        }
-        if (k == 4)
-            for (int e = 0; e < 4; ++e) c->rot.degrees[e] = (uint16_t)d[e];
-        else
-            note("sm8750-rotate-map=%s is not four of 0/90/180/270: the default map", map);
-    }
-    c->rot.settle_ms = (uint32_t)bootNumber("sm8750-rotate-settle", c->rot.settle_ms, 0, 10000);
-    c->rot.min_interval_ms = (uint32_t)bootNumber("sm8750-rotate-interval", c->rot.min_interval_ms, 0, 60000);
-    c->detach_hold_ms = (uint32_t)bootNumber("sm8750-rotate-detach", c->detach_hold_ms, 0, 60000);
-    c->cover_lock = (int)bootNumber("sm8750-rotate-cover", PAR_LOCK_HOLD, PAR_LOCK_IGNORE, PAR_LOCK_HOLD);
-    gTestEdges = gTestEdges || bootNumber("sm8750-rotate-test", 0, 0, 1);
 }
 
 // ------------------------------------------------------------------------------------------------------------- the display
@@ -424,19 +396,11 @@ static void readInputs(void)
 {
     const uint64_t now = nowMs();
     long v = -1;
-    int edge = PS_EDGE_NONE;
-    if (gTestEdges) {
-        CFPreferencesAppSynchronize(CFSTR(APP));
-        Boolean valid = false;
-        const CFIndex e = CFPreferencesGetAppIntegerValue(CFSTR("TestEdge"), CFSTR(APP), &valid);
-        edge = valid && e >= PS_EDGE_TOP && e <= PS_EDGE_RIGHT ? (int)e : PS_EDGE_NONE;
-    } else if (gSensors.service && readNumber(gSensors.service, CFSTR(SENSORS_LEVEL_PROPERTY), &v) && v >= 4) {
-        edge = readEdge(gSensors.service);
-    }
+    const int edge = readEdge(gSensors.service);
     int cover = PAR_COVER_UNKNOWN;
     if (readNumber(gKeyboard.service, CFSTR(COVER_PROPERTY), &v)) cover = v ? PAR_COVER_ATTACHED : PAR_COVER_DETACHED;
     if (edge != gLastEdge) {
-        note("edge up: %s%s", ps_edge_name(edge), gTestEdges ? " (test preference)" : gSensors.service ? "" : " (no Sm8750Sensors)");
+        note("edge up: %s%s", ps_edge_name(edge), gSensors.service ? "" : " (no Sm8750Sensors)");
         gLastEdge = edge;
     }
     if (cover != gLastCover) {
@@ -529,8 +493,7 @@ static void probe(void)
     CGDirectDisplayID ids[8];
     uint32_t n = 0;
     if (CGGetOnlineDisplayList(8, ids, &n) != kCGErrorSuccess) n = 0;
-    printf("sm8750-rotated --probe: level %d (boot arguments: sm8750-rotate=%ld), test edges %d\n", gLevel, bootNumber("sm8750-rotate", 0, 0, 3),
-           gTestEdges);
+    printf("sm8750-rotated --probe: level %d (boot arguments: sm8750-rotate=%ld)\n", gLevel, bootNumber("sm8750-rotate", 0, 0, 3));
     for (uint32_t i = 0; i < n; ++i) {
         const CGRect b = CGDisplayBounds(ids[i]);
         printf("  display %#x: vendor %#x model %#x%s, %.0fx%.0f points, rotation %.0f degrees, %s%s\n", ids[i], CGDisplayVendorNumber(ids[i]),
@@ -548,9 +511,8 @@ static void probe(void)
                display ? ((int (*)(id, SEL))objc_msgSend)(display, gMp.get) : -1, mpBool(display, gMp.sensor, -1));
     }
     long v = -1;
-    long level = 0, seq = -1;
-    printf("  Sm8750Sensors: %s, level %ld, %s %s, %s %ld\n", gSensors.service ? "found" : "not found",
-           readNumber(gSensors.service, CFSTR(SENSORS_LEVEL_PROPERTY), &level) ? level : 0L, EDGE_PROPERTY,
+    long seq = -1;
+    printf("  Sm8750Sensors: %s, %s %s, %s %ld\n", gSensors.service ? "found" : "not found", EDGE_PROPERTY,
            ps_edge_name(readEdge(gSensors.service)), SEQ_PROPERTY, readNumber(gSensors.service, CFSTR(SEQ_PROPERTY), &seq) ? seq : -1L);
     printf("  ErhaiKeyboard: %s, %s %s\n", gKeyboard.service ? "found" : "not found", COVER_PROPERTY,
            readNumber(gKeyboard.service, CFSTR(COVER_PROPERTY), &v) ? (v ? "1 (attached)" : "0 (detached)") : "absent");
@@ -599,17 +561,16 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--touch")) touch = 1;
             else if (!strcmp(argv[i], "--level") && i + 1 < argc) level = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--display") && i + 1 < argc) gDisplayOverride = (CGDirectDisplayID)strtoul(argv[++i], NULL, 0);
-            else if (!strcmp(argv[i], "--test-edges")) gTestEdges = 1;
             else if (!strcmp(argv[i], "--stderr")) gStderr = 1;
             else {
-                fprintf(stderr, "usage: sm8750-rotated [--probe | --set DEGREES [--touch]] [--level N] [--display ID] [--test-edges] [--stderr]\n");
+                fprintf(stderr, "usage: sm8750-rotated [--probe | --set DEGREES [--touch]] [--level N] [--display ID] [--stderr]\n");
                 return 2;
             }
         }
         readBootArgs();
         gLevel = level >= 0 ? (level > 3 ? 3 : level) : (int)bootNumber("sm8750-rotate", 0, 0, 3);
         ParConfig config;
-        configure(&config);
+        par_defaults(&config);
         par_init(&gAgent, &config);
         backendInit();
         gPort = IONotificationPortCreate(kIOMainPortDefault);
@@ -637,13 +598,12 @@ int main(int argc, char **argv)
         }
         const CGDirectDisplayID d = panelDisplay();
         id display = mpDisplay(d);
-        note("start: level %d (%s), map %u/%u/%u/%u, settle %u ms, interval %u ms, detach hold %u ms, cover %s; display %#x (vendor %#x "
-             "model %#x) at %d degrees; backend %s (canChangeOrientation %d, hasRotationSensor %d)%s",
+        note("start: level %d (%s), map %u/%u/%u/%u, settle %u ms, interval %u ms, detach hold %u ms; display %#x (vendor %#x "
+             "model %#x) at %d degrees; backend %s (canChangeOrientation %d, hasRotationSensor %d)",
              gLevel, gLevel == 1 ? "observe" : gLevel == 2 ? "rotate" : "rotate + touch + speakers + buttons", (unsigned)config.rot.degrees[0],
              (unsigned)config.rot.degrees[1], (unsigned)config.rot.degrees[2], (unsigned)config.rot.degrees[3], config.rot.settle_ms, config.rot.min_interval_ms, config.detach_hold_ms,
-             config.cover_lock == PAR_LOCK_HOLD ? "held at 0 while attached" : config.cover_lock == PAR_LOCK_AT_ATTACH ? "0 at attach" : "ignored",
              d, CGDisplayVendorNumber(d), CGDisplayModelNumber(d), degreesShown(d), gMp.why, mpBool(display, gMp.can, -1),
-             mpBool(display, gMp.sensor, -1), gTestEdges ? "; edges from the test preference TestEdge" : "");
+             mpBool(display, gMp.sensor, -1));
         gTimer = CFRunLoopTimerCreateWithHandler(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, ^(CFRunLoopTimerRef t) {
             (void)t;
             runPolicy();
