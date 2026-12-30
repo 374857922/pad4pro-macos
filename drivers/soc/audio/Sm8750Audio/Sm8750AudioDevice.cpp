@@ -27,7 +27,6 @@
 #include <kern/ipc_mig.h>
 #include <kern/thread.h>
 #include <sys/proc.h>
-#include <sys/sysctl.h>
 #include "AudioDeviceControls.h"
 #include "AudioDriverHost.h"
 #include "AudioPcm.h"
@@ -41,55 +40,11 @@
 #include "AudioLevelDictionary.h"
 #include "AudioTiming.h"
 
-SYSCTL_DECL(_machdep);
-
 namespace {
 int gStage;
-volatile uint32_t gTimingMode = SM8750_AUDIO_TIMING_LEGACY;
-struct sysctl_oid gTimingModeOid;
-bool gTimingModeRegistered;
-
-static int sm8750AudioTimingSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
-{
-    int value = int(__atomic_load_n(&gTimingMode, __ATOMIC_ACQUIRE));
-    const int err = sysctl_handle_int(oidp, &value, 0, req);
-    if (err || !req->newptr) return err;
-    if (value != int(SM8750_AUDIO_TIMING_LEGACY) && value != int(SM8750_AUDIO_TIMING_NEW)) return EINVAL;
-    __atomic_store_n(&gTimingMode, uint32_t(value), __ATOMIC_RELEASE);
-    IOLog("Sm8750Audio: machdep.sm8750_audio_timing=%d (%s; read at next StartIO)\n", value,
-          value ? "10 ms batching" : "legacy");
-    return 0;
-}
-
-static void registerSm8750AudioTimingSysctl()
-{
-    if (gTimingModeRegistered) return;
-    bzero(&gTimingModeOid, sizeof gTimingModeOid);
-    gTimingModeOid.oid_parent = &sysctl__machdep_children;
-    gTimingModeOid.oid_number = OID_AUTO;
-    gTimingModeOid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-    gTimingModeOid.oid_name = "sm8750_audio_timing";
-    gTimingModeOid.oid_handler = sm8750AudioTimingSysctl;
-    gTimingModeOid.oid_fmt = "I";
-    gTimingModeOid.oid_descr = "Sm8750Audio batching at next StartIO: 0 = 5 ms, 1 = 10 ms; fixed 7680-frame ring";
-    gTimingModeOid.oid_version = SYSCTL_OID_VERSION;
-    sysctl_register_oid(&gTimingModeOid);
-    gTimingModeRegistered = true;
-}
-
-using TimingProfile = Sm8750AudioTiming;
-static const TimingProfile &timingProfile(uint32_t mode)
-{
-    return *sm8750_audio_timing_profile(mode);
-}
-static uint32_t selectedTimingMode()
-{
-    const uint32_t mode = __atomic_load_n(&gTimingMode, __ATOMIC_ACQUIRE);
-    return mode == SM8750_AUDIO_TIMING_NEW ? SM8750_AUDIO_TIMING_NEW : SM8750_AUDIO_TIMING_LEGACY;
-}
 
 enum : uint32_t {
-    Rate = SM8750_AUDIO_RATE,
+    Rate = SM8750_AUDIO_RATE, Period = SM8750_AUDIO_PERIOD_FRAMES, Ring = SM8750_AUDIO_RING_FRAMES,
     OutputChannels = 2, InputChannels = erhai_frontend::inputChannels, StreamID = 1,
     TransportBuiltIn = 0x626c746e, DisplayPort = 0x64707274,   // 'bltn', 'dprt': its transport and its terminal
     FormatLinearPCM = 0x6c70636d,                         // 'lpcm'
@@ -106,7 +61,6 @@ enum : uint32_t {
 };
 struct EngineStatus { volatile uint64_t sampleTime, hostTime, seed, reserved, writeEnd, inputFrames; };
 static_assert(offsetof(EngineStatus, inputFrames) == 0x28, "behind the HAL's part of the engine status");
-static_assert(SM8750_AUDIO_RING_FRAMES % SM8750_AUDIO_PERIOD_FRAMES == 0, "both batching modes divide the ring");
 constexpr int64_t fixed64(uint32_t hz) { return int64_t(hz) << 32; }
 // Wired kernel memory a client maps: the engine status and the ring.
 const IOOptionBits Shared = IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryKernelUserShared);
@@ -143,10 +97,9 @@ public:
     bool wrapHasSample = false;
     uint32_t seed;
     int32_t hogOwner = -1;
-    uint32_t timingMode = SM8750_AUDIO_TIMING_LEGACY;
     uint32_t volumePercent = 100;
     bool masterMute = false;
-    int16_t period[SM8750_AUDIO_PERIOD_FRAMES * (InputChannels > OutputChannels ? InputChannels : OutputChannels)];   // run()'s
+    int16_t period[Period * (InputChannels > OutputChannels ? InputChannels : OutputChannels)];   // run()'s
 
     bool initRole(const Role &role);
     void free() override;
@@ -337,15 +290,14 @@ void Sm8750AudioDevice::publish(IORegistryEntry *e) {
     e->setProperty("model UID", uid);
     setNumber(e, "transport type", isDisplay ? DisplayPort : TransportBuiltIn);
     setNumber(e, "clock domain", isDisplay ? 0 : 1);   // the HAL warns that a built-in device in clock domain 0 is unusual
-    const TimingProfile &tp = timingProfile(timingMode);
-    const uint32_t outLatency = tp.latency + transport->output_latency;
-    const uint32_t inLatency = tp.latency + transport->input_latency;
+    const uint32_t outLatency = SM8750_AUDIO_LATENCY_FRAMES + transport->output_latency;
+    const uint32_t inLatency = SM8750_AUDIO_LATENCY_FRAMES + transport->input_latency;
     setNumber(e, "output latency", outLatency);
     setNumber(e, "input latency", inLatency);
-    setNumber(e, "output safety offset", tp.safetyOffset);
-    setNumber(e, "input safety offset", tp.safetyOffset);
+    setNumber(e, "output safety offset", SM8750_AUDIO_SAFETY_FRAMES);
+    setNumber(e, "input safety offset", SM8750_AUDIO_SAFETY_FRAMES);
     /* HAL writes modulo this field, regardless of the mapped byte capacity. */
-    setNumber(e, "io buffer frame size", tp.ioBufferFrames);
+    setNumber(e, "io buffer frame size", Ring);
     setNumber(e, "sample rate", uint64_t(fixed64(Rate)), 64);
     setNumber(e, "exclusive access owner", uint32_t(hogOwner));
     e->setProperty("is running", runningForHal() ? kOSBooleanTrue : kOSBooleanFalse);
@@ -362,8 +314,6 @@ void Sm8750AudioDevice::publish(IORegistryEntry *e) {
     const uint32_t terminal = isDisplay ? DisplayPort : isInput ? TerminalMicrophone : TerminalSpeaker;
     if (OSArray *a = streams(StreamID, channels(), bits(), frameBytes(), terminal)) { e->setProperty(key, a); a->release(); }
     e->setProperty("sm8750-audio-transport", transport->name);
-    e->setProperty("sm8750-audio-timing-contract", tp.contract);
-    e->setProperty("sm8750-audio-ring-contract", SM8750_AUDIO_RING_CONTRACT);
     if (isDisplay) return;   // its volume is its own, as on a Mac
     if (OSArray *a = controls()) { e->setProperty("controls", a); a->release(); }
     e->setProperty("sm8750-audio-control-contract", "levl/vlme");
@@ -397,7 +347,7 @@ bool Sm8750AudioDevice::start(IOService *provider) {
     if (!super::start(provider)) return false;
     if (!isInput && transport->bind_output) {
         pacedOutput = true;
-        wrapPeriodTicks = absolute(SM8750_AUDIO_ZERO_TIME_PERIOD);
+        wrapPeriodTicks = absolute(SM8750_AUDIO_RING_FRAMES);
         nanoseconds_to_absolutetime(250000ULL, &maxStepTicks);
         const Sm8750OutputSink sink = { this, outputReadyThunk, outputStoppedThunk, outputPullThunk };
         transport->bind_output(transport->context, &sink);
@@ -490,9 +440,7 @@ IOReturn Sm8750AudioDevice::startIO(bool tap) {
         }
         if (running || gone) { IOLockUnlock(lock); return running ? kIOReturnSuccess : kIOReturnNoDevice; }
         startCancel = false; startResult = 0; starting = true;
-        timingMode = selectedTimingMode();
-        const TimingProfile &tp = timingProfile(timingMode);
-        bzero(ring->getBytesNoCopy(), tp.ringFrames * frameBytes());
+        bzero(ring->getBytesNoCopy(), Ring * frameBytes());
         pacedDone = pacedPeriods = pacedSoundPeriods = 0;
         wrapHasSample = false; wrapMinOffset = 0;
         transportRun(true);
@@ -505,8 +453,7 @@ IOReturn Sm8750AudioDevice::startIO(bool tap) {
         if (ok) {
             running = true;
             setProperty("is running", kOSBooleanTrue);
-            IOLog("Sm8750Audio: HAL ring: output paced ring %u io-ring %u zero %u safety %u seed %u\n",
-                  tp.ringFrames, tp.ioBufferFrames, tp.zeroTimePeriod, tp.safetyOffset, seed);
+            IOLog("Sm8750Audio: HAL ring: output paced seed %u\n", seed);
         } else {
             running = false;
             transportRun(false);
@@ -519,16 +466,11 @@ IOReturn Sm8750AudioDevice::startIO(bool tap) {
     }
     while (stopping) IOLockSleep(lock, &stopping, THREAD_UNINT);   // two clients can wait here: the second finds it running
     if (!running) {
-        /* The HAL cached the ring, safety offset and latency before this selector; only the batching changes here. */
-        timingMode = selectedTimingMode();
-        const TimingProfile &tp = timingProfile(timingMode);
-        bzero(ring->getBytesNoCopy(), tp.ringFrames * frameBytes());
+        bzero(ring->getBytesNoCopy(), Ring * frameBytes());
         EngineStatus *s = status();
         startTime = mach_absolute_time();
         s->sampleTime = 0; s->hostTime = startTime; s->seed = ++seed; s->writeEnd = 0; s->inputFrames = 0;
-        IOLog("Sm8750Audio: HAL ring: %s mode %u ring %u io-ring %u period %u zero %u safety %u seed %u\n",
-              isInput ? "input" : "output", timingMode, tp.ringFrames, tp.ioBufferFrames,
-              tp.periodFrames, tp.zeroTimePeriod, tp.safetyOffset, seed);
+        IOLog("Sm8750Audio: HAL ring: %s seed %u\n", isInput ? "input" : "output", seed);
         __asm__ volatile("dmb ish" ::: "memory");
         running = true;
         transportRun(true);
@@ -617,15 +559,14 @@ uint32_t Sm8750AudioDevice::pullOutput(void *stereo, uint32_t count, uint64_t ho
         IOLockUnlock(lock);
         return 0;
     }
-    const TimingProfile &tp = timingProfile(timingMode);
     int16_t *buffer = static_cast<int16_t *>(ring->getBytesNoCopy());
     auto *to = static_cast<int16_t *>(stereo);
     const uint32_t words = frameBytes() / sizeof *to;
-    sm8750_audio_copy_from_ring(to, buffer, tp.ringFrames, uint32_t(pacedDone % tp.ringFrames), count, words);
+    sm8750_audio_copy_from_ring(to, buffer, Ring, uint32_t(pacedDone % Ring), count, words);
     int any = 0;
     for (uint32_t i = 0; i < count * words; ++i) any |= to[i];
     if (any) ++pacedSoundPeriods;
-    sm8750_audio_zero_ring(buffer, tp.ringFrames, uint32_t(pacedDone % tp.ringFrames), count, words);
+    sm8750_audio_zero_ring(buffer, Ring, uint32_t(pacedDone % Ring), count, words);
     const uint64_t before = pacedDone;
     pacedDone += count;
     ++pacedPeriods;
@@ -636,8 +577,8 @@ uint32_t Sm8750AudioDevice::pullOutput(void *stereo, uint32_t count, uint64_t ho
         wrapMinOffset = offset;
         wrapHasSample = true;
     }
-    if (before / tp.zeroTimePeriod != pacedDone / tp.zeroTimePeriod) {
-        const uint64_t anchor = (pacedDone / tp.zeroTimePeriod) * tp.zeroTimePeriod;
+    if (before / Ring != pacedDone / Ring) {
+        const uint64_t anchor = (pacedDone / Ring) * Ring;
         int64_t adjust = wrapMinOffset / 4;
         const int64_t cap = int64_t(maxStepTicks);
         if (adjust > cap) adjust = cap;
@@ -665,7 +606,6 @@ void Sm8750AudioDevice::run() {
     thread_set_thread_name(current_thread(), isInput ? "sm8750-audio-in" : "sm8750-audio-out");
     int16_t *buffer = static_cast<int16_t *>(ring->getBytesNoCopy());
     const uint32_t ch = channels();
-    const TimingProfile &tp = timingProfile(timingMode);
     uint64_t done = 0, soundPeriods = 0, latePeriods = 0, maxLate = 0;
     uint64_t inputDelivered = 0, firstInput = 0;
     for (;;) {
@@ -673,35 +613,35 @@ void Sm8750AudioDevice::run() {
         const bool live = running;
         IOLockUnlock(lock);
         if (!live) break;
-        const uint64_t deadline = startTime + absolute(done + tp.periodFrames);
-        if (mach_absolute_time() <= deadline + absolute(tp.periodFrames)) clock_delay_until(deadline);
+        const uint64_t deadline = startTime + absolute(done + Period);
+        if (mach_absolute_time() <= deadline + absolute(Period)) clock_delay_until(deadline);
         IOLockLock(lock);
         if (!running) {IOLockUnlock(lock); continue;}
         const uint64_t woke = mach_absolute_time();
         const uint64_t late = woke > deadline ? woke - deadline : 0;
         if (late > maxLate) maxLate = late;
-        if (late > absolute(tp.periodFrames)) ++latePeriods;
+        if (late > absolute(Period)) ++latePeriods;
         if (isInput) {
-            const uint32_t captured = transport->capture(transport->context, period, tp.periodFrames);
-            if (captured < tp.periodFrames) bzero(period + captured * ch, (tp.periodFrames - captured) * 2 * ch);
-            sm8750_audio_copy_to_ring(buffer, tp.ringFrames, uint32_t(done % tp.ringFrames), period, tp.periodFrames, ch);
+            const uint32_t captured = transport->capture(transport->context, period, Period);
+            if (captured < Period) bzero(period + captured * ch, (Period - captured) * 2 * ch);
+            sm8750_audio_copy_to_ring(buffer, Ring, uint32_t(done % Ring), period, Period, ch);
             inputDelivered += captured;
             if (captured && !firstInput) firstInput = done + 1;
             __asm__ volatile("dmb ish" ::: "memory");
-            status()->inputFrames = done + tp.periodFrames;
+            status()->inputFrames = done + Period;
         } else {
-            sm8750_audio_copy_from_ring(period, buffer, tp.ringFrames, uint32_t(done % tp.ringFrames), tp.periodFrames, ch);
+            sm8750_audio_copy_from_ring(period, buffer, Ring, uint32_t(done % Ring), Period, ch);
             int any = 0;
-            for (uint32_t i = 0; i < tp.periodFrames * ch; ++i) any |= period[i];
+            for (uint32_t i = 0; i < Period * ch; ++i) any |= period[i];
             if (any) ++soundPeriods;
-            transport->play(transport->context, period, tp.periodFrames);
-            sm8750_audio_zero_ring(buffer, tp.ringFrames, uint32_t(done % tp.ringFrames), tp.periodFrames, ch);
+            transport->play(transport->context, period, Period);
+            sm8750_audio_zero_ring(buffer, Ring, uint32_t(done % Ring), Period, ch);
         }
         const uint64_t before = done;
-        done += tp.periodFrames;
-        if (before / tp.zeroTimePeriod != done / tp.zeroTimePeriod) {
+        done += Period;
+        if (before / Ring != done / Ring) {
             EngineStatus *s = status();
-            const uint64_t anchor = (done / tp.zeroTimePeriod) * tp.zeroTimePeriod;
+            const uint64_t anchor = (done / Ring) * Ring;
             s->hostTime = startTime + absolute(anchor);
             __asm__ volatile("dmb ish" ::: "memory");
             s->sampleTime = anchor;
@@ -709,15 +649,15 @@ void Sm8750AudioDevice::run() {
         }
         IOLockUnlock(lock);
     }
-    IOLog("Sm8750Audio: HAL ring read: %s mode %u periods %llu with sound %llu frames %llu write-end %llu\n",
-          isInput ? "input" : "output", timingMode, (unsigned long long)(done / tp.periodFrames),
+    IOLog("Sm8750Audio: HAL ring read: %s periods %llu with sound %llu frames %llu write-end %llu\n",
+          isInput ? "input" : "output", (unsigned long long)(done / Period),
           (unsigned long long)soundPeriods, (unsigned long long)done, (unsigned long long)status()->writeEnd);
     if (isInput) IOLog("Sm8750Audio: mic HAL stop: seed %u requested %llu delivered %llu startup-or-missing %llu first-frame %llu read-end %llu\n",
           seed, (unsigned long long)done, (unsigned long long)inputDelivered, (unsigned long long)(done - inputDelivered),
           (unsigned long long)firstInput, (unsigned long long)status()->reserved);
     uint64_t maxLateNs;
     absolutetime_to_nanoseconds(maxLate, &maxLateNs);
-    IOLog("Sm8750Audio: HAL wake: %s mode %u late-periods %llu max-us %llu\n", isInput ? "input" : "output", timingMode,
+    IOLog("Sm8750Audio: HAL wake: %s late-periods %llu max-us %llu\n", isInput ? "input" : "output",
           (unsigned long long)latePeriods, (unsigned long long)(maxLateNs / 1000u));
     IOLockLock(lock);
     stopping = false;
@@ -903,7 +843,6 @@ static unsigned gPublishedDirections;
 extern "C" int erhai_audio_devices_attach_mask(const Sm8750PcmTransport *transport, unsigned mask) {
     if (!transport || !mask || gStage < 0) return -1;
     if (!gStage) {
-        registerSm8750AudioTimingSysctl();
         gTransportLock = IOLockAlloc();
         if (!gTransportLock) { gStage = -1; return -1; }
         gTransport = transport;
