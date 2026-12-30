@@ -16,7 +16,7 @@
 #define kSm8750DpDisplayVersion 1u
 
 // Boot argument sm8750-dp, on without it. The test runs the whole path with no display: an open link, and one made up that
-// machdep.sm8750_dp_test_plug pulls (0) and plugs in again (1).
+// machdep.sm8750_dp_test_plug pulls (0) and plugs in again (1), or one of 2560x1440 alone (2).
 enum Sm8750DpMode : uint32_t { kSm8750DpOff = 0, kSm8750DpHotplug, kSm8750DpTest, kSm8750DpModes };
 #ifdef KERNEL
 inline Sm8750DpMode sm8750DpMode()

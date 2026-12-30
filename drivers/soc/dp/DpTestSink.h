@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The display of sm8750-dp=2, for an open link: over AUX it says what a monitor with sound does that always locks, and has 3840x2160
-// and 2560x1440 at 60 Hz in CVT reduced blanking.
+// The displays of sm8750-dp=2, for an open link: over AUX they say what a monitor with sound does that always locks. One has 3840x2160
+// and 2560x1440 at 60 Hz in CVT reduced blanking, the other, another product, the second alone.
 #pragma once
 #include "DpHw.h"
 
 namespace sm8750dp {
 
-constexpr uint8_t dpTestEdid(size_t at)
+enum class DpTestDisplay : uint8_t { None, Uhd, Qhd };
+
+constexpr uint8_t dpTestEdid(DpTestDisplay display, size_t at)
 {
   constexpr uint8_t base[128] = {
     0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x52, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -19,6 +21,17 @@ constexpr uint8_t dpTestEdid(size_t at)
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xbc,
   };
   constexpr uint8_t cta[] = {2, 3, 4, 0x40};   // no descriptors, basic audio
+  if (display == DpTestDisplay::Qhd) {
+    constexpr size_t kProduct = 10, kFirst = 54, kNext = 18, kEmpty = 108, kSum = 127;   // EDID 1.4, section 3
+    if (at == kProduct) return 1;
+    if (at >= kFirst && at < kFirst + kNext) return base[at + kNext];
+    if (at >= kFirst + kNext && at < kFirst + 2 * kNext) return base[at - kFirst - kNext + kEmpty];
+    if (at == kSum) {
+      unsigned sum = 0;
+      for (size_t i = 0; i < kSum; ++i) sum += dpTestEdid(display, i);
+      return uint8_t(0u - sum);
+    }
+  }
   if (at < sizeof base) return base[at];
   return at < sizeof base + sizeof cta ? cta[at - sizeof base] : at == 2 * sizeof base - 1 ? 0xb7 : 0;
 }

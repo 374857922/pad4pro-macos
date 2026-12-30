@@ -896,7 +896,7 @@ void testOpenLink()
 {
   const Log up{"hold", "power", "start 3840", "plugged", "sound ready"};
   Rig r;
-  r.out.test = true;
+  r.out.test = DpTestDisplay::Uhd;
   r.port(true);
   CHECK(r.run() == up && r.m.scanned == dpuTiming(kRb2160p60) && r.out.status() == Hotplug::Active);
   const Sm8750DpDisplay &s = r.m.shown;
@@ -914,6 +914,14 @@ void testOpenLink()
   r.m.off();
   r.port(true);
   CHECK(r.run() == up && !r.m.transfers);
+  const uint16_t product = s.product;
+  r.port(false);
+  r.run();
+  r.m.off();
+  r.out.test = DpTestDisplay::Qhd;
+  r.port(true);
+  CHECK((r.run() == Log{"hold", "power", "start 2560", "plugged", "sound ready"}) && !r.m.transfers);
+  CHECK(s.count == 1 && s.modes[0].timing == dpuTiming(kRb1440p60) && s.product != product && std::string(s.name) == "DisplayPort");
 }
 
 }  // namespace
