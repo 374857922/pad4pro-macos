@@ -2237,6 +2237,20 @@ static void testResidentSleepResume()
     CHECK(x.m->count("scm remote1") == remote1 + 1);
     CHECK(x.b->releaseResidentSession(lease) == kOk && x.b->teardown() == kOk && x.m->allOff());
   }
+  // A wake that brings the core up but not its clock has still brought it up.
+  {
+    Run x(6);
+    CHECK(x.go() == kOk && x.b->firstHfi);
+    Lease lease;
+    lease.demand.mbpf = vload::mbpf(1920, 1088);   // a decoder not measured yet: 253 MHz, above the clock of a wake
+    lease.demand.fps = vload::kMaximumFps;
+    lease.demand.decoder = true;
+    CHECK(x.b->admit(lease) == kOk && x.b->suspendResident() == kOk);
+    x.m->f.pllNoLatchAck = true;
+    CHECK(x.b->resumeResident() == kOk && !x.b->residentCollapsed && !x.b->failure && x.b->pst.pllDirty);
+    x.m->f.pllNoLatchAck = false;
+    CHECK(x.b->releaseResidentSession(lease) == kOk && x.b->teardown() == kOk);
+  }
   {
     Run x(6);
     CHECK(x.go() == kOk && x.b->firstHfi);

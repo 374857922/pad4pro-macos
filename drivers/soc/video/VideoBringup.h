@@ -1197,7 +1197,8 @@ class Bringup {
         return kErrSmmu;
       }
       residentCollapsed = false;
-      return retune();
+      (void)retune();   // at the old clock the core is still up
+      return kOk;
     }
     failure = rc;
     return rc;

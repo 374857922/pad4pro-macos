@@ -138,6 +138,13 @@ struct Sessions {
       if (entries[i].id == s && (entries[i].phase == Reserved || entries[i].phase == Running)) return int(i);
     return -1;
   }
+  // The session for a call that uses the hardware. After a failure it is the error instead: the core may be off.
+  template <typename Owner> int take(Owner *const (&owners)[kMaxSessions], uint32_t s, Owner *&owner) const
+  {
+    const int i = index(s);
+    owner = i < 0 ? nullptr : owners[i];
+    return owner ? owner->error : -22;
+  }
   bool start(uint32_t s)
   {
     const int i = index(s);

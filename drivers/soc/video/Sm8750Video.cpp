@@ -69,6 +69,7 @@ volatile int32_t sm8750_video_stage = 0;
 }
 #include "VideoBringup.h"
 #include "VideoIrq.h"
+#include "VideoSleepGate.h"
 #include "VideoEncSession.h"
 #include "vt/Sm8750VideoNative.h"
 #include "vt/Sm8750VideoVTContract.h"
@@ -949,7 +950,7 @@ struct NativeEncOwner {
   NativeEncOwner() : tx(gBringup, lease.layout) {}
 };
 IOLock *gCoreLock;
-bool gSystemSleeping;
+SleepGate gSleep;
 bool gPmJoined;
 vload::Sessions gSessions;
 NativeOwner *gDecoders[vload::kMaxSessions];
@@ -999,7 +1000,7 @@ void nativeStartTrace(Bringup<KernelHw> &core, uint32_t sid, bool resident, int 
     note("V9h session start %08x resident %u registers-unavailable rc %d",sid,unsigned(resident),rc);
 }
 
-// Under gCoreLock.
+// Under gCoreLock: any session, failed ones too, for what they still need. What uses the hardware calls gSessions.take().
 NativeOwner *decoder(uint32_t sid)
 {
   const int i = gSessions.index(sid);
@@ -1011,7 +1012,11 @@ NativeEncOwner *encoder(uint32_t sid)
   return i < 0 ? nullptr : gEncoders[i];
 }
 struct CoreHold {
-  CoreHold() { IOLockLock(gCoreLock); }
+  CoreHold()
+  {
+    IOLockLock(gCoreLock);
+    gSleep.wait(gCoreLock);
+  }
   ~CoreHold() { IOLockUnlock(gCoreLock); }
 };
 // Runs work on a kernel thread of its own and returns its result. A cold start reads the firmware from a file, and with the file system
@@ -1074,13 +1079,16 @@ bool restartCore(int rc)
       o->tx.fail(rc);
     }
   for (auto *o : gEncoders)
-    if (o && !o->gone) o->tx.fail(rc);
+    if (o && !o->gone) {
+      if (!o->error) o->error = rc;
+      o->tx.fail(rc);
+    }
+  irisWake();
   if (core.teardown()) return false;
   for (auto *o : gDecoders) if (o) o->gone = true;
   for (auto *o : gEncoders) if (o) o->gone = true;
   __atomic_store_n(&gIrisIrq.watchdog, 0u, __ATOMIC_RELEASE);
   core.router.fatal = 0;
-  irisWake();
   note("the video core failed (%d) and is off; sessions %u", rc, core.leaseCount());
   return true;
 }
@@ -1119,10 +1127,6 @@ static int prepareDecoder(uint32_t sid, const codec::Config *format)
   CoreHold hold;
   const int index = gSessions.index(sid);
   if (index < 0 || gDecoders[index] || gEncoders[index]) return -22;
-  if (gSystemSleeping) {
-    note("V11 sleep deferred session %08x prepare while sleeping", sid);
-    return -35;
-  }
   auto *owner = new NativeOwner;
   if (!owner) return kErrNoMemory;
   gDecoders[index] = owner;
@@ -1190,8 +1194,9 @@ extern "C" int sm8750_video_native_submit(uint32_t sid, const uint8_t *bytes, ui
 {
   if (!sm8750_video_native_ready() || !bytes || !size) return -22;
   CoreHold hold;
-  NativeOwner *owner = decoder(sid);
-  if (!owner || !owner->prepared || owner->error || size > owner->lease.layout.inputBytes()) return -22;
+  NativeOwner *owner;
+  if (const int failed = gSessions.take(gDecoders, sid, owner)) return failed;
+  if (!owner->prepared || size > owner->lease.layout.inputBytes()) return -22;
   auto &d = owner->lease.demand;
   const uint64_t cycles = d.cycles();
   d.queued(nowUs(), size);
@@ -1215,10 +1220,9 @@ extern "C" int sm8750_video_native_poll(uint32_t sid,native::Frame *frame)
 {
   if (!frame || !gCoreLock) return -22;
   CoreHold hold;
-  NativeOwner *owner = decoder(sid);
-  if (!owner) return -22;
+  NativeOwner *owner;
+  if (const int failed = gSessions.take(gDecoders, sid, owner)) return failed;
   NativeOwner &o = *owner;
-  if (o.gone) return o.error;
   const uint32_t wd = __atomic_load_n(&gIrisIrq.watchdog, __ATOMIC_ACQUIRE);
   if (wd) gBringup.watchdogSeen |= wd;
   if (__atomic_load_n(&gIrisIrq.stormed, __ATOMIC_ACQUIRE) &&
@@ -1321,8 +1325,8 @@ extern "C" bool sm8750_video_native_zerocopy_init(uint32_t sid)
 {
   if (!gCoreLock) return false;
   CoreHold hold;
-  NativeOwner *o = decoder(sid);
-  if (!o || !o->tx.rawStarted || gSystemSleeping || gBringup.residentCollapsed) return false;
+  NativeOwner *o;
+  if (gSessions.take(gDecoders, sid, o) || !o->tx.rawStarted) return false;
   (void)gBringup.configureExternalBuffers(o->lease, o->lease.layout.rawBytes(), o->tx.rawQueueCount() + stream::Credits);
   return true;
 }
@@ -1333,9 +1337,8 @@ extern "C" int sm8750_video_native_zerocopy_bind(uint32_t sid, IOMemoryDescripto
     return -22;
   {
     CoreHold hold;
-    NativeOwner *o = decoder(sid);
-    if (!o) return -22;
-    if (gSystemSleeping || gBringup.residentCollapsed) return kErrNoMemory;
+    NativeOwner *o;
+    if (const int failed = gSessions.take(gDecoders, sid, o)) return failed;
     const int hitRc = gBringup.tryExternalBufferHit(o->lease, md, offset, bytes, outIova, outSlot);
     if (hitRc == kOk) return 0;
     if (hitRc != kErrNoMemory) return hitRc;
@@ -1372,13 +1375,13 @@ extern "C" int sm8750_video_native_zerocopy_bind(uint32_t sid, IOMemoryDescripto
   md->retain();
   pin->md = md;
   bool handleOwned = false;
-  int rc = kErrNoMemory;
+  int rc;
   // Unbind order in core: unmap -> barrier -> per-bank tlbSync -> freeZeroCopyPin (complete+release).
   {
     CoreHold hold;
-    NativeOwner *o = decoder(sid);
-    if (!o) rc = -22;
-    else if (!gSystemSleeping && !gBringup.residentCollapsed)
+    NativeOwner *o;
+    rc = gSessions.take(gDecoders, sid, o);
+    if (!rc)
       rc = gBringup.importExternalBuffer(o->lease, md, offset, bytes, pages, pageCount, pin,
                                          outIova, outSlot, freeZeroCopyPin, &handleOwned);
   }
@@ -1408,8 +1411,9 @@ extern "C" int sm8750_video_native_raw_requeue(uint32_t sid, uint32_t index, uin
 {
   if (!gCoreLock || index >= stream::Raws) return -22;
   CoreHold hold;
-  NativeOwner *o = decoder(sid);
-  return o ? o->tx.requeueRaw(index, extIova, extSlot) : -22;
+  NativeOwner *o;
+  const int failed = gSessions.take(gDecoders, sid, o);
+  return failed ? failed : o->tx.requeueRaw(index, extIova, extSlot);
 }
 extern "C" int sm8750_video_native_frame_release_ext(uint32_t sid, native::Frame *frame,
                                                     uint32_t nextExtIova, int nextSlot, bool requeue)
@@ -1440,34 +1444,6 @@ extern "C" void sm8750_video_native_cancel(uint32_t sid)
   if (!gCoreLock) return;
   CoreHold hold;
   if (NativeOwner *o = decoder(sid)) o->tx.cleanup = true;
-}
-extern "C" int sm8750_video_native_drain(uint32_t sid)
-{
-  if (!gCoreLock) return -22;
-  CoreHold hold;
-  if (gSessions.index(sid) < 0) return -22;
-  NativeOwner *o = decoder(sid);
-  return o ? o->tx.beginDrain() : 0;
-}
-extern "C" int sm8750_video_native_drain_status(uint32_t sid,uint64_t *noOutputToken)
-{
-  if (!gCoreLock) return -22;
-  CoreHold hold;
-  if (gSessions.index(sid) < 0) return -22;
-  NativeOwner *o = decoder(sid);
-  if (!o) return 1;
-  auto &tx=o->tx;
-  const int status=tx.drainStatus();
-  if(status!=2)return status;
-  // All FBDs preceding LAST must be copied/released first; no-output does not
-  // consume a CVPixelBuffer. Never infer it merely from EBD.
-  if(tx.outputCount||!tx.ledger.loansEmpty())return 0;
-  for(auto &f:tx.ledger.frames)if(f.phase==stream::Phase::Submitted){
-    if(!noOutputToken)return -22;
-    *noOutputToken=f.token;
-    return tx.retireNoOutput(f.token)?kErrHfi:2;
-  }
-  return 0;
 }
 
 extern "C" int sm8750_video_native_close(uint32_t sid)
@@ -1595,10 +1571,6 @@ static int prepareEncoder(uint32_t sid, const session::EncParams *params)
   CoreHold hold;
   const int index = gSessions.index(sid);
   if (index < 0 || gDecoders[index] || gEncoders[index]) return -22;
-  if (gSystemSleeping) {
-    note("V11 sleep deferred enc session %08x prepare while sleeping", sid);
-    return -35;
-  }
   auto *owner = new NativeEncOwner;
   if (!owner) return kErrNoMemory;
   gEncoders[index] = owner;
@@ -1633,8 +1605,9 @@ extern "C" int sm8750_video_native_enc_acquire_input(uint32_t sid, uint32_t *ind
 {
   if (!index || !cpu || !capacity || !gCoreLock) return -22;
   CoreHold hold;
-  NativeEncOwner *o = encoder(sid);
-  return o ? o->tx.acquireInput(*index, *cpu, *capacity) : -22;
+  NativeEncOwner *o;
+  const int failed = gSessions.take(gEncoders, sid, o);
+  return failed ? failed : o->tx.acquireInput(*index, *cpu, *capacity);
 }
 
 extern "C" void sm8750_video_native_enc_abort_input(uint32_t sid, uint32_t index)
@@ -1648,16 +1621,17 @@ extern "C" int sm8750_video_native_enc_submit_input(uint32_t sid, uint32_t index
 {
   if (!gCoreLock) return -22;
   CoreHold hold;
-  NativeEncOwner *o = encoder(sid);
-  return o ? o->tx.submitInput(index, token, *frame) : -22;
+  NativeEncOwner *o;
+  const int failed = gSessions.take(gEncoders, sid, o);
+  return failed ? failed : o->tx.submitInput(index, token, *frame);
 }
 
 extern "C" int sm8750_video_native_enc_poll(uint32_t sid, native::EncOutput *out)
 {
   if (!gCoreLock) return -22;
   CoreHold hold;
-  NativeEncOwner *owner = encoder(sid);
-  if (!owner) return -22;
+  NativeEncOwner *owner;
+  if (const int failed = gSessions.take(gEncoders, sid, owner)) return failed;
   auto &o = *owner;
   const uint32_t wd = __atomic_load_n(&gIrisIrq.watchdog, __ATOMIC_ACQUIRE);
   if (wd) gBringup.watchdogSeen |= wd;
@@ -1682,8 +1656,9 @@ extern "C" int sm8750_video_native_enc_release_output(uint32_t sid, uint32_t ind
 {
   if (!gCoreLock) return -22;
   CoreHold hold;
-  NativeEncOwner *o = encoder(sid);
-  return o ? o->tx.releaseOutput(index) : -22;
+  NativeEncOwner *o;
+  const int failed = gSessions.take(gEncoders, sid, o);
+  return failed ? failed : o->tx.releaseOutput(index);
 }
 
 extern "C" void sm8750_video_native_enc_cancel(uint32_t sid)
@@ -1821,7 +1796,7 @@ IOReturn Sm8750Video::setPowerState(unsigned long state, IOService *)
   if (gArgs.level != 6 || !gCoreLock) return sm8750power::kAckNow;
   IOLockLock(gCoreLock);
   if (state == sm8750power::kOff) {
-    gSystemSleeping = true;
+    gSleep.close();
     int rc = kOk;
     if (gBringup.firstHfi && !gBringup.residentCollapsed && !gBringup.failure) {
       irisIrqDisable(gBringup);
@@ -1832,15 +1807,15 @@ IOReturn Sm8750Video::setPowerState(unsigned long state, IOService *)
     note("sleep: kOff resident=%u collapsed=%u sessions=%u rc=%d", unsigned(gBringup.firstHfi),
          unsigned(gBringup.residentCollapsed), gBringup.leaseCount(), rc);
   } else {
-    gSystemSleeping = false;
-    int rc = kOk;
     if (gBringup.leaseCount() && gBringup.residentCollapsed) {
-      rc = gBringup.resumeResident();
-      if (!rc) irisIrqEnable();
+      const int rc = gBringup.resumeResident();
+      if (rc) (void)restartCore(rc);
+      else irisIrqEnable();
       note("sleep: kOn active-session resume rc=%d", rc);
     } else {
       note("sleep: kOn lazy collapsed=%u", unsigned(gBringup.residentCollapsed));
     }
+    gSleep.open(gCoreLock);
   }
   IOLockUnlock(gCoreLock);
   return sm8750power::kAckNow;
