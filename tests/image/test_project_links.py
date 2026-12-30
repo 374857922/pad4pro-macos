@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Host tests for the jobs image/project-links.sh keeps disabled in launchd's overrides, for the entries of Apple's Data
 template it adds to the Data volume, and for the preferences of image/system-settings."""
+from fnmatch import fnmatch
 from pathlib import Path
 import plistlib
 import runpy
@@ -351,6 +352,19 @@ class LaunchdLogging(unittest.TestCase):
         plist = plistlib.loads(SCRIPT.with_name('org.erhai.project-links.plist').read_bytes())
         self.assertNotEqual(plist.get('StandardOutPath'), '/dev/console')
         self.assertNotEqual(plist.get('StandardErrorPath'), '/dev/console')
+
+    def test_newsyslog_limits_the_size_of_every_log(self):
+        # newsyslog.conf(5): name, mode, count, size in KB, when, flags; G makes the name a pattern, N signals no process.
+        entries = [line.split() for line in SCRIPT.with_name('newsyslog.conf').read_text().splitlines()
+                   if line and not line.startswith('#')]
+        logs = {plistlib.loads(job.read_bytes()).get(key) for job in SCRIPT.parent.glob('*.plist')
+                for key in ('StandardOutPath', 'StandardErrorPath')} - {None}
+        self.assertTrue(logs)
+        for log in logs:
+            with self.subTest(log):
+                sizes = [int(size) for name, _, _, size, _, flags in entries
+                         if fnmatch(log.removeprefix('/private'), name) and set('GN') <= set(flags)]
+                self.assertEqual(len(sizes), 1)
 
 
 if __name__ == '__main__':

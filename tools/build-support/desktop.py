@@ -53,6 +53,7 @@ RELOCATED = (
     ('Library/LaunchDaemons/', 'System/Library/LaunchDaemons/', False),
     ('Library/LaunchAgents/', 'System/Library/LaunchAgents/', False),
     ('Library/Displays/', 'opt/erhai/share/Displays/', True),
+    ('private/etc/newsyslog.d/', 'opt/erhai/share/newsyslog.d/', True),
 )
 RELOCATED_LIST = 'opt/erhai/share/relocated'
 # Utilities for one driver's hardware: a board that does not link the driver goes without them.
@@ -216,6 +217,7 @@ def desktop_recipe(output, recipe, work, development=False):
     add(PROJECT / 'image/org.erhai.project-links.plist', 'System/Library/LaunchDaemons/org.erhai.project-links.plist')
     add(PROJECT / 'image/erhai-persist.sh', 'opt/erhai/libexec/erhai-persist', mode=0o755)
     add(PROJECT / 'image/org.erhai.persist.plist', 'System/Library/LaunchDaemons/org.erhai.persist.plist')
+    add(PROJECT / 'image/newsyslog.conf', 'private/etc/newsyslog.d/org.erhai.conf')
     add(PROJECT / 'image/org.erhai.boot-healthy.plist', 'System/Library/LaunchAgents/org.erhai.boot-healthy.plist')
     # ErhaiStatus reads its device profile from this fixed path; the image starts the app, so the profile sets manages_app.
     add(runpy.run_path(str(PROJECT / 'tools/board.py'))['DIR'] / 'status-profile.json5', 'Library/Application Support/ErhaiStatus/profile.json5')
