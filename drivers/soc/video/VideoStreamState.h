@@ -64,9 +64,9 @@ struct Ledger {
   bool inputOwned[Inputs] = {}, rawHeld[Raws] = {};
   uint64_t inputToken[Inputs] = {}, rawToken[Raws] = {};
   unsigned pending = 0, highWater = 0, inputReuse = 0, rawReuse = 0, retired = 0, cancelled = 0;
-  uint64_t accepted = 0, barrier = 0;
+  uint64_t accepted = 0;
   unsigned inputUses[Inputs] = {}, rawUses[Raws] = {};
-  bool draining = false, ack = false, last = false, paused = false, stopped = false;
+  bool stopped = false;
   Record *find(uint64_t t) { for(auto &f:frames) if(f.phase!=Phase::Free && f.token==t)return &f; return nullptr; }
   unsigned published() const {
     unsigned n=0;for(const auto &f:frames)if((f.flags&1)&&f.phase!=Phase::Free&&f.phase!=Phase::Admitting)++n;return n;
@@ -84,7 +84,7 @@ struct Ledger {
   }
   bool replyReady() const {return !stopped&&published()<PublishedWindow;}
   Record *accept(uint64_t t, uint32_t flags = 1, bool published = true) {
-    if(stopped || draining || pending==Credits || find(t))return nullptr;
+    if(stopped || pending==Credits || find(t))return nullptr;
     for(auto &f:frames)if(f.phase==Phase::Free){f=Record{};f.token=t;f.serial=++accepted;f.flags=flags;f.phase=published?Phase::Queued:((flags&1)?Phase::Admitting:Phase::SyncQueued);++pending;if(pending>highWater)highWater=pending;return &f;}
     return nullptr;
   }
@@ -120,10 +120,6 @@ struct Ledger {
   }
   bool inputsEmpty() const {for(bool x:inputOwned)if(x)return false;return true;}
   bool loansEmpty() const {for(bool x:rawHeld)if(x)return false;return true;}
-  bool beginDrain() {if(stopped)return false;if(draining||paused)return true;draining=true;barrier=accepted;ack=last=false;return true;}
-  bool drainReady() const {return draining&&ack&&last&&inputsEmpty();}
-  bool drained() {if(!drainReady()||pending||!loansEmpty())return false;draining=false;paused=true;return true;}
-  bool resume() {if(stopped||draining||pending||!paused)return false;paused=ack=last=false;return true;}
   void cancel() {stopped=true;for(auto &f:frames)if(f.phase!=Phase::Free){f.phase=Phase::Free;++cancelled;}pending=0;}
 };
 // One guest request at a time. An epoch belongs to one session UUID; IDs never

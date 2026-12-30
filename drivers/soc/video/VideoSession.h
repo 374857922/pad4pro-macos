@@ -101,8 +101,8 @@ struct Observation {
       which,closeRc,teardownRc,unsigned(dmaHeld),unsigned(r.stopRaw),unsigned(r.stopInput),unsigned(r.closed),unsigned(r.drainAck),unsigned(r.last),queued,releasing,readonly,outputCount);
     l.note("V6f PSC %s returned %08x res %08x crop %08x/%08x depth %08x coded %u N %u POC %u profile %u level %u color %08x",
       which,psc.returned,psc.resolution,psc.crop[0],psc.crop[1],psc.depth,psc.coded,psc.n,psc.poc,psc.profile,psc.level,psc.color);
-    l.note("V6f ledger %s pending %u accepted %llu retired %u cancelled %u high-water %u draining %u paused %u stopped %u",
-      which,ledger.pending,(unsigned long long)ledger.accepted,ledger.retired,ledger.cancelled,ledger.highWater,unsigned(ledger.draining),unsigned(ledger.paused),unsigned(ledger.stopped));
+    l.note("V6f ledger %s pending %u accepted %llu retired %u cancelled %u high-water %u stopped %u",
+      which,ledger.pending,(unsigned long long)ledger.accepted,ledger.retired,ledger.cancelled,ledger.highWater,unsigned(ledger.stopped));
     for(unsigned i=0;i<stream::Inputs;++i)l.note("V6f input %s index %u owned %u token %llu uses %u",which,i,unsigned(ledger.inputOwned[i]),(unsigned long long)ledger.inputToken[i],ledger.inputUses[i]);
     for(unsigned i=0;i<stream::Credits;++i) {
       const auto &f=ledger.frames[i];
@@ -794,7 +794,7 @@ public:
           return;
         }
         // Streaming non-LAST empty RAW without NOSHOW (iris_hfi_gen2_response.c:393-396): recycle buffer.
-        if (!(r.drainAck && r.last) && buffer(*b)) return;
+        if (buffer(*b)) return;
         deadline = o.hw.nowUs() + 5000000;
         return;
       }
@@ -821,7 +821,7 @@ public:
         }
         // Hidden VP9/AV1 frame (HFI_GEN2_PICTURE_NOSHOW -> V4L2_BUF_FLAG_ERROR in iris_hfi_gen2_response.c:104):
         // drop and re-queue the RAW buffer immediately while keeping the caller's token for the shown FBD.
-        if (!(r.drainAck && r.last) && buffer(*b)) return;
+        if (buffer(*b)) return;
         deadline = o.hw.nowUs() + 5000000;
         return;
       }
@@ -900,8 +900,7 @@ public:
     if (fault.fsr & vsmmu::kFsrFaults)
       rc = fail(kErrFault);
     if (streaming) {
-      ledger.ack = r.drainAck; ledger.last = r.last;
-      if (!ledger.pending && !ledger.draining && ledger.inputsEmpty()) deadline = UINT64_MAX;
+      if (!ledger.pending && ledger.inputsEmpty()) deadline = UINT64_MAX;
     }
     if (o.hw.nowUs() >= deadline && !cleanup)
       rc = fail(kErrHfiTimeout);
@@ -1098,19 +1097,6 @@ public:
   }
   int streamSubmit(const uint8_t *bytes, uint32_t size, uint64_t t, bool expectNoShow = false) {
     if (!streaming || !rawStarted || cleanup || r.error || !bytes || !size || size > layout.inputBytes()) return -22;
-    if (ledger.paused) {
-      const uint32_t cause=Drain;
-      if(tx(Resume,3,1,1,&cause,1)||tx(Resume,3,2,1,&cause,1)||!ledger.resume())return fail(kErrHfi);
-      drainSent=r.drainAck=r.last=false;stage(Output);
-      for(unsigned i=0;i<rawQueueCount();++i){
-        auto &b=*layout.find(Raw,i);
-        if(!b.queued&&!ledger.rawHeld[i]){
-          b.extIova=0;b.extSlot=-1;b.size=layout.rawBytes();
-          if(initialRawCount && buffer(b))return r.error;
-        }
-      }
-      o.hw.note("V6 resume session %08x BITSTREAM RAW cause DRAIN",sessionId);
-    }
     const int index=ledger.freeInput();
     if(index<0 || ledger.pending==stream::Credits)return 1; // back-pressure, no mutation
     if(!ledger.accept(t, expectNoShow ? (1u | stream::kFlagNoShow) : 1u) || !ledger.submit(t, unsigned(index)))return fail(kErrHfi);
@@ -1142,8 +1128,7 @@ public:
     if(!b||b->queued||b->readonly||b->pendingRelease||ledger.rawHeld[index])return fail(kErrHfi);
     b->extIova=extIova; b->extSlot=extIova?extSlot:-1;
     b->size=layout.rawBytes();
-    if(!(r.drainAck&&r.last))return buffer(*b);
-    return 0;
+    return buffer(*b);
   }
   int releaseOutput(unsigned index,uint64_t t,uint32_t extIova = 0,int extSlot = -1,bool requeue = true) {
     if(!streaming||!ledger.release(index,t)||!ledger.retire(t))return fail(kErrHfi);
@@ -1151,28 +1136,8 @@ public:
     if(!b||b->queued||b->readonly||b->pendingRelease)return fail(kErrHfi);
     b->extIova=requeue?extIova:0; b->extSlot=(requeue&&extIova)?extSlot:-1;
     b->size=layout.rawBytes();
-    if(requeue && !cleanup && !r.error && !(r.drainAck&&r.last))return buffer(*b);
+    if(requeue && !cleanup && !r.error)return buffer(*b);
     return 0;
-  }
-  int beginDrain() {
-    if(!streaming||r.error||cleanup)return -22;
-    if(ledger.paused||ledger.draining)return 0;
-    if(!ledger.beginDrain())return fail(kErrHfi);
-    stage(Draining);drainSent=true;r.drainAck=r.last=false;deadline=o.hw.nowUs()+5000000;
-    return tx(Drain,7,1,0);
-  }
-  int drainStatus() {
-    if(r.error)return r.error;
-    if(ledger.paused)return 1;
-    if(!ledger.drainReady())return 0;
-    // ACK+LAST fences all prior RAW events. Any accepted picture with no FBD
-    // remains explicit no-output; caller retires it via the same completion path.
-    return ledger.pending ? 2 : (ledger.drained()?1:0);
-  }
-  int retireNoOutput(uint64_t t) {
-    auto *f=ledger.find(t);
-    if(!ledger.drainReady()||!f||f->phase!=stream::Phase::Submitted)return -22;
-    return ledger.retire(t)?0:-22;
   }
   int shutdown(bool failClosed = false, bool recoverSession = false)
   {

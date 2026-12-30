@@ -876,7 +876,7 @@ static void zeroCopySessionRoutingTests() {
   CHECK(tx.releaseOutput(out.index, out.token, 0, -1, false) == 0 && !b0->queued);
   CHECK(tx.findFreeRaw() == 0);
 
-  // Requeue slot 0 with L1[1] external IOVA/slot and verify FBD propagates zeroCopySlot, then Drain+Resume clears extIova.
+  // Requeue slot 0 with L1[1] external IOVA/slot and verify FBD propagates zeroCopySlot.
   const uint32_t zcIova = vsmmu::kZeroCopyBase;
   CHECK(tx.requeueRaw(0, zcIova, 3) == 0 && b0->queued && b0->iova() == zcIova && b0->extSlot == 3);
   CHECK(tx.ledger.accept(200) && tx.ledger.submit(200, 0));
@@ -886,24 +886,6 @@ static void zeroCopySessionRoutingTests() {
   CHECK(tx.popOutput(out) && out.token == 200 && out.index == 0 && out.zeroCopySlot == 3);
   CHECK(tx.releaseOutput(out.index, out.token, 0, -1, false) == 0 && !b0->queued && b0->iova() == kArenaBase + b0->off);
 
-  // Drain + Resume must never re-queue stale external IOVAs.
-  auto *b1 = layout.find(Raw, 1);
-  CHECK(tx.ledger.accept(300) && tx.ledger.submit(300, 1));
-  std::vector<uint32_t> fbd1 = {Raw, 1, b1->iova(), 0, 0, b1->size, 0, layout.rawBytes(), 300, 0, 0, 0, 0, 0, 0, 0};
-  p.reply({Peer::packet(0x01000009, 0, 2, 5, fbd1), Peer::packet(0x03000162, 0, 2, 1, {1})}, tx.sessionId);
-  CHECK(tx.pump() == 0 && tx.popOutput(out) && tx.releaseOutput(out.index, out.token, 0, -1, false) == 0);
-  CHECK(tx.ledger.ebd(0) && tx.ledger.ebd(1));
-  CHECK(tx.beginDrain() == 0);
-  p.reply({Peer::packet(0x01000007, 1, 1, 0), Peer::packet(0x06000006, 0, 1, 0)}, tx.sessionId);
-  CHECK(tx.pump() == 0 && tx.drainStatus() == 1);
-  CHECK(tx.requeueRaw(0, zcIova, 3) == 0); // drainAck && last skips buffer() while leaving extIova set until Resume clears it
-  p.expectedToken = 400;
-  CHECK(tx.streamSubmit(kAccessUnit, sizeof kAccessUnit, 400) == 0);
-  for (unsigned i = 0; i < tx.rawQueueCount(); ++i) {
-    const auto *br = layout.find(Raw, i);
-    CHECK(br->queued && br->extIova == 0 && br->extSlot == -1 && br->iova() == kArenaBase + br->off);
-  }
-  CHECK(tx.pump() == 0 && tx.ledger.inputsEmpty());
   CHECK(tx.shutdown() == 0);
 }
 static void directZeroWarmupTests() {
@@ -954,21 +936,6 @@ static void directZeroWarmupTests() {
   const uint32_t zcIova2 = vsmmu::kZeroCopyBase + ((layout.rawBytes() + 4095u) & ~4095u);
   CHECK(tx.requeueRaw(0, zcIova2, 2) == 0 && b0->queued && b0->iova() == zcIova2 && b0->extSlot == 2);
 
-  // Drain + Resume with initialRawCount=0 clears stale extIova and leaves RAW slots unqueued until bound.
-  CHECK(tx.ledger.accept(400) && tx.ledger.submit(400, 1));
-  std::vector<uint32_t> fbd2 = {Raw, 0, zcIova2, 0, 0, b0->size, 0, layout.rawBytes(), 400, 0, 0, 0, 0, 0, 0, 0};
-  p.reply({Peer::packet(0x01000009, 0, 2, 5, fbd2), Peer::packet(0x03000162, 0, 2, 1, {1})}, tx.sessionId);
-  CHECK(tx.pump() == 0 && tx.popOutput(out) && tx.releaseOutput(out.index, out.token, 0, -1, false) == 0);
-  CHECK(tx.ledger.ebd(0) && tx.ledger.ebd(1));
-  CHECK(tx.beginDrain() == 0);
-  p.reply({Peer::packet(0x01000007, 1, 1, 0), Peer::packet(0x06000006, 0, 1, 0)}, tx.sessionId);
-  CHECK(tx.pump() == 0 && tx.drainStatus() == 1);
-  CHECK(tx.requeueRaw(0, zcIova2, 2) == 0);
-  p.expectedToken = 500;
-  CHECK(tx.streamSubmit(kAccessUnit, sizeof kAccessUnit, 500) == 0);
-  CHECK(!b0->queued && b0->extIova == 0 && b0->extSlot == -1 && tx.findFreeRaw() == 0);
-  CHECK(tx.requeueRaw(0, zcIova1, 3) == 0 && b0->queued && b0->iova() == zcIova1 && b0->extSlot == 3);
-  CHECK(tx.pump() == 0 && tx.ledger.inputsEmpty());
   CHECK(tx.shutdown() == 0);
 }
 // A session on the kernel's path (a general layout, streaming) writes none of its step records: the
