@@ -336,7 +336,7 @@ class Engine {
   bool keyboardWoke_ = false;
 };
 
-// machdep.sm8750_sleep (k27 0062: "on; state 1, poll 100 ms, wake mask 0x13, ..."; "off; ..." without sm8750-sleep=1; absent before
+// machdep.sm8750_sleep (k27 0062: "on; wake mask 0x13, ..."; "off; ..." without sm8750-sleep=1; absent before
 // 0062): whether system sleep exists, and the kernel's wake mask.
 inline void parseSleep(const char *s, bool *on, uint32_t *mask)
 {

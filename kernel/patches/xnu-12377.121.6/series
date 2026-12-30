@@ -192,3 +192,4 @@ local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch
 local/arm64-start-the-CPUs-one-at-a-time.patch
 local/vm-contiguous-pages-for-a-memory-entry.patch
 local/sched-tell-whether-every-runnable-thread-has-a-CPU.patch
+local/arm64-one-way-into-suspend-to-idle-and-out-of-it.patch

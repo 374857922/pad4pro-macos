@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The piano power contract: what a native piano driver does for system sleep and idle, and what the kernel offers it
-// (k27 0061 sm8750-cpuidle, 0062 sm8750-sleep = suspend-to-idle). docs/power.md §4 is the reference, with the list of what each
-// driver adds; this header is its code side. Include it as <Sm8750PowerContract.h> (tooling/k27/build-native-kext.py puts
-// package/include on every kext's include path).
+// The power contract: what a driver does for system sleep and idle, and what the kernel offers it (osfmk/arm64/sm8750_pm.c: k27 0061
+// sm8750-cpuidle, 0062 sm8750-sleep = suspend-to-idle).
 //
-// The sequence a driver sees (docs/power.md §3):
-//   1. IOPMrootDomain decides to sleep (idle, Apple menu, lid via ErhaiKeyboard, power key via ErhaiButtons, sm8750-sleep-test).
+// The sequence a driver sees:
+//   1. IOPMrootDomain decides to sleep (idle, Apple menu, lid via ErhaiKeyboard, power key via ErhaiButtons).
 //   2. kIOMessageSystemWillSleep to interested clients; then every driver in the power tree gets setPowerState(kOff) and
 //      acknowledges (here: returns kIOPMAckImplied once done, synchronously, within 1 s).
 //   3. The kernel freezes: every CPU parked, no thread runs, no polling thread wakes, nothing of the driver runs at all until
 //      the wake. mach_absolute_time() does not advance across it (as on a Mac), so the driver's timeouts and deadlines are
 //      not consumed by the time asleep; hardware that changed meanwhile (cover, USB-C, charger) must be read again on wake.
-//   4. The kernel itself polls the wake sources (power key, cover opening, keyboard status line, USB-C, a timer): a driver
-//      arms nothing, except ErhaiKeyboard's wake line (below). The power key press that woke the tablet is held by the
-//      kernel until released, so ErhaiButtons sees no press.
+//   4. The kernel takes the wake sources' interrupts itself (power key, cover, the keyboard cover's line, a timer) and reads the
+//      USB-C port: a driver arms nothing, except ErhaiKeyboard's wake line (below). The power key press that woke the tablet is
+//      held by the kernel until released, so ErhaiButtons sees no press.
 //   5. setPowerState(kOn) for every driver, then kIOMessageSystemHasPoweredOn; a full wake (display on).
 //
 // What kOff means (each driver, for what it owns; Sm8750Gpu: below, "Votes other blocks depend on"): no activity that costs power
@@ -47,8 +45,7 @@ void sm8750_cpuidle_latency_release(int handle);
 bool sm8750_sleep_enabled(void);
 // A sleep ends at this second of wall time at the latest, 0 none.
 void sm8750_sleep_alarm(uint32_t utc);
-// The last wake's source, as a name ("power-key", "lid", "usb", "volume-down", "timer", "irq", "keyboard", "aborted"; with 0064
-// "cancelled": a driver cancelled the suspend).
+// The last wake's source, as a name ("power-key", "lid", "usb", "keyboard", "timer", "irq", "aborted", or "cancelled" by a driver).
 int sm8750_s2idle_last_reason(void);
 const char *sm8750_s2idle_reason_name(int reason);
 }
@@ -94,7 +91,7 @@ constexpr IOReturn kAckNow = kIOPMAckImplied;
 // blocks already off in their kOff or their PreSleep are safe.
 // Refusing a suspend: a driver that cannot go down puts itself back up as it was (never half down: no gated clock with its users still
 // running, no vote dropped that its hardware still needs) and acknowledges; the suspend goes on without its saving (Sm8750Gpu does so
-// and stops taking part for the boot after a failed entry). With k27 0064 and sm8750-sleep-cancel=1 it may also cancel the whole suspend
+// and stops taking part for the boot after a failed entry). It may also cancel the whole suspend
 // (cancelSystemSleep below, from its kOff or its PreSleep platform action): nothing is suspended, PostResume and every driver's kOn
 // follow at once (a normal wake, reason "erhai_board.cancelled"). Only for a state the system must not sleep in (a disk link that would not
 // come back, data not yet safe), not for a lost saving: a cancelled sleep costs the whole suspend.
@@ -116,10 +113,10 @@ llccIslandReady()
 	return r == kIOReturnSuccess && ready;
 }
 
-// k27 0064: cancel the system sleep in progress (sm8750-sleep-cancel=1; docs/power.md §3.7). From the driver's kOff (setPowerState) or
+// Cancel the system sleep in progress. From the driver's kOff (setPowerState) or
 // its IOPlatformSleepAction (PreSleep), thread context; WHO (its class name is fine, at most 31 bytes shown) and WHY (at most 95) go to
 // the console. Through IOPMrootDomain's platform function, so a kext calling it links with any kernel: kIOReturnSuccess this suspend
-// will not happen (asked now or by an earlier driver); kIOReturnUnsupported refused (sm8750-sleep-cancel=0, no sm8750-sleep, or a kernel
+// will not happen (asked now or by an earlier driver); kIOReturnUnsupported refused (no sm8750-sleep, or a kernel
 // before 0064): the sleep goes on, so the driver must still be in a state it can sleep in; kIOReturnNotReady no system sleep in
 // progress; kIOReturnBusy too late.
 inline IOReturn

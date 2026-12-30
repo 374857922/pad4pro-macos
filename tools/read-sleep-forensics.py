@@ -24,11 +24,10 @@ WAKE_REASON_NAMES = {
     2: "power-key",
     3: "lid",
     4: "usb",
-    5: "volume-down",
+    5: "keyboard",
     6: "timer",
     7: "irq",
-    8: "keyboard",
-    9: "cancelled",
+    8: "cancelled",
 }
 
 # PMK8550 GEN3 PON (pon_hlos@1300 / pon_pbs@800) regmap status register offsets (drivers/power/reset/qcom-pon.c, pm8941-pwrkey.c).

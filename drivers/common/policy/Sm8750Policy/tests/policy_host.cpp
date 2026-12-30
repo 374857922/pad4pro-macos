@@ -627,9 +627,9 @@ static void parse()
 {
   bool on = false;
   uint32_t mask = 0;
-  parseSleep("on; state 1, poll 100 ms, wake mask 0x13, max 0 s; suspends 0 (aborted 0)", &on, &mask);
+  parseSleep("on; wake mask 0x13, max 0 s; suspends 0 (aborted 0)", &on, &mask);
   CHECK(on && mask == 0x13);
-  parseSleep("off; state 1, poll 100 ms, wake mask 0x1, max 0 s", &on, &mask);
+  parseSleep("off; wake mask 0x1, max 0 s", &on, &mask);
   CHECK(!on && mask == 1);
   parseSleep("not built\n", &on, &mask);
   CHECK(!on && mask == 0);
@@ -650,9 +650,9 @@ static void resolve()
   bool on = true;
   uint32_t mask = 99;
   // The kernel's string wins over the boot arguments.
-  CHECK(resolveSleep(0, "on; state 1, poll 100 ms, wake mask 0x3, max 0 s", 0, 0x13, &on, &mask) == SleepSource::kernel);
+  CHECK(resolveSleep(0, "on; wake mask 0x3, max 0 s", 0, 0x13, &on, &mask) == SleepSource::kernel);
   CHECK(on && mask == 0x3);
-  CHECK(resolveSleep(0, "off; state 1, poll 100 ms, wake mask 0x1, max 0 s", 1, 0x13, &on, &mask) == SleepSource::kernel);
+  CHECK(resolveSleep(0, "off; wake mask 0x1, max 0 s", 1, 0x13, &on, &mask) == SleepSource::kernel);
   CHECK(!on && mask == 1);
   // EPERM: the OID exists; the state is the kernel's rule from the boot arguments.
   CHECK(resolveSleep(kErrPerm, "", 1, 0x13, &on, &mask) == SleepSource::bootArgs);

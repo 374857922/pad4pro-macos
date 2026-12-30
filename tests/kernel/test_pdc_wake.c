@@ -76,22 +76,22 @@ test_rtc_wraparound_and_spmi_dispatch(void)
 	assert(sm8750_rtc_le32(b1) == 0xffu);
 
 	uint32_t acc[4] = { 0u, 0u, 0u, 0u };
-	bool rtc_hit = false, pon_hit = false, foreign = false;
+	bool rtc_hit = false, pon_hit = false;
 
-	/* Foreign APID (99) must set foreign=true and never match RTC (10) or PON (20). */
+	/* Another peripheral's APID (99) never matches RTC (10) or PON (20). */
 	acc[99u / 32u] = 1u << (99u % 32u);
 	sm8750_spmi_dispatch_owned(acc, 4u, 10, SM8750_RTC_ALARM_IRQ_BIT, 20, SM8750_PON_PWRKEY_IRQ_BIT,
-	    &rtc_hit, &pon_hit, &foreign);
-	assert(!rtc_hit && !pon_hit && foreign);
+	    &rtc_hit, &pon_hit);
+	assert(!rtc_hit && !pon_hit);
 
 	/* Owned RTC + PON match strictly on their own APIDs and bits. */
 	acc[0] = (1u << 10) | (1u << 20);
 	acc[99u / 32u] = 0u;
-	sm8750_spmi_dispatch_owned(acc, 4u, 10, SM8750_RTC_ALARM_IRQ_BIT, 20, 0u, &rtc_hit, &pon_hit, &foreign);
-	assert(rtc_hit && !pon_hit && !foreign);
+	sm8750_spmi_dispatch_owned(acc, 4u, 10, SM8750_RTC_ALARM_IRQ_BIT, 20, 0u, &rtc_hit, &pon_hit);
+	assert(rtc_hit && !pon_hit);
 
-	sm8750_spmi_dispatch_owned(acc, 4u, 10, 0u, 20, SM8750_PON_PWRKEY_IRQ_BIT, &rtc_hit, &pon_hit, &foreign);
-	assert(!rtc_hit && pon_hit && !foreign);
+	sm8750_spmi_dispatch_owned(acc, 4u, 10, 0u, 20, SM8750_PON_PWRKEY_IRQ_BIT, &rtc_hit, &pon_hit);
+	assert(!rtc_hit && pon_hit);
 }
 
 /* What a suspend acknowledges by hand it ends too: the PMIC arbiter's line waits for its handler, a doorbell never does. */
