@@ -344,6 +344,9 @@ static void testFinger() {
     now = tapAt(k, 300, 300);
     now.inside = false;
     assert(!raises(k, now, ERHAI_OSK_UNTOLD));
+    // The focus goes to whoever takes text, and is nobody's once the text's client has left; only a panel beside it has to wait.
+    assert(erhai_osk_takes_focus(true, true) && erhai_osk_takes_focus(true, false) && erhai_osk_takes_focus(false, false));
+    assert(!erhai_osk_takes_focus(false, true));
     // The focus comes to the text by itself, long after the finger.
     k = touchedText();
     erhai_osk_focus(&k, false);

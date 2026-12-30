@@ -192,6 +192,12 @@ static inline void erhai_osk_unwatch(ErhaiOskRise *k, unsigned finger) {
     if (finger == k->finger) k->watched = false;
 }
 
+// Whether a client that enters has the focus from then on. One that takes no TEXT can come beside ANOTHER that has it and does not
+// leave: the panel that offers a password does, just after the tap in the password's field.
+static inline bool erhai_osk_takes_focus(bool text, bool another) {
+    return text || !another;
+}
+
 // The focus came to a TEXT, or left one.
 static inline void erhai_osk_focus(ErhaiOskRise *k, bool text) {
     k->text = text;

@@ -200,27 +200,30 @@ static enum ErhaiOskPlace placeOf(ErhaiOskLook finger) {
 @interface KeyTouches : NSGestureRecognizer
 @end
 
+@interface TouchKeyboardController : IMKInputController
+@property BOOL entered;
+@end
+
 @interface Keyboard : NSObject <CAAnimationDelegate>
 - (void)press:(unsigned)key at:(NSTimeInterval)time;
 - (void)lift:(unsigned)key at:(NSTimeInterval)time;
-- (void)enter:(IMKInputController *)controller client:(id<IMKTextInput>)client;
-- (void)leave:(IMKInputController *)controller;
+- (void)enter:(TouchKeyboardController *)controller client:(id<IMKTextInput>)client;
+- (void)leave:(TouchKeyboardController *)controller;
 - (BOOL)isOn:(unsigned)key;
 - (NSString *)legend:(unsigned)key;
 @end
 
 static Keyboard *keyboard;
 
-@interface TouchKeyboardController : IMKInputController
-@end
-
 @implementation TouchKeyboardController
 - (void)activateServer:(id)sender {
+    self.entered = YES;
     [keyboard enter:self client:sender];
 }
 
 - (void)deactivateServer:(id)sender {
     (void)sender;
+    self.entered = NO;
     [keyboard leave:self];
 }
 @end
@@ -359,8 +362,8 @@ static Keyboard *keyboard;
     BOOL shown, atTop;
 
     ErhaiOskRise rise;
-    __weak IMKInputController *focus;  // the controller of the client that has it
-    NSRect caret;                      // where, empty when the client does not tell
+    __weak TouchKeyboardController *focus;  // that of the client that has it
+    NSRect caret;                           // where, empty when the client does not tell
 
     // The last finger, or the pen: how to read it, and how it came down.
     Contact (^contact)(void), press;
@@ -589,7 +592,7 @@ static Keyboard *keyboard;
 // At what the last finger did, some time after it came down and when the focus comes to a text.
 - (void)look {
     if (!rise.watched || rise.up || !rise.text) return;
-    IMKInputController *controller = focus;
+    TouchKeyboardController *controller = focus;
     id<IMKTextInput> client = controller.client;
     const Contact now = contact();
     const NSRange range = client.selectedRange;
@@ -624,18 +627,20 @@ static Keyboard *keyboard;
     [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
 }
 
-- (void)enter:(IMKInputController *)controller client:(id<IMKTextInput>)client {
-    focus = controller;
+- (void)enter:(TouchKeyboardController *)controller client:(id<IMKTextInput>)client {
     // The client is still busy with the focus change it reports.
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self->focus != controller) return;
-        [self findCaret:client];
+        if (!controller.entered) return;
         // Without a field in the focus the length is INT_MAX. The Finder's icons take text too, to select a file by its name.
-        [self setText:client.length != INT_MAX && ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"]];
+        const BOOL text = client.length != INT_MAX && ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"];
+        if (!erhai_osk_takes_focus(text, self->focus && self->focus != controller)) return;
+        self->focus = controller;
+        [self findCaret:client];
+        [self setText:text];
     });
 }
 
-- (void)leave:(IMKInputController *)controller {
+- (void)leave:(TouchKeyboardController *)controller {
     // The next client may enter before this one leaves.
     if (focus != controller) return;
     focus = nil;
