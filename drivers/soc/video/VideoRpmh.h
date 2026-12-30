@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
-// Sm8750Video V1: the rails (MXC, MMCX) and the video bus (BCM MM1) by RPMh, from apps DRV-2, under Sm8750Gpu's DRV-2 owner word.
+// The rails (MXC, MMCX) and the video bus (BCM MM1) by RPMh, from apps DRV-2, under Sm8750Gpu's DRV-2 owner word.
 // Portable (host tests in tests/bringup_host.cpp against a cmd-db image and a DRV-2 model).
 //
 // - cmd-db: the resources by name in a snapshot of the AOP command database (the layout of Linux drivers/soc/qcom/cmd-db.c as
@@ -142,9 +142,9 @@ struct TcsResult {
 };
 
 template <class O>
-bool wrChecked(O &ops, uint32_t reg, uint32_t value, const char *what, TcsResult *r)
+bool wrChecked(O &ops, uint32_t reg, uint32_t value, TcsResult *r)
 {
-  ops.wr(kRscDrv2 + reg, value, what);
+  ops.wr(kRscDrv2 + reg, value);
   uint32_t seen = 0;
   for (unsigned i = 0; i < kReadbackTries; ++i) {
     if ((seen = ops.rd(kRscDrv2 + reg)) == value) return true;
@@ -190,17 +190,17 @@ int transactLocked(O &ops, const Cmd *cmds, unsigned n, uint32_t waitMask, bool 
   const uint32_t base = kRscTcsBlock + slot * kRscTcsStride, bit = 1u << slot, all = (1u << n) - 1;
   r->step = kTcsProgram;
   const uint32_t irq = r->irqEnable = ops.rd(kRscDrv2 + kIrqEnable);
-  bool ok = wrChecked(ops, kIrqEnable, irq & ~bit, "rsc IRQ_ENABLE: this TCS masked", r);
+  bool ok = wrChecked(ops, kIrqEnable, irq & ~bit, r);
   for (unsigned i = 0; ok && i < n; ++i) {
     const uint32_t at = base + l.msgid + i * l.stride;
-    ok = wrChecked(ops, at, kMsgIdWrite, "rsc MSGID: write, response required", r) &&
-         wrChecked(ops, at + 4, cmds[i].addr, "rsc ADDR", r) && wrChecked(ops, at + 8, cmds[i].data, "rsc DATA", r);
+    ok = wrChecked(ops, at, kMsgIdWrite, r) &&
+         wrChecked(ops, at + 4, cmds[i].addr, r) && wrChecked(ops, at + 8, cmds[i].data, r);
   }
-  ok = ok && wrChecked(ops, base + l.wait, waitMask, "rsc WAIT_FOR_CMPL", r) && wrChecked(ops, base + l.enable, all, "rsc CMD_ENABLE", r) &&
-       wrChecked(ops, base + l.control, kAmcEnable, "rsc CONTROL: AMC mode", r);
+  ok = ok && wrChecked(ops, base + l.wait, waitMask, r) && wrChecked(ops, base + l.enable, all, r) &&
+       wrChecked(ops, base + l.control, kAmcEnable, r);
   int rc = ok ? kOk : kErrRpmh;
   if (ok) {
-    ops.wr(kRscDrv2 + base + l.control, kAmcEnable | kAmcTrigger, "rsc CONTROL: AMC mode + trigger");
+    ops.wr(kRscDrv2 + base + l.control, kAmcEnable | kAmcTrigger);
     r->step = kTcsPoll;
     rc = kErrRpmh;
     for (unsigned p = 0; p < kCompletePolls; ++p) {
@@ -224,13 +224,13 @@ int transactLocked(O &ops, const Cmd *cmds, unsigned n, uint32_t waitMask, bool 
     }
   }
   r->step = kTcsCleanup;
-  if (!wrChecked(ops, base + l.control, kAmcEnable, "rsc CONTROL: trigger off", r) ||
-      !wrChecked(ops, base + l.control, 0, "rsc CONTROL: AMC mode off", r) || !wrChecked(ops, base + l.enable, 0, "rsc CMD_ENABLE: none", r) ||
-      !wrChecked(ops, base + l.wait, 0, "rsc WAIT_FOR_CMPL: none", r))
+  if (!wrChecked(ops, base + l.control, kAmcEnable, r) ||
+      !wrChecked(ops, base + l.control, 0, r) || !wrChecked(ops, base + l.enable, 0, r) ||
+      !wrChecked(ops, base + l.wait, 0, r))
     return kErrRpmh;
-  ops.wr(kRscDrv2 + kIrqClear, bit, "rsc IRQ_CLEAR: this TCS");
+  ops.wr(kRscDrv2 + kIrqClear, bit);
   const uint32_t now = ops.rd(kRscDrv2 + kIrqEnable);
-  if (!wrChecked(ops, kIrqEnable, (now & ~bit) | (irq & bit), "rsc IRQ_ENABLE: as it was", r)) return kErrRpmh;
+  if (!wrChecked(ops, kIrqEnable, (now & ~bit) | (irq & bit), r)) return kErrRpmh;
   if (rc == kOk) r->step = kTcsDone;
   return rc;
 }
@@ -293,7 +293,7 @@ inline Resources resources(const uint8_t *db, uint32_t bytes)
 // changes); with another client the maximum of the needs is voted, so the video core's release never drops the camera's need.
 // The Hw adds: volatile uint32_t *mmWords() (sm8750_mm_votes), volatile uint32_t *mmLock() (sm8750_mm_votes_owner).
 struct Votes {
-  uint32_t floorVlvl = kMmcxDisplayFloor;   // MMCX is never voted or lowered below this (sm8750-video-mmcx-floor)
+  uint32_t floorVlvl = kMmcxDisplayFloor;   // MMCX is never voted or lowered below this
   bool mm1On = false;                       // the video core's own MM1 need
   bool stuck[kRscActiveTcs] = {};
   uint32_t requests = 0, unchanged = 0;
@@ -364,13 +364,11 @@ int railsLevel(O &ops, const Resources &res, Votes &v, uint32_t mxcVlvl, uint32_
   const uint32_t need[SM8750_MM_RESOURCES] = {mxcVlvl, mmcxVlvl, 0};
   const int rc = mmUpdate(ops, res, v, 1u << SM8750_MM_MXC | 1u << SM8750_MM_MMCX, need);
   const Sm8750MmVotes &m = v.mm;
-  if (rc || (m.count && ops.hw.ladder()))
+  if (rc)
     ops.hw.note("rpmh: rails opp: mxc.lvl hlvl %u (vlvl %#x), mmcx.lvl hlvl %u (vlvl %#x, floor %#x; others mxc %#x mmcx %#x): %u "
-                "command(s), TCS %d, %s after %u ms",
+                "command(s), TCS %d, FAILED after %u ms",
                 m.level[SM8750_MM_MXC], m.vote[SM8750_MM_MXC], m.level[SM8750_MM_MMCX], m.vote[SM8750_MM_MMCX], v.floorVlvl,
-                m.others[SM8750_MM_MXC], m.others[SM8750_MM_MMCX], m.count, int(v.last.tcs), rc ? "FAILED" : "completed", v.last.polls);
-  else if (rc)
-    ops.hw.note("rpmh: rails opp: nothing sent (%s)", m.error == Sm8750MmBusy ? "the shared vote lock stayed held" : "no level or address");
+                m.others[SM8750_MM_MXC], m.others[SM8750_MM_MMCX], m.count, int(v.last.tcs), v.last.polls);
   return rc;
 }
 // The rails for a powered core: MXC to svs, MMCX to max(low_svs, floor), one TCS, only what changes. 0 or kErrRpmh.
@@ -381,13 +379,11 @@ int railsUp(O &ops, const Resources &res, Votes &v)
   const uint32_t need[SM8750_MM_RESOURCES] = {kMxcNeed, kMmcxNeed, 0};
   const int rc = mmUpdate(ops, res, v, 1u << SM8750_MM_MXC | 1u << SM8750_MM_MMCX, need);
   const Sm8750MmVotes &m = v.mm;
-  if (rc || (m.count && ops.hw.ladder()))
+  if (rc)
     ops.hw.note("rpmh: rails up: mxc.lvl hlvl %u (vlvl %#x), mmcx.lvl hlvl %u (vlvl %#x, floor %#x; others mxc %#x mmcx %#x): %u "
-                "command(s), TCS %d, %s after %u ms",
+                "command(s), TCS %d, FAILED after %u ms",
                 m.level[SM8750_MM_MXC], m.vote[SM8750_MM_MXC], m.level[SM8750_MM_MMCX], m.vote[SM8750_MM_MMCX], v.floorVlvl,
-                m.others[SM8750_MM_MXC], m.others[SM8750_MM_MMCX], m.count, int(v.last.tcs), rc ? "FAILED" : "completed", v.last.polls);
-  else if (rc)
-    ops.hw.note("rpmh: rails up: nothing sent (%s)", m.error == Sm8750MmBusy ? "the shared vote lock stayed held" : "no level or address");
+                m.others[SM8750_MM_MXC], m.others[SM8750_MM_MMCX], m.count, int(v.last.tcs), v.last.polls);
   return rc;
 }
 // After the power-off: MXC to hlvl 0, MMCX to the floor (nothing when it already is there: the usual case). Only what changes; with
@@ -399,10 +395,10 @@ int railsDown(O &ops, const Resources &res, Votes &v)
   const uint32_t need[SM8750_MM_RESOURCES] = {0, 0, 0};
   const int rc = mmUpdate(ops, res, v, 1u << SM8750_MM_MXC | 1u << SM8750_MM_MMCX, need);
   const Sm8750MmVotes &m = v.mm;
-  if (rc || (m.count && ops.hw.ladder()))
-    ops.hw.note("rpmh: rails down: mxc.lvl hlvl %u (others %#x), mmcx.lvl hlvl %u (vlvl %#x): %u command(s), TCS %d, %s after %u ms",
+  if (rc)
+    ops.hw.note("rpmh: rails down: mxc.lvl hlvl %u (others %#x), mmcx.lvl hlvl %u (vlvl %#x): %u command(s), TCS %d, FAILED after %u ms",
                 m.level[SM8750_MM_MXC], m.others[SM8750_MM_MXC], m.level[SM8750_MM_MMCX], m.vote[SM8750_MM_MMCX], m.count,
-                int(v.last.tcs), rc ? "FAILED" : "completed", v.last.polls);
+                int(v.last.tcs), v.last.polls);
   return rc;
 }
 // BCM MM1 on (x 0, y 1, commit) or off (commit, valid 0); waited on. Off is sent only when no other client needs it.
@@ -413,10 +409,10 @@ int bus(O &ops, const Resources &res, Votes &v, bool on)
   const uint32_t need[SM8750_MM_RESOURCES] = {0, 0, on ? kBcmMm1On : 0u};
   const int rc = mmUpdate(ops, res, v, 1u << SM8750_MM_MM1, need);
   const Sm8750MmVotes &m = v.mm;
-  if (rc || (m.count && ops.hw.ladder()))
-    ops.hw.note("rpmh: MM1 %s (%08x): TCS %d, %s after %u ms", on ? "on" : "off", m.level[SM8750_MM_MM1], int(v.last.tcs),
-                rc ? "FAILED" : "completed", v.last.polls);
-  else if (!rc && !on && m.others[SM8750_MM_MM1])
+  if (rc)
+    ops.hw.note("rpmh: MM1 %s (%08x): TCS %d, FAILED after %u ms", on ? "on" : "off", m.level[SM8750_MM_MM1], int(v.last.tcs),
+                v.last.polls);
+  else if (!on && m.others[SM8750_MM_MM1])
     ops.hw.note("rpmh: MM1 stays on (another client needs it)");
   if (!rc) v.mm1On = on;
   return rc;

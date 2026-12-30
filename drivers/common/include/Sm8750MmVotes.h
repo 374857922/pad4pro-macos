@@ -10,7 +10,7 @@
 // 2-3: MXC low_svs for CAMCC, MMCX no need of its own (the boot display's vote covers CAMCC's low_svs) but its floor declared, MM1 on
 // for the camera NoC's qnm_camnoc_hf while a level 3 stream runs). The boot
 // framebuffer's need (ABL left MMCX at NOM_L1) is the MMCX floor every
-// client declares (Sm8750Video's sm8750-video-mmcx-floor, Sm8750Camera's sm8750-camera-mmcx-floor, both 0x140 by default); the floor word
+// client declares (Sm8750Video and Sm8750Camera: 0x140); the floor word
 // keeps the highest floor any client declared, so no client's vote ever goes below another's floor. Sm8750Gpu votes CX, MX, the DDR
 // BCMs (SH0, MC0, ACV) and CN0 from DRV-2, none of these three: it only defines the words. Sm8750Dpu (its cold path) and Sm8750Dp
 // (the DisplayPort controller, while it runs) need MMCX.

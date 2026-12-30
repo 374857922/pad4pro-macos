@@ -267,8 +267,6 @@ static void planTests()
 }
 
 struct MiniHw {
-  // This model logs nothing; the ladder's answer keeps the layers' lines as they were.
-  bool ladder() const { return true; }
   uint32_t tlbStatus = 0;
   bool tlbStuck = false;
   unsigned bankSyncs = 0;
@@ -321,8 +319,6 @@ struct MiniHw {
     if (bytes) *bytes = 0;
     return nullptr;
   }
-  bool dmaAlloc(Dma &) { return false; }
-  void dmaFree(Dma &) {}
   bool dmaAllocArena(const Dma &, Arena &, uint32_t) { return false; }
   void dmaFreeArena(Arena &) {}
   void *lockSmmu() { return this; }
@@ -339,7 +335,6 @@ static void smmuAndLifecycleTests()
 {
   MiniHw hw;
   Bringup<MiniHw> b(hw);
-  b.opt.level = 6;
   b.firstHfi = true;
   b.dmaHeld = true;
   b.pst.on = b.pst.railsUp = b.pst.busOn = b.pst.axi0 = b.pst.axi1 = b.pst.rcg = true;

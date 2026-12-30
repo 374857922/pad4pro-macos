@@ -217,7 +217,7 @@ static void testTwoUsers()
   CHECK(sm8750_mm_holders(&camera.v, SM8750_MM_MXC) == 0 && sm8750_mm_holders(&camera.v, SM8750_MM_MM1) == 0);
   CHECK(lock == 0 && words[SM8750_MM_TRANSACTIONS] == d.log.size());
 
-  // The highest floor wins: the video core with sm8750-video-mmcx-floor=0 never takes MMCX below the camera's floor.
+  // The highest floor wins: a client that declares none never takes MMCX below the camera's floor.
   {
     volatile uint32_t w2[SM8750_MM_WORDS] = {};
     volatile uint32_t l2 = 0;
