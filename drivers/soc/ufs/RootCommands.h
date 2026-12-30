@@ -138,15 +138,7 @@ static IOReturn hostPrepareTransfer (const UfsSlot &slot, uint32_t direction, ui
   if (!timeoutUs || dataBytes > (prds ? kXferMax : kDataMax) || (dataBytes & 3) ||
       (dataBytes ? (direction != 1 && direction != 2) : direction != 0)) return kIOReturnBadArgument;
   if (!hostSlotClear (slot)) return kIOReturnNotReady;
-  gRootDiagnostic.command++;
-  gRootDiagnostic.type = slot.ucd[0];
-  gRootDiagnostic.lun = slot.ucd[2];
-  gRootDiagnostic.opcode = slot.ucd[gRootDiagnostic.type == 1 ? 16 : 12];
-  gRootDiagnostic.scsi = 0xffff;
-  gRootDiagnostic.response = 0;
-  gRootDiagnostic.protocol = 0;
-  gRootDiagnostic.residual = 0;
-  gRootDiagnostic.sense = 0;
+  gSense = 0;
   uint8_t *utrd = slot.utrd;
   uint64_t ucdPhys = slot.ucdPhys;
   uint32_t *words = reinterpret_cast<uint32_t *> (utrd);
@@ -186,7 +178,7 @@ static IOReturn hostIssueAsyncDirect (const UfsSlot &slot, uint32_t direction, u
 {
   IOReturn prep = hostPrepareTransfer (slot, direction, dataBytes, timeoutUs, deadline, ocs, prd, prds);
   if (prep != kIOReturnSuccess) return prep;
-  if (!hostAsyncSubmitDirect (slot, *deadline)) return recordTransport (kIOReturnNotReady, *ocs);
+  if (!hostAsyncSubmitDirect (slot, *deadline)) return kIOReturnNotReady;
   return kIOReturnSuccess;
 }
 
@@ -195,7 +187,7 @@ static IOReturn hostIssueAsync (const UfsSlot &slot, uint32_t direction, uint32_
 {
   IOReturn prep = hostPrepareTransfer (slot, direction, dataBytes, timeoutUs, deadline, ocs, prd, prds);
   if (prep != kIOReturnSuccess) return prep;
-  if (!hostAsyncSubmit (slot, *deadline, cb, ctx)) return recordTransport (kIOReturnNotReady, *ocs);
+  if (!hostAsyncSubmit (slot, *deadline, cb, ctx)) return kIOReturnNotReady;
   return kIOReturnSuccess;
 }
 
@@ -210,7 +202,7 @@ static IOReturn hostIssue (const UfsSlot &slot, uint32_t direction, uint32_t dat
   return kIOReturnSuccess;
 }
 
-static IOReturn hostCompleteTransfer (const UfsSlot &slot, int asyncStatus, uint32_t ocsVal, bool isLive,
+static IOReturn hostCompleteTransfer (int asyncStatus, uint32_t ocsVal, bool isLive,
                                       uint32_t *ocs, bool *live = nullptr)
 {
   *ocs = ocsVal;
@@ -222,12 +214,10 @@ static IOReturn hostCompleteTransfer (const UfsSlot &slot, int asyncStatus, uint
       gHost.down = true;
       gHost.ready = false;
     }
-    const IOReturn err = asyncStatus == kUfsAsyncTimeout ? kIOReturnTimeout : kIOReturnIOError;
-    return recordTransport (err, *ocs);
+    return asyncStatus == kUfsAsyncTimeout ? kIOReturnTimeout : kIOReturnIOError;
   }
   ufsDmaRmb ();
-  gRootDiagnostic.response = loadBe32 (slot.ucd + kRspOffset);
-  return recordTransport ((asyncStatus == kUfsAsyncOk && *ocs == 0) ? kIOReturnSuccess : kIOReturnIOError, *ocs);
+  return asyncStatus == kUfsAsyncOk && *ocs == 0 ? kIOReturnSuccess : kIOReturnIOError;
 }
 
 // *live (when given): set when this command was rung and did not complete (a timeout or a transfer error): the controller may still
@@ -238,12 +228,9 @@ static IOReturn hostAwait (const UfsSlot &slot, uint64_t deadline, uint32_t *ocs
   UfsTransferPoll state;
   UfsTransferEnd end = pollUfsTransfer (port, state, hostFatalStatusMask ());
   if (end == UfsTransferEnd::Completed) __atomic_and_fetch (&gPolledOutstanding, ~slot.bit, __ATOMIC_RELEASE);
-  gRootDiagnostic.polls = state.polls;
-  gRootDiagnostic.dbSeen = state.doorbellSeen;
-  gRootDiagnostic.isSeen = state.interruptSeen;
   const int asyncStatus = end == UfsTransferEnd::Completed ? kUfsAsyncOk
                         : end == UfsTransferEnd::Timeout ? kUfsAsyncTimeout : kUfsAsyncFatal;
-  return hostCompleteTransfer (slot, asyncStatus, state.ocs, end != UfsTransferEnd::Completed, ocs, live);
+  return hostCompleteTransfer (asyncStatus, state.ocs, end != UfsTransferEnd::Completed, ocs, live);
 }
 
 static IOReturn hostSubmit (const UfsSlot &slot, uint32_t direction, uint32_t dataBytes, uint32_t timeoutUs, uint32_t *ocs,
@@ -262,7 +249,7 @@ static IOReturn hostSubmit (const UfsSlot &slot, uint32_t direction, uint32_t da
     bool waitLive = false;
     hostAsyncWaitDirect (slot.index, &waitStatus, &waitOcs, &waitLive);
     hostCpuQosEnd ();
-    return hostCompleteTransfer (slot, waitStatus, waitOcs, waitLive, ocs, live);
+    return hostCompleteTransfer (waitStatus, waitOcs, waitLive, ocs, live);
   }
   IOReturn result = hostIssue (slot, direction, dataBytes, timeoutUs, &deadline, ocs, prd, prds);
   return result != kIOReturnSuccess ? result : hostAwait (slot, deadline, ocs, live);
@@ -277,9 +264,7 @@ static bool hostSlotClear (const UfsSlot &slot)
   for (bool recovered = false;; recovered = true) {
     if (gHost.down || hostAsyncDown ()) return false;
     if (hostAsyncRecovering () && !hostRecoverOwner ()) return true;
-    const bool busy = read32 (gHost.hc, 0x58) & slot.bit, fatal = read32 (gHost.hc, 0x20) & hostFatalStatusMask ();
-    if (!busy && !fatal) return true;
-    recordTransport (busy ? kIOReturnBusy : kIOReturnIOError, 15);
+    if (!(read32 (gHost.hc, 0x58) & slot.bit) && !(read32 (gHost.hc, 0x20) & hostFatalStatusMask ())) return true;
     if (recovered || !hostInterruptMode () || !hostRecoverFault ("a free slot's doorbell or a fatal status before a command")) return false;
   }
 }
@@ -295,24 +280,13 @@ static bool hostClearUcd (const UfsSlot &slot)
 }
 
 // A response that does not match its command fails that command (Linux: DID_ERROR, sent again by the SCSI midlayer); the controller
-// finished it, so nothing else is affected.
-static IOReturn hostProtocolError (uint32_t reason)
-{
-  gRootDiagnostic.protocol = reason;
-  return recordTransport (kIOReturnIOError, gRootDiagnostic.ocs);
-}
-
-// Validate a completed response before interpreting zero-filled status bytes.
-// Protocol codes: 1 type, 2 task tag, 3 LUN, 4 length/EHS, 5 query echo,
-// 6 short/overrun transfer, 7 nonzero NOP result.
+// finished it, so nothing else is affected. Checked before the zero-filled status bytes are read.
 static IOReturn hostResponseHeader (const UfsSlot &slot, uint8_t type, uint8_t lun, uint8_t tag)
 {
   const uint8_t *rsp = slot.ucd + kRspOffset;
-  if (rsp[0] != type) return hostProtocolError (1);
-  if (rsp[3] != tag) return hostProtocolError (2);
-  if (rsp[2] != lun) return hostProtocolError (3);
+  if (rsp[0] != type || rsp[3] != tag || rsp[2] != lun) return kIOReturnIOError;
   unsigned length = (unsigned (rsp[10]) << 8) | rsp[11];
-  if (rsp[8] || length > 512 - 32) return hostProtocolError (4);
+  if (rsp[8] || length > 512 - 32) return kIOReturnIOError;
   return kIOReturnSuccess;
 }
 
@@ -328,8 +302,8 @@ static IOReturn hostNopOn (const UfsSlot &slot, uint32_t timeoutUs)
   result = hostResponseHeader (slot, 0x20, 0, 1);
   if (result != kIOReturnSuccess) return result;
   const uint8_t *rsp = slot.ucd + kRspOffset;
-  if (rsp[10] || rsp[11]) return hostProtocolError (4);
-  if (rsp[6] || rsp[7]) return hostProtocolError (7);
+  if (rsp[10] || rsp[11]) return kIOReturnIOError;
+  if (rsp[6] || rsp[7]) return kIOReturnIOError;
   return kIOReturnSuccess;
 }
 static IOReturn hostNop (void) { return hostNopOn (ufsSlot (0), 200000); }
@@ -367,26 +341,22 @@ static IOReturn hostScsiCheckResponse (const UfsSlot &slot, uint8_t lun, uint32_
   if (status != kIOReturnSuccess) return status;
   const uint8_t *rsp = slot.ucd + kRspOffset;
   *scsiStatus = (uint32_t (rsp[6]) << 8) | rsp[7];
-  gRootDiagnostic.scsi = *scsiStatus;
-  gRootDiagnostic.residual = loadBe32 (rsp + 12);
   unsigned length = (unsigned (rsp[10]) << 8) | rsp[11];
   if (length) {
     unsigned senseLength = (unsigned (rsp[32]) << 8) | rsp[33];
-    if (length < 2 || senseLength > length - 2) return hostProtocolError (4);
+    if (length < 2 || senseLength > length - 2) return kIOReturnIOError;
     const uint8_t *sense = rsp + 34;
     if (senseLength >= 14 && ((sense[0] & 0x7f) == 0x70 || (sense[0] & 0x7f) == 0x71))
-      gRootDiagnostic.sense = (uint32_t (sense[2] & 15) << 16) | (uint32_t (sense[12]) << 8) | sense[13];
+      gSense = (uint32_t (sense[2] & 15) << 16) | (uint32_t (sense[12]) << 8) | sense[13];
     else if (senseLength >= 4 && ((sense[0] & 0x7f) == 0x72 || (sense[0] & 0x7f) == 0x73))
-      gRootDiagnostic.sense = (uint32_t (sense[1] & 15) << 16) | (uint32_t (sense[2]) << 8) | sense[3];
+      gSense = (uint32_t (sense[1] & 15) << 16) | (uint32_t (sense[2]) << 8) | sense[3];
   }
   // Response UPIU flags: bit 6 O (overflow), bit 5 U (underflow); the residual counts the bytes not transferred.
-  const uint32_t residual = gRootDiagnostic.residual;
+  const uint32_t residual = loadBe32 (rsp + 12);
   const bool shortAnswer = got && (rsp[1] & 0x60) == 0x20 && residual && residual <= dataBytes;
-  if (!*scsiStatus && ((rsp[1] & 0x60) || residual) && !shortAnswer) return hostProtocolError (6);
+  if (!*scsiStatus && ((rsp[1] & 0x60) || residual) && !shortAnswer) return kIOReturnIOError;
   if (got) *got = shortAnswer ? dataBytes - residual : dataBytes;
-  IOReturn result = *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;
-  gRootDiagnostic.result = static_cast<uint32_t> (result);
-  return result;
+  return *scsiStatus == 0 ? kIOReturnSuccess : kIOReturnNotReady;
 }
 
 static IOReturn hostScsiDir (const UfsSlot &slot, uint8_t lun, const uint8_t *cdb, unsigned cdbLength, unsigned direction,
@@ -429,12 +399,9 @@ static IOReturn hostQueryOn (const UfsSlot &slot, uint8_t opcode, uint8_t idn, u
   status = hostResponseHeader (slot, 0x36, 0, 1);
   if (status != kIOReturnSuccess) return status;
   const uint8_t *rsp = ucd + kRspOffset;
-  if (rsp[10] || rsp[11]) return hostProtocolError (4);
-  if (rsp[12] != opcode || rsp[13] != idn || rsp[14] || rsp[15]) return hostProtocolError (5);
-  if (rsp[6] != 0) {
-    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnError);
-    return kIOReturnError;
-  }
+  if (rsp[10] || rsp[11]) return kIOReturnIOError;
+  if (rsp[12] != opcode || rsp[13] != idn || rsp[14] || rsp[15]) return kIOReturnIOError;
+  if (rsp[6] != 0) return kIOReturnError;
   *value = loadBe32 (rsp + 20);
   return kIOReturnSuccess;
 }
@@ -587,7 +554,6 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
     }
     return kIOReturnSuccess;
   }
-  gRootDiagnostic.lba = lba;
   uint8_t cdb[10] = { 0x28, 0, uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
   uint32_t scsi = 0;
@@ -673,7 +639,6 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
     }
     return kIOReturnSuccess;
   }
-  gRootDiagnostic.lba = lba;
   if (!prds) memcpy (slot.data, src, blocks * 4096U);
   uint8_t cdb[10] = { 0x2a, uint8_t (fua ? 0x08 : 0), uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
@@ -781,7 +746,7 @@ static void hostStoreAsyncComplete (void *rawCtx, int asyncStatus, uint32_t ocsV
   auto *req = static_cast<UfsAsyncStoreReq *> (rawCtx);
   uint32_t ocs = 15;
   bool live = false;
-  IOReturn status = hostCompleteTransfer (req->slot, asyncStatus, ocsVal, isLive, &ocs, &live);
+  IOReturn status = hostCompleteTransfer (asyncStatus, ocsVal, isLive, &ocs, &live);
   uint32_t scsi = 0xffff;
   if (status == kIOReturnSuccess) {
     status = hostScsiCheckResponse (req->slot, 0, req->dataBytes, &scsi);
@@ -856,7 +821,6 @@ static IOReturn hostStoreSubmitAsync (bool write, bool fua, uint64_t lba, uint32
   req.cdb[7] = static_cast<uint8_t> (blocks >> 8);
   req.cdb[8] = static_cast<uint8_t> (blocks);
   req.cdb[9] = 0;
-  gRootDiagnostic.lba = lba;
   if (write && !prds) memcpy (slot.data, buf, dataBytes);
   uint32_t scsi = 0xffff, ocs = 15;
   uint64_t deadline = 0;
@@ -951,7 +915,6 @@ static int hostStoreSubmitPagesBatchAsync (bool write, bool fua, uint64_t baseLb
     req.cdb[7] = static_cast<uint8_t> (n >> 8);
     req.cdb[8] = static_cast<uint8_t> (n);
     req.cdb[9] = 0;
-    gRootDiagnostic.lba = lba;
 
     uint32_t scsi = 0xffff, ocs = 15;
     uint64_t deadline = 0;
@@ -986,7 +949,6 @@ static IOReturn hostUnmap4k (uint64_t lba, uint32_t blocks, uint32_t *scsi)
   if (!gHost.ready || !blocks) return kIOReturnBadArgument;
   bool pooled;
   const UfsSlot slot = hostSlotTake (&pooled);
-  gRootDiagnostic.lba = lba;
   uint8_t cdb[10];
   ufsUnmapCommand (cdb, slot.data, lba, blocks);
   IOReturn status;
