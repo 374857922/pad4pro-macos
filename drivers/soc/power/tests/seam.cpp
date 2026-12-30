@@ -1047,7 +1047,8 @@ int main(int argc, char **argv) {
         w.soc = 79;
         const bool resumed = w.until([&] { return w.m.bypassActive && w.st.delivering && w.pumpOn(); }, 15000);
         // What ErhaiPump does for a sleep.
-        w.s->suspend();
+        uint64_t again;
+        w.s->suspend(&again);
         w.st = w.s->currentStatus();
         w.st.suspended = true;
         w.pumpSuspended = true;
