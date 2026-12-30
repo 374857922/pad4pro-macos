@@ -1459,6 +1459,17 @@ int main()
     CHECK(r.ask(false, kAuthType, 16).error == 0 && r.u32(8) == 0x0800u);
   }
 
+  // ---- the errors of a day's normal use, and the ones that stay failures of the user client
+  {
+    CHECK(isExpectedStatusErrno(false, kSsid, kErrNotAssociated) && isExpectedStatusErrno(false, kBssid, kErrNotAssociated));
+    CHECK(isExpectedStatusErrno(false, kScanResult, kErrEndOfResults) && isExpectedStatusErrno(false, kScanResult, kErrPowerOff));
+    CHECK(isExpectedStatusErrno(true, kScanReq, kErrPowerOff) && isExpectedStatusErrno(true, kVirtualIfCreate, kErrUnsupported));
+    CHECK(!isExpectedStatusErrno(true, kAssociate, kErrNotAssociated) && !isExpectedStatusErrno(true, kAssociate, kErrEndOfResults));
+    CHECK(!isExpectedStatusErrno(false, kSsid, kErrEndOfResults) && !isExpectedStatusErrno(false, kSsid, kErrFault));
+    CHECK(!isExpectedStatusErrno(true, kAssociate, kErrInval) && !isExpectedStatusErrno(true, kCipherKey, kErrAccess));
+    CHECK(!isExpectedStatusErrno(false, kSsid, -1));
+  }
+
   if (failures) {
     std::printf("apple80211_host: %d failure(s)\n", failures);
     return 1;

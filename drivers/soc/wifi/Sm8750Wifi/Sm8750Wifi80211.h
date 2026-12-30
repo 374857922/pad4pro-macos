@@ -1683,7 +1683,7 @@ IOReturn Sm8750Wifi80211::ucRequest(IOExternalMethodArguments *args, bool large,
   // The driver's own errno reaches user space here (which the ioctl path cannot do): 5 ends a scan's result list.
   if (e == EJUSTRETURN || e == 0) return kIOReturnSuccess;
   const IOReturn result = e > 0 ? IOReturn(e) : kIOReturnError;
-  if (!(cmd == kUcGetCmd && type == kScanResult && e == kErrEndOfResults))
+  if (!isExpectedStatusErrno(cmd == kUcSetCmd, int32_t(type), e))
     noteUcFailure("apple80211 returned an unhandled error", args, cmd, length, data, type, val, result);
   return result;
 }

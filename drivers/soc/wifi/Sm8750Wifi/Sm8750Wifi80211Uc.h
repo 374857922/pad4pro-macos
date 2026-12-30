@@ -125,7 +125,7 @@ bool Sm8750Wifi80211Uc::start(IOService *provider)
 
 IOReturn Sm8750Wifi80211Uc::clientClose()
 {
-  if (fOwner) fOwner->noteUserClient("closed", fTask, fType, fCalls);
+  if (fOwner) fOwner->noteUserClient("closed", fTask, fType, __atomic_load_n(&fCalls, __ATOMIC_RELAXED));
   terminate();
   return kIOReturnSuccess;
 }
@@ -141,7 +141,8 @@ void Sm8750Wifi80211Uc::free()
 // EventMonitoringInit falls back to it), so the port is only logged.
 IOReturn Sm8750Wifi80211Uc::registerNotificationPort(mach_port_t port, UInt32 type, io_user_reference_t refCon)
 {
-  if (fOwner) fOwner->noteUserClient("asked for a notification port", fTask, uint32_t(type), fCalls);
+  if (fOwner)
+    fOwner->noteUserClient("asked for a notification port", fTask, uint32_t(type), __atomic_load_n(&fCalls, __ATOMIC_RELAXED));
   const IOReturn result = IOUserClient::registerNotificationPort(port, type, refCon);
   if (fOwner && result != kIOReturnSuccess)
     fOwner->noteUcFailure("notification port registration failed", nullptr, ~0u, 0, 0, ~0u, 0, result);
@@ -157,7 +158,7 @@ IOReturn Sm8750Wifi80211Uc::externalMethod(uint32_t selector, IOExternalMethodAr
     fOwner->noteUcFailure("externalMethod arguments are null", nullptr, ~0u, 0, 0, ~0u, 0, kIOReturnNotReady);
     return kIOReturnNotReady;
   }
-  ++fCalls;
+  const uint64_t call = __atomic_add_fetch(&fCalls, 1u, __ATOMIC_RELAXED);
   const uint32_t inBytes = args->structureInputSize;
   const uint32_t inDescriptorBytes = args->structureInputDescriptor
                                          ? (args->structureInputDescriptor->getLength() > UINT32_MAX
@@ -206,10 +207,9 @@ IOReturn Sm8750Wifi80211Uc::externalMethod(uint32_t selector, IOExternalMethodAr
     fOwner->noteUcFailure("unsupported user-client selector", args, ~0u, 0, 0, requestType, 0, result);
     break;
   }
-  const bool first = selector < kUcSelMax && !(fSeen & (1u << selector));
-  if (selector < kUcSelMax) fSeen |= 1u << selector;
-  if (first || result != kIOReturnSuccess)
+  // Once per selector: every failure has its own line (noteUcFailure).
+  if (selector < kUcSelMax && !(__atomic_fetch_or(&fSeen, 1u << selector, __ATOMIC_RELAXED) & (1u << selector)))
     fOwner->noteSelector(selector, inBytes, inDescriptorBytes, outBytes, outDescriptorBytes, args->scalarInputCount,
-                         args->scalarOutputCount, requestType, answered, result, fCalls);
+                         args->scalarOutputCount, requestType, answered, result, call);
   return result;
 }
