@@ -68,7 +68,6 @@ class Sm8750Wifi80211 : public Sm8750WifiEthernet {
 
   using State = sm8750wifi::a80211::State;
   using Seen = sm8750wifi::a80211::Seen;
-  static constexpr unsigned kReportMs = 60000;
   static constexpr unsigned kAssociationTickMs = 250;
   static constexpr unsigned kAssociateWaitMs = 8000, kAssociateWaitStepMs = 20;   // ASSOCIATE's bounded wait for an outcome
   static constexpr uint32_t kScanLinesMax = 400;   // two lines a scan: about 200 scans, the first half hour of a boot
@@ -550,7 +549,7 @@ void Sm8750Wifi80211::attachStep()
   postEvent(sm8750wifi::a80211::kEvLinkChanged, down);
   postEvent(sm8750wifi::a80211::kEvSsidChanged);
   postEvent(sm8750wifi::a80211::kEvBssidChanged);
-  arm(fReportCall, 5000);   // the first summary soon (who matched the controller), then every minute
+  arm(fReportCall, 5000);   // who matched the controller
 }
 
 void Sm8750Wifi80211::attachTick(thread_call_param_t p, thread_call_param_t)
@@ -1896,7 +1895,6 @@ void Sm8750Wifi80211::reportTick(thread_call_param_t p, thread_call_param_t)
   Tick tick(self);
   if (!tick.run) return;
   self->report("summary");
-  self->arm(self->fReportCall, kReportMs);
 }
 
 // Every thread call out of its callback and none armed: fStopping is already set, so no callback arms another (review F4).
