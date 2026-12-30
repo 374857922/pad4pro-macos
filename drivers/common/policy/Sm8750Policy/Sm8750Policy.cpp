@@ -13,9 +13,7 @@
 //                     so; a NativeGopDisplay without either (an older KC) is read every 5 s while a keyboard wake could come (the
 //                     hold-off's timing), and that fallback is logged once
 //   machdep.sm8750_policy_lpm   macOS Low Power Mode, written by root: erhai-thermald mirrors the system's setting into it
-//   machdep.sm8750_sleep (k27 0062)   "on" = system sleep exists (sm8750-sleep=1), and its wake mask; read once at start. A kernel
-//                     whose OID lacks CTLFLAG_KERN (0062-0064 before 2026-11-12) answers the read with EPERM: then the kernel's own
-//                     boot arguments sm8750-sleep / sm8750-sleep-wake (Policy.h resolveSleep)
+//   machdep.sm8750_sleep   "on" = system sleep exists (sm8750-sleep=1), and its wake mask; read once at start
 // Outputs (level 2):
 //   IOPMrootDomain    receivePowerNotification: kIOPMClamshellClosed / Opened (with sm8750-policy-lid=1), kIOPMEnableClamshell /
 //                     kIOPMDisableClamshell (closing sleeps or only locks), kIOPMSetACAdaptorConnected (the power source, so its
@@ -29,7 +27,7 @@
 // Answers (platform functions on this service, any thread):
 //   "sm8750-policy-power-key"     param1 = the press in ms (ErhaiButtons, on the release of a short press): kIOReturnSuccess when
 //                                consumed (sleep now, or a display wake), kIOReturnUnsupported: send macOS the HID Power usage
-//   "sm8750-policy-keyboard-wake" param1 = bool *: a key of the cover may end a system sleep (0062 bit 16);
+//   "sm8750-policy-keyboard-wake" param1 = bool *: a key of the cover may end a system sleep (the wake mask's bit 16);
 //                                param2 = bool *: gpio95 may wake the display now
 // Properties: sm8750-policy, -close (sleep/lock/none), -profile, -gpu-khz, -keyboard-wake, -keyboard-latch, -lpm, -changes, each
 // change a kIOMessageServicePropertyChange. sysctl machdep.sm8750_policy: the state, decisions and counters.
@@ -64,7 +62,6 @@
 
 using namespace sm8750policy;
 
-static_assert(kErrPerm == EPERM && kErrNoEnt == ENOENT, "Policy.h's errno values (resolveSleep)");
 static_assert(kSleepNow == kIOPMSleepNow && kClamshellClosed == kIOPMClamshellClosed && kClamshellOpened == kIOPMClamshellOpened &&
               kDisableClamshell == kIOPMDisableClamshell && kEnableClamshell == kIOPMEnableClamshell && kSetValue == kIOPMSetValue &&
               kSetAcAdaptorConnected == kIOPMSetACAdaptorConnected, "Policy.h's IOPM message values");
@@ -79,7 +76,7 @@ volatile int32_t sm8750_policy_stage = 0;
 namespace {
 
 struct Args {
-  uint32_t level, lid, sleep, sleepWake;
+  uint32_t level, lid;
 };
 Args gArgs;
 
@@ -96,9 +93,6 @@ void readArgs()
 {
   gArgs.level = clampArg(bootArg("sm8750-policy", 0), 0, 2);
   gArgs.lid = bootArg("sm8750-policy-lid", 0);
-  // k27 0062's own (its sm8750_sleep_init): the system sleep state when machdep.sm8750_sleep refuses our read (resolveSleep).
-  gArgs.sleep = bootArg("sm8750-sleep", 0);
-  gArgs.sleepWake = bootArg("sm8750-sleep-wake", kWakePowerKey);
 }
 
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -292,12 +286,10 @@ bool Sm8750Policy::start(IOService *provider)
   fConfig.act = gArgs.level >= 2;
   fConfig.lid = gArgs.lid != 0;
   fEngine = Engine(fConfig);
-  // System sleep and its wake mask, as the kernel has them (k27 0062; absent before it; from the boot arguments when a kernel
-  // whose OID lacks CTLFLAG_KERN refuses the read: resolveSleep).
-  char sleep[640] = {};   // 0062's string is at most 512 bytes
+  char sleep[640] = {};   // the kernel's string is at most 512 bytes
   size_t len = sizeof sleep - 1;
   const int err = kernel_sysctlbyname("machdep.sm8750_sleep", sleep, &len, nullptr, 0);
-  const SleepSource sleepFrom = resolveSleep(err, sleep, gArgs.sleep, gArgs.sleepWake, &fSleepOn, &fWakeMask);
+  parseSleep(err ? nullptr : sleep, &fSleepOn, &fWakeMask);
   note("start: sm8750-policy=%u (%s), cover %s, Power Saver GPU ceiling %u MHz, keyboard wake hold-off %u ms",
        gArgs.level, fConfig.act ? "acting" : "decisions only: nothing sent",
        fConfig.lid ? "acted on" : "not acted on (sm8750-policy-lid=0)", kPowerSaverGpuKhz / 1000, kHoldoffMs);
@@ -305,22 +297,10 @@ bool Sm8750Policy::start(IOService *provider)
   const char *const wakeKey = fWakeMask & kWakePowerKey ? "power key" : "-";
   const char *const wakeLid = fWakeMask & kWakeLid ? ", cover open" : ", NO cover-open wake";
   const char *const wakeKbd = fWakeMask & kWakeKeyboard ? ", keyboard" : "";
-  switch (sleepFrom) {
-    case SleepSource::kernel:
-      note("system sleep: %s, wake mask %#x (%s%s%s); machdep.sm8750_sleep: %.120s", state, fWakeMask, wakeKey, wakeLid, wakeKbd, sleep);
-      break;
-    case SleepSource::bootArgs:
-      // (one console line: at most 255 characters)
-      note("system sleep: %s, wake mask %#x (%s%s%s) from the boot arguments (machdep.sm8750_sleep: error %d, EPERM: its OID lacks "
-           "CTLFLAG_KERN, k27 0062-0064 before 2026-11-12)", state, fWakeMask, wakeKey, wakeLid, wakeKbd, err);
-      break;
-    case SleepSource::absent:
-      note("system sleep: machdep.sm8750_sleep absent (error %d, ENOENT: a kernel before k27 0062): no sleep, the cover only locks", err);
-      break;
-    case SleepSource::unreadable:
-      note("system sleep: machdep.sm8750_sleep unreadable (error %d): taken as no sleep, the cover only locks", err);
-      break;
-  }
+  if (err)
+    note("system sleep: machdep.sm8750_sleep unreadable (error %d): taken as no sleep, the cover only locks", err);
+  else
+    note("system sleep: %s, wake mask %#x (%s%s%s); machdep.sm8750_sleep: %.120s", state, fWakeMask, wakeKey, wakeLid, wakeKbd, sleep);
   gPolicy = this;
   fillOid(gOidStatus, "sm8750_policy", CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, sysctlStatus, "A",
           "Sm8750Policy: inputs, decisions and counters");

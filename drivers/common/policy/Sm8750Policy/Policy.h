@@ -5,7 +5,7 @@
 //
 // Inputs: the cover's hall sensor and attach bit (ErhaiKeyboard), the power source (Sm8750Power's AppleSmartBattery), the display
 // power (NativeGopDisplay, a message per change: no polling), macOS Low Power Mode (machdep.sm8750_policy_lpm, which erhai-thermald mirrors), whether system sleep
-// exists (k27 0062: machdep.sm8750_sleep "on") with its wake mask.
+// exists (machdep.sm8750_sleep "on") with its wake mask.
 // Outputs: IOPMrootDomain power notifications (the clamshell, clamshell sleep allowed or not, the AC adaptor), user-active
 // requests (display wake), sleep now (the power key), Sm8750Thermal's profile, Sm8750Gpu's GPU ceiling (client 1 of its slots).
 //
@@ -34,7 +34,7 @@ enum class Profile : uint8_t { saver, balanced };
 enum class Close : uint8_t { none, sleep, lock };        // what closing the cover does (none: the cover part is off)
 enum class Key : uint8_t { passThrough, sleep, wakeDisplay };   // the power key's short press
 
-// k27 0062's wake sources (sm8750-sleep-wake).
+// The kernel's wake sources (sm8750-sleep-wake).
 constexpr uint32_t kWakePowerKey = 1, kWakeLid = 2, kWakeUsb = 4, kWakeVolumeDown = 8, kWakeKeyboard = 16;
 
 // IOPMrootDomain::receivePowerNotification messages (IOKit/pwr_mgt/IOPM.h, IOPMPrivate.h; Sm8750Policy.cpp checks the values).
@@ -72,7 +72,7 @@ struct Inputs {
   Screen screen = Screen::unknown;   // NativeGopDisplay sm8750-display-power (always since 2026-11-11; before: erhai-backlight=2)
   bool displayEvents = false;    // the display found messages each change of it (its sm8750-display-power-messages, or one seen)
   bool lpm = false;              // machdep.sm8750_policy_lpm
-  bool sleepOn = false;          // machdep.sm8750_sleep begins with "on" (k27 0062 and sm8750-sleep=1)
+  bool sleepOn = false;          // machdep.sm8750_sleep begins with "on" (sm8750-sleep=1)
   uint32_t wakeMask = 0;         // its "wake mask"
 };
 
@@ -84,7 +84,7 @@ struct View {
   const char *profileWhy = "";
   uint32_t gpuKhz = 0;           // the ceiling wanted (0: none)
   bool keyboardWake = false;     // gpio95 may wake the display now
-  bool keyboardLatch = false;    // a key of the cover may end a system sleep (0062 bit 16): ErhaiKeyboard keeps its supply on
+  bool keyboardLatch = false;    // a key of the cover may end a system sleep (the wake mask's bit 16): ErhaiKeyboard keeps its supply on
 };
 
 inline View view(const Config &c, const Inputs &in, bool seenOpen)
@@ -97,7 +97,7 @@ inline View view(const Config &c, const Inputs &in, bool seenOpen)
   } else {
     v.close = Close::lock;
     if (in.power == Power::unknown) v.closeWhy = "power source unknown: lock only";
-    else if (!in.sleepOn) v.closeWhy = "no system sleep (k27 0062 with sm8750-sleep=1): lock only";
+    else if (!in.sleepOn) v.closeWhy = "no system sleep (sm8750-sleep=1 turns it on): lock only";
     else if (!(in.wakeMask & kWakeLid)) v.closeWhy = "the cover-open wake is not armed (sm8750-sleep-wake lacks 2): lock only";
     else if (!seenOpen) v.closeWhy = "the cover has not been seen open since boot: lock only";
     else {
@@ -261,8 +261,8 @@ class Engine {
   bool keyboardWoke_ = false;
 };
 
-// machdep.sm8750_sleep (k27 0062: "on; wake mask 0x13, ..."; "off; ..." without sm8750-sleep=1; absent before
-// 0062): whether system sleep exists, and the kernel's wake mask.
+// machdep.sm8750_sleep ("on; wake mask 0x13, ..."; "off; ..." without sm8750-sleep=1): whether system sleep exists, and the
+// kernel's wake mask. A null string: it could not be read, taken as no system sleep.
 inline void parseSleep(const char *s, bool *on, uint32_t *mask)
 {
   *on = false;
@@ -288,33 +288,6 @@ inline void parseSleep(const char *s, bool *on, uint32_t *mask)
     *mask = v;
     return;
   }
-}
-
-// Where the system sleep state came from (resolveSleep).
-enum class SleepSource : uint8_t { kernel, bootArgs, absent, unreadable };
-constexpr int kErrPerm = 1, kErrNoEnt = 2;   // EPERM, ENOENT (sys/errno.h; the kext checks them)
-
-// machdep.sm8750_sleep's read resolved: kernel_sysctlbyname's error, the string it gave, and the two boot arguments k27 0062
-// reads itself (sm8750-sleep, sm8750-sleep-wake, the latter's default the power key).
-//   0       the kernel's string (parseSleep).
-//   ENOENT  no such OID (the name lookup failed): a kernel before 0062, no system sleep.
-//   EPERM   the OID exists (the name lookup, which is CTLFLAG_KERN, found it), but sysctl_root refuses an in-kernel read of an
-//           OID without CTLFLAG_KERN: every 0062-0064 kernel built before 2026-11-12. The state is then the kernel's own rule from
-//           the boot arguments: on with sm8750-sleep=1 (0062 also needs the SMC conduit, which every native boot has), the wake
-//           mask sm8750-sleep-wake when on, the power key when off (0062 reads the mask only when on).
-//   other   unreadable: taken as no system sleep.
-inline SleepSource resolveSleep(int err, const char *s, uint32_t argSleep, uint32_t argWake, bool *on, uint32_t *mask)
-{
-  if (err == 0) {
-    parseSleep(s, on, mask);
-    return SleepSource::kernel;
-  }
-  parseSleep(nullptr, on, mask);
-  if (err == kErrNoEnt) return SleepSource::absent;
-  if (err != kErrPerm) return SleepSource::unreadable;
-  *on = argSleep == 1;
-  *mask = *on ? argWake : kWakePowerKey;
-  return SleepSource::bootArgs;
 }
 
 // The second (UTC) of the root domain's wake-by-date setting; a year of 0 is none.
