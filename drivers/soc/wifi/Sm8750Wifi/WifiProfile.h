@@ -1,23 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Sm8750Wifi level 7's join profile: the network to join and how, as it crosses from the tablet's root-only file into the
-// kernel (docs/drivers/wifi.md §13.2). New code for this repository.
-//
-// The path: /private/var/db/sm8750-wifi/profile (root:wheel, mode 600, directory 700; the owner places it, never a repository)
-// is read once at boot by /usr/local/libexec/sm8750-wifi-join (the LaunchDaemon com.unixnu.sm8750-wifi-join), which packs it into
-// the structure below and writes it into the sysctl machdep.sm8750_wifi_join — root only (no CTLFLAG_ANYBODY), never an argument
-// on a command line — and then wipes its own copy. A read of the sysctl returns a status line with lengths only. The kernel
-// keeps the profile in its own memory and clears it when the radio stops; no byte of a name, an address or a passphrase is
-// ever logged, only their lengths and whether they were given.
-//
-// This header is shared by the kext and the helper (C and C++), so both check the same rules.
+// The join profile: the network the system asked for and how to join it. SET20 fills it (WifiApple80211.h), the kext keeps it
+// until the radio stops, and the supplicant gets the credential over the 802.1X port. No byte of a name, an address or a
+// passphrase is ever logged, only lengths and whether they were given.
 #pragma once
 #include <stdint.h>
 
 #define SM8750_WIFI_PROFILE_MAGIC 0x314a5750u   /* "PWJ1" */
 #define SM8750_WIFI_PROFILE_VERSION 1u
 #define SM8750_WIFI_PROFILE_SYSCTL "machdep.sm8750_wifi_join"
-#define SM8750_WIFI_CURRENT_JOIN_OID "sm8750_wifi_join_current"
-#define SM8750_WIFI_CURRENT_JOIN_SYSCTL "machdep." SM8750_WIFI_CURRENT_JOIN_OID
+#define SM8750_WIFI_CURRENT_JOIN_SYSCTL "machdep.sm8750_wifi_join_current"
 #define SM8750_WIFI_PROFILE_PATH "/private/var/db/sm8750-wifi/profile"
 
 enum {

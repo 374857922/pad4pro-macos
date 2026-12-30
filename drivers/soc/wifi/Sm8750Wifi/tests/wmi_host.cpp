@@ -1416,7 +1416,7 @@ static void testHandOff()
   CHECK(linkFinished(h.link) && h.link.error == kLinkErrNone);
   // both rounds ran, nothing was deleted, and the device took the profile's address
   CHECK(h.firmware.scansSeen == 2 && !h.firmware.deleteSeen);
-  CHECK(std::memcmp(h.firmware.vdevMac, own, 6) == 0 && std::string(h.link.vdevMacFrom) == "the join profile's address");
+  CHECK(std::memcmp(h.firmware.vdevMac, own, 6) == 0 && std::string(h.link.vdevMacFrom) == "the owner");
   CHECK(h.steps.back().first == kLinkHandOff);
   // the hook sees the events first; one it takes goes nowhere else, one it leaves is the ladder's
   h.link.hook = &handOffHook;

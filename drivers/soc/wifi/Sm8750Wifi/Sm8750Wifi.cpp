@@ -130,9 +130,6 @@ namespace { WifiUserControl gUserControl; }
 extern "C" {
 // Post-mortem breadcrumb (also in the console log): the last stage reached, negative when it failed there.
 volatile int32_t sm8750_wifi_stage = 0;
-// WifiProfileFile.c: the join profile out of its root-only file (0, ENOENT for no file, else the reason in *problem).
-int sm8750_wifi_profile_read_file(struct sm8750_wifi_profile *out, struct sm8750_wifi_profile_stamp *stamp, const char **problem);
-int sm8750_wifi_profile_file_stamp(struct sm8750_wifi_profile_stamp *stamp);
 // XNU's (osfmk/arm64): the bytes left on the current thread's kernel stack (or the interrupt stack it is on).
 vm_offset_t ml_stack_remaining(void);
 }
@@ -148,8 +145,8 @@ struct Args {
   uint32_t noc, socreset, ctxearly, ras;
   uint32_t rddm, defer, wake;
   uint32_t deadlineMs;
-  uint32_t l7, l7wait, l7hold, l7tries, l7scans, l7frame, l7step, l7file, l7cands;
-  bool nativeBoot, currentJoinReceipt;
+  uint32_t l7, l7wait, l7hold, l7tries, l7scans, l7frame, l7step, l7cands;
+  bool nativeBoot;
   uint32_t l8, l8status, l8blocks, l8tracems;
   uint32_t sleepOff, rejoin, dropTest, clientWaitMs;
   uint32_t restart, restartCap, crashTest, fastRestart, haltWatch, ps, psIdleMs, phy, apple80211;
@@ -257,15 +254,8 @@ void readArgs()
   if (!gArgs.l7tries || gArgs.l7tries > 10) gArgs.l7tries = kAssocFrameTries;
   gArgs.l7scans = bootArg("sm8750-wifi-l7scans", 3);
   if (gArgs.l7scans > 10) gArgs.l7scans = 3;
-  // sm8750-wifi-l7file=0: the profile only through the sysctl (by default the kext also reads the root-only profile file
-  // itself while it waits, every 2 s: a RAM probe's Data may have no helper); sm8750-wifi-l7cands=N: how many access points of
-  // the profile's name are tried in turn (4, at most 6).
-  // Daily Wi-Fi starts from airportd's SET20. The file is still available to
-  // the userland helper and to kernel-only RAM probes.
+  // sm8750-wifi-l7cands=N: how many access points of the profile's name are tried in turn (4, at most 6).
   gArgs.nativeBoot = bootArg("sm8750-wifi-native-boot", 0) != 0;
-  // On by default: the join helper's fallback then follows the current association, not any SET20 of this boot.
-  gArgs.currentJoinReceipt = bootArg("sm8750-wifi-join-current", 1) == 1;
-  gArgs.l7file = !gArgs.nativeBoot && bootArg("sm8750-wifi-l7file", 1);
   gArgs.l7cands = bootArg("sm8750-wifi-l7cands", 4);
   if (!gArgs.l7cands || gArgs.l7cands > kStaCandidatesMax) gArgs.l7cands = 4;
   gArgs.l7frame = bootArg("sm8750-wifi-l7frame", kAssocFrameWaitMs);
@@ -2888,16 +2878,11 @@ struct PassEnd {
   int level = 0;              // the level the pass reached
   bool failed = false;        // that level failed
   bool opened = false;        // the port opened on this pass (Wi-Fi was back)
-  bool fast = false;          // a restart's fast join: no scan, the last network directly (sm8750-wifi-fastrestart)
-  bool fastJoinFailed = false;   // the fast join ended without the port opening (not a stopped link, not a dead chip)
   uint64_t level7At = 0;      // when level 7 began on this pass (the profile's wait is counted from here)
   uint64_t profileAt = 0;     // when the join profile was handed to this pass's first join (boot 10o: a restart's "Wi-Fi is
                               // back after 103 s" was the wait for a profile placed after the boot)
 };
 PassEnd gPass;
-bool gFastNext;               // the next pass is a fast one (restartWait decides)
-ScanEntry gLastNet;           // the network of the last open port (a copy of the join's choice; its name is never logged)
-bool gLastNetValid;
 Ce gCe;
 HttRx gHtt;                         // the receive rings and their buffers (P23), out of the same window
 bool gHttPlanned;
@@ -2908,7 +2893,6 @@ volatile bool gLinkRunning;         // the ladder's thread is inside level 6 or 
 volatile uint32_t gRadioUsable;     // 1 from a pass's level 6 hand-off to level 7 until chip-down or level 7's end (DRIVER_AVAILABLE)
 volatile uint32_t gStopRequested;   // set by the power hook, read by the ladder each turn
 const char *volatile gStopWhy = "a stop";   // what asked (stopRadio's caller: "suspend", "shutdown")
-bool profileOwnMac(uint8_t *mac);   // level 7's join profile (below): the station's address, when it names one
 
 void linkNote(void *, int step, const char *what)
 {
@@ -3170,22 +3154,14 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
   options.paceMs = gArgs.l6pace;
   options.holdMs = gArgs.l6hold;
   options.htt = gHttPlanned ? &gHtt : nullptr;
-  // Level 7 joins on this level's virtual device: the ladder keeps it after the last scan and hands its transport over. A
-  // join profile already set that names the station's address gives the device that address (en1 takes the same).
+  // Level 7 joins on this level's virtual device: the ladder keeps it after the last scan and hands its transport over.
   options.handOff = gArgs.level >= 7 && !(gArgs.l6pre & kPreNoScan);
-  options.noScan = gPass.fast && options.handOff;
-  if (options.noScan)
-    note("level 6: a fast restart: no scan (the last network is joined directly; sm8750-wifi-fastrestart=0 scans as the boot)");
-  if (gArgs.level >= 7) options.ownMacSet = profileOwnMac(options.ownMac);
-  // Without a profile's own address the station takes en0's (Sm8750WifiEthernet's), the tablet's Wi-Fi address.
-  if (!options.ownMacSet) {
-    const BoardMac board = boardMac(options.ownMac);
-    options.ownMacSet = true;
-    options.ownMacFrom =
-        board == BoardMac::own           ? "/chosen/mac-address-wifi0 (en0's)"
-        : board == BoardMac::placeholder ? "/chosen/mac-address-wifi0 (en0's; the build's placeholder, no tablet's own)"
-                                         : "the build's placeholder (en0's; no usable /chosen/mac-address-wifi0)";
-  }
+  // The station takes en0's address (Sm8750WifiEthernet's), the tablet's Wi-Fi address.
+  const BoardMac board = boardMac(options.ownMac);
+  options.ownMacSet = true;
+  options.ownMacFrom = board == BoardMac::own           ? "/chosen/mac-address-wifi0 (en0's)"
+                       : board == BoardMac::placeholder ? "/chosen/mac-address-wifi0 (en0's; the build's placeholder, no tablet's own)"
+                                                        : "the build's placeholder (en0's; no usable /chosen/mac-address-wifi0)";
   // The radio's country before its channel list (none: the firmware's own domain stays)
   for (unsigned i = 0; i < 3; ++i) options.country[i] = gCountryWanted[i];
   if (!countryValid(options.country))
@@ -3365,7 +3341,7 @@ int level6(IOService *owner, PowerState &power, const Options &opt)
        gLink.request.channelCount, gLink.scanStarted ? 1u : 0u, gLink.scanEventsSeen, gLink.scanChannels,
        gLink.scanCompleted ? wmiScanReasonName(gLink.scanReason) : "it did not report an end",
        gLink.scanTimedOut ? " (after this driver stopped waiting for it)" : "");
-  if (!gPass.fast) publishScan(owner, gLink.scan, gArgs.bssid != 0);   // a fast pass keeps the last scan's list
+  publishScan(owner, gLink.scan, false);
   note("WMI MAC config: advertised=%u submitted=%u scan=%#x default-fw=%#x",
        gLink.macConfigSeen, gLink.macConfigSent, gLink.concurrentScanConfig, gLink.firmwareModeConfig);
   note("level 6: %u commands, %u events (%u extended capability), %u management frames (%u refused by the firmware's own "
@@ -3474,17 +3450,14 @@ void parkRadio()
         "here)\n");
 }
 
-// ------------------------------------------------------------------------------- level 7's join profile (docs §13.2)
-// machdep.sm8750_wifi_join: written once by root (the LaunchDaemon com.unixnu.sm8750-wifi-join, from the root-only file
-// /private/var/db/sm8750-wifi/profile) with a struct sm8750_wifi_profile; read by anyone as a status line of lengths only. No byte
-// of the name, the addresses or the passphrase is ever logged or returned; the profile is wiped when the radio stops.
+// ------------------------------------------------------------------------------------------- level 7's join profile
+// The network of the last SET20 (sm8750_wifi_net_menu_join_profile). No byte of the name, the address or the passphrase is ever
+// logged or returned; the profile is wiped when the radio stops.
 sm8750_wifi_profile gProfile;
 uint32_t gProfileGeneration;   // under gProfileLock
 bool gProfileSet;
-sm8750_wifi_profile_stamp gProfileStamp;   // the file's at the last read (profileFileCheck)
-bool gProfileStampValid, gProfileFromFile, gProfileFromMenu, gProfileReadOnce;
 WifiJoinRequest gJoinRequest;  // under gProfileLock
-uint32_t gRestarts;            // written by the ladder, sampled atomically for the join receipt
+uint32_t gRestarts;
 
 WifiJoinRequest joinRequest()
 {
@@ -3501,73 +3474,13 @@ void profileClear()
   IOLockLock(gProfileLock);
   sm8750_wifi_profile_wipe(&gProfile);
   gProfileSet = false;
-  gProfileFromMenu = false;
-  if (gJoinRequest.nativeOwner) gJoinRequest.cancel();
+  gJoinRequest.cancel();
   IOLockUnlock(gProfileLock);
   workKick();
-}
-
-int sysctlJoin(struct sysctl_oid *, void *, int, struct sysctl_req *req)
-{
-  char line[200];
-  IOLockLock(gProfileLock);
-  if (gProfileSet)
-    snprintf(line, sizeof line, "set (generation %u): a network name of %u byte(s), %s%s, the access point %s, the station's "
-             "address %s, source %s", gProfileGeneration, unsigned(gProfile.ssid_len), sm8750_wifi_security_name(gProfile.security),
-             gProfile.psk_len ? " with a passphrase" : "", (gProfile.flags & Sm8750WifiProfileBssid) ? "given" : "not given",
-             (gProfile.flags & Sm8750WifiProfileMac) ? "given" : "not given",
-             gProfileFromMenu ? "apple-set20" : gProfileFromFile ? "file" : "sysctl");
-  else
-    snprintf(line, sizeof line, "not set");
-  IOLockUnlock(gProfileLock);
-  int err = SYSCTL_OUT(req, line, strlen(line) + 1);
-  if (err || !req->newptr) return err;
-  if (req->newlen != sizeof(sm8750_wifi_profile)) return EINVAL;
-  sm8750_wifi_profile incoming;
-  err = SYSCTL_IN(req, &incoming, sizeof incoming);
-  if (err) {
-    sm8750_wifi_profile_wipe(&incoming);
-    return err;
-  }
-  const char *problem = sm8750_wifi_profile_problem(&incoming, sizeof incoming);
-  if (problem) {
-    sm8750_wifi_profile_wipe(&incoming);
-    note("join profile refused: %s (nothing of it kept)", problem);
-    return EINVAL;
-  }
-  IOLockLock(gProfileLock);
-  if (gJoinRequest.nativeOwner) {
-    IOLockUnlock(gProfileLock);
-    sm8750_wifi_profile_wipe(&incoming);
-    return EBUSY;
-  }
-  gProfile = incoming;
-  gProfileSet = true;
-  gProfileFromFile = false;
-  gProfileFromMenu = false;   // the sysctl's profile is replaced by a file only when the file changes
-  const uint32_t generation = ++gProfileGeneration;
-  IOLockUnlock(gProfileLock);
-  // (review of ee9980a, #2) a file already read would otherwise not be looked at again until its stamp changes, and this
-  // profile would stand against the supplicant's key from the file: the next look reads the file whatever its stamp
-  gProfileStampValid = false;
-  workKick();
-  if (gArgs.l7file)
-    note("join profile set through the sysctl: when the root-only file exists, it is read at the next look and, if it "
-         "differs, replaces this one (the file is the profile's source: the supplicant derives the key from it)");
-  note("join profile set (generation %u): a network name of %u byte(s), %s%s, the access point %s, the station's address %s "
-       "(none of it is logged)",
-       generation, unsigned(incoming.ssid_len), sm8750_wifi_security_name(incoming.security),
-       incoming.psk_len ? " with a passphrase" : "", (incoming.flags & Sm8750WifiProfileBssid) ? "given" : "not given",
-       (incoming.flags & Sm8750WifiProfileMac) ? "given" : "not given");
-  sm8750_wifi_profile_wipe(&incoming);
-  return 0;
 }
 
 // Filled in at run time rather than by SYSCTL_OID's static initializer: its parent and handler are signed pointers on arm64e
 // (the same pattern as Sm8750Policy's).
-struct sysctl_oid gOidJoin;
-struct sysctl_oid gOidCurrentJoin;
-int sysctlCurrentJoin(struct sysctl_oid *, void *, int, struct sysctl_req *);
 
 // Written once by sm8750-wifi-controls, which ends when it reads its 1 back.
 uint32_t gPowerExplicit;
@@ -3622,10 +3535,8 @@ extern "C" int sm8750_wifi_net_menu_join_profile(const struct sm8750_wifi_profil
   if (!gUserControl.join()) { IOLockUnlock(gProfileLock); return EPWROFF; }
   gProfile = *incoming;
   gProfileSet = true;
-  gProfileFromFile = false;
-  gProfileFromMenu = true;
   const uint32_t generation = ++gProfileGeneration;
-  gJoinRequest.accept(generation, nowMs(), __atomic_load_n(&gRestarts, __ATOMIC_ACQUIRE));
+  gJoinRequest.accept(generation, nowMs());
   IOLockUnlock(gProfileLock);
   workKick();
   note("Sm8750WifiBootJoinReceiptV1: SET20 accepted; Sm8750WifiSET20Generation=%u", generation);
@@ -3645,9 +3556,8 @@ extern "C" int sm8750_wifi_user_control(uint32_t operation)
     w = gUserControl.disconnect();
     gJoinRequest.cancel();
   } else {
-    const bool alreadyNative = gJoinRequest.nativeOwner;
     w = gUserControl.setPower(operation == SM8750_WIFI_USER_ON);
-    if (!alreadyNative || operation == SM8750_WIFI_USER_OFF) gJoinRequest.cancel();
+    if (operation == SM8750_WIFI_USER_OFF) gJoinRequest.cancel();
   }
   IOLockUnlock(gProfileLock);
   workKick();
@@ -3691,8 +3601,6 @@ void registerPhySysctls()
   gOidNativeBoot.oid_descr = "airportd owns boot association and the native saved profile";
   gOidNativeBoot.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&gOidNativeBoot);
-  note("Sm8750WifiNativeBootV1 airportd_owner=%u profile_file=%u",
-       gArgs.nativeBoot ? 1u : 0u, gArgs.l7file ? 1u : 0u);
 }
 
 void registerPsSysctl()
@@ -3706,36 +3614,6 @@ void registerPsSysctl()
   gOidPowerExplicit.oid_descr = "1 once sm8750-wifi-controls has handed Wi-Fi power to the desktop";
   gOidPowerExplicit.oid_version = SYSCTL_OID_VERSION;
   sysctl_register_oid(&gOidPowerExplicit);
-}
-
-void registerJoinSysctl()
-{
-  gProfileLock = IOLockAlloc();
-  if (!gProfileLock) return;
-  if (gArgs.nativeBoot) gJoinRequest.cancel();
-  gOidJoin.oid_parent = &sysctl__machdep_children;
-  gOidJoin.oid_number = OID_AUTO;
-  // a string to read (the status line); a write needs root, as every sysctl without CTLFLAG_ANYBODY does
-  gOidJoin.oid_kind = int(CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  gOidJoin.oid_arg1 = nullptr;
-  gOidJoin.oid_arg2 = 0;
-  gOidJoin.oid_name = "sm8750_wifi_join";
-  gOidJoin.oid_handler = sysctlJoin;
-  gOidJoin.oid_fmt = "A";
-  gOidJoin.oid_descr = "Sm8750Wifi's join profile: written once by root (sm8750-wifi-join), read as lengths only";
-  gOidJoin.oid_version = SYSCTL_OID_VERSION;
-  gOidJoin.oid_refcnt = 0;
-  sysctl_register_oid(&gOidJoin);
-  if (!gArgs.currentJoinReceipt) return;
-  gOidCurrentJoin.oid_parent = &sysctl__machdep_children;
-  gOidCurrentJoin.oid_number = OID_AUTO;
-  gOidCurrentJoin.oid_kind = int(CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_OID2);
-  gOidCurrentJoin.oid_name = SM8750_WIFI_CURRENT_JOIN_OID;
-  gOidCurrentJoin.oid_handler = sysctlCurrentJoin;
-  gOidCurrentJoin.oid_fmt = "Q";
-  gOidCurrentJoin.oid_descr = "Current pending or authorized Apple SET20 generation, or zero";
-  gOidCurrentJoin.oid_version = SYSCTL_OID_VERSION;
-  sysctl_register_oid(&gOidCurrentJoin);
 }
 
 // ============================================================================================ level 7: the join (WifiSta.h)
@@ -3754,20 +3632,8 @@ uint32_t gRestartRun, gRestartsWake, gRestartsCrash, gRestartsFail;   // gRestar
 uint64_t gRestartBegan;
 const char *gRestartWhy = "";
 
-bool profileOwnMac(uint8_t *mac)
-{
-  if (!gProfileLock || !mac) return false;
-  IOLockLock(gProfileLock);
-  const bool given = gProfileSet && (gProfile.flags & Sm8750WifiProfileMac);
-  if (given)
-    for (unsigned i = 0; i < 6; ++i) mac[i] = gProfile.mac[i];
-  IOLockUnlock(gProfileLock);
-  return given;
-}
-
-// The profile into the join once it is set (the sysctl may be written at any time while the join waits for it). Only the
-// name, the security and the preferred access point cross; the passphrase stays in the profile (the four-way handshake is
-// user space's, piece 3).
+// The profile into the join once it is set. Only the name, the security and the preferred access point cross; the passphrase
+// stays in the profile (the four-way handshake is user space's).
 uint32_t gStaProfileGeneration;   // the profile generation the join machine holds (profileToSta)
 bool profileToSta(Sta &s, uint32_t &generationSeen, uint64_t now)
 {
@@ -3791,115 +3657,23 @@ void recordAppleJoin(uint32_t generation, uint32_t result, uint64_t now)
 {
   if (!generation || !gProfileLock) return;
   IOLockLock(gProfileLock);
-  const bool done = gJoinRequest.finish(generation, result, now, gRestarts);
+  const bool done = gJoinRequest.finish(generation, result, now);
   const uint32_t terminal = gJoinRequest.result(now);
   IOLockUnlock(gProfileLock);
   if (done) note("Sm8750WifiAppleJoinV1 terminal generation %u result %u", generation, terminal);
 }
 
-// The root-only profile file against the profile in use (review of 2026-11-14, F2): the supplicant reads the same file at each
-// association, so the kext reads it again whenever its stamp (inode, size, modification and change time) differs from its last
-// read — at each join, at a restart's first, and while the join waits — and a profile that came from the file goes with it
-// when the file is gone. Only lengths are logged. Returns true when the profile in use changed.
-__attribute__((noinline)) bool profileFileCheck(const char *when)
+// The request this pass's join answers, again. An enterprise network's key is not kept, so its join needs a new request.
+bool rearmJoin()
 {
-  static const char *lastProblem;
-  if (!gArgs.l7file || !gProfileLock) return false;
-  if (joinRequest().nativeOwner) return false;
-  sm8750_wifi_profile_stamp stamp = {};
-  const int rc = sm8750_wifi_profile_file_stamp(&stamp);
-  if (rc == ENOENT) {
-    bool dropped = false;
-    IOLockLock(gProfileLock);
-    if (gProfileSet && gProfileFromFile) {
-      sm8750_wifi_profile_wipe(&gProfile);
-      gProfileSet = gProfileFromFile = false;
-      ++gProfileGeneration;
-      dropped = true;
-    }
-    IOLockUnlock(gProfileLock);
-    gProfileStampValid = false;
-    if (dropped) note("level 7: the join profile's file is gone (%s): the profile it gave is dropped; the join waits for one", when);
-    return dropped;
-  }
-  if (rc == 0 && gProfileStampValid && sm8750_wifi_profile_stamp_same(&stamp, &gProfileStamp)) return false;
-  sm8750_wifi_profile fromFile;
-  const char *problem = nullptr;
-  sm8750_wifi_profile_stamp read = {};
-  const int r = sm8750_wifi_profile_read_file(&fromFile, &read, &problem);
-  // a version whose text was refused or not read whole is not read again until it changes; a refusal for its owner or mode
-  // (or its directory's) is tried again at each check
-  if (r == 0 || r == EINVAL || r == EIO) {
-    gProfileStamp = read;
-    gProfileStampValid = true;
-  }
-  if (r) {
-    sm8750_wifi_profile_wipe(&fromFile);
-    if (problem && problem != lastProblem) {
-      lastProblem = problem;
-      note("level 7: the profile file is there but not taken (%s): %s; %s", when, problem,
-           gProfileSet ? "the profile in use stays" : "the sysctl is still waited for");
-    }
-    return false;
-  }
-  lastProblem = nullptr;
-  bool changed = false, overSysctl = false;
-  uint32_t generation = 0;
+  if (!gProfileLock) return false;
   IOLockLock(gProfileLock);
-  if (gJoinRequest.nativeOwner) {
-    IOLockUnlock(gProfileLock);
-    sm8750_wifi_profile_wipe(&fromFile);
-    return false;
-  }
-  overSysctl = gProfileSet && !gProfileFromFile;
-  if (gProfileSet) {
-    const uint8_t *a = reinterpret_cast<const uint8_t *>(&gProfile), *b = reinterpret_cast<const uint8_t *>(&fromFile);
-    for (size_t i = 0; i < sizeof gProfile && !changed; ++i) changed = a[i] != b[i];
-  } else {
-    changed = true;
-  }
-  if (changed) {
-    gProfile = fromFile;
-    gProfileSet = true;
-    generation = ++gProfileGeneration;
-  }
-  gProfileFromFile = true;
+  const uint64_t at = nowMs();
+  const bool again = gProfileSet && !sm8750_wifi_security_is_enterprise(gProfile.security) &&
+                     gUserControl.allowed(gUserControl.read()) && !gJoinRequest.canStart(at);
+  if (again) gJoinRequest.rearm(at);
   IOLockUnlock(gProfileLock);
-  // The file is the profile's source whenever it exists (review of today's merges, #5): the supplicant derives its key from
-  // the file alone, so a sysctl profile that differs from it could not finish a WPA2 handshake anyway; the sysctl is the way in
-  // without a file. A sysctl profile the file replaces is said so.
-  if (changed && overSysctl)
-    note("join profile: the sysctl's profile is replaced by the root-only file's (%s): the file, when there is one, is the "
-         "profile's source (the supplicant derives the key from it)",
-         when);
-  if (changed)
-    note("join profile %s its root-only file (%s, generation %u): a network name of %u byte(s), %s%s, the access point %s, the "
-         "station's address %s (none of it is logged)",
-         gProfileReadOnce ? "changed: read again from" : "read from", when, generation, unsigned(fromFile.ssid_len),
-         sm8750_wifi_security_name(fromFile.security), fromFile.psk_len ? " with a passphrase" : "",
-         (fromFile.flags & Sm8750WifiProfileBssid) ? "given" : "not given", (fromFile.flags & Sm8750WifiProfileMac) ? "given" : "not given");
-  else if (gProfileReadOnce)
-    note("join profile: its root-only file was replaced or touched (%s), the same profile as before (generation %u kept)", when,
-         gProfileGeneration);
-  gProfileReadOnce = true;
-  sm8750_wifi_profile_wipe(&fromFile);
-  return changed;
-}
-
-// Before a join: the file looked at, and a join machine that still holds an older profile than the one in use made to take it.
-__attribute__((noinline)) void profileBeforeJoin(const char *when)
-{
-  profileFileCheck(when);
-  if (!gProfileLock) return;
-  IOLockLock(gProfileLock);
-  const uint32_t generation = gProfileGeneration;
-  const bool native = gJoinRequest.nativeOwner;
-  IOLockUnlock(gProfileLock);
-  if (gSta.profileSet && (native || gStaProfileGeneration != generation)) {
-    gSta.profileSet = false;   // staBegin then waits for the profile, which profileToSta hands over at once
-    for (unsigned i = 0; i < kSsidMax; ++i) gSta.ssid[i] = 0;
-    gSta.ssidLength = 0;
-  }
+  return again;
 }
 
 bool level8Event(uint32_t id, const uint8_t *payload, uint32_t length);
@@ -4326,25 +4100,6 @@ bool stationLinkLive()
           gSta.step == kStaAssociated);
 }
 
-int sysctlCurrentJoin(struct sysctl_oid *, void *, int, struct sysctl_req *req)
-{
-  uint64_t generation = 0;
-  IOLockLock(gProfileLock);
-  const uint32_t user = gUserControl.read();
-  if ((user & (WifiUserControl::kPower | WifiUserControl::kJoin | WifiUserControl::kCycle)) ==
-          (WifiUserControl::kPower | WifiUserControl::kJoin) &&
-      __atomic_load_n(&gRadioUsable, __ATOMIC_ACQUIRE) &&
-      !__atomic_load_n(&gStopRequested, __ATOMIC_ACQUIRE)) {
-    // Sample the same worker state as the Apple80211 snapshot. The pending
-    // request may be waiting for old-station teardown, so it need not yet be allowed().
-    const bool active = !staFinished(gSta) && !gSta.disconnect && staAppleAssociateResult(gSta) <= 1;
-    const bool authorized = gUserControl.allowed(user) && stationLinkLive() && gSta.vdevUp && gSta.authorized;
-    generation = gJoinRequest.currentReceipt(nowMs(), __atomic_load_n(&gRestarts, __ATOMIC_ACQUIRE),
-                                             gStaProfileGeneration, active, authorized);
-  }
-  IOLockUnlock(gProfileLock);
-  return SYSCTL_OUT(req, &generation, sizeof generation);
-}
 // The apple80211 personality consumes the station's state through this fixed
 // snapshot instead of reaching into the supplicant's mutable objects.  It is
 // intentionally a read-only, best-effort view: the front end polls it and
@@ -4375,13 +4130,13 @@ extern "C" int sm8750_wifi_assoc_snapshot(struct sm8750_wifi_assoc_snapshot *out
   const bool nativeStation = request.consumed && request.generation == stationGeneration;
   const uint32_t nativeResult = request.result(nowMs());
   out->join_generation = request.generation;
-  out->user_stop = !gUserControl.allowed(user) || (request.nativeOwner && !nativeStation && nativeResult != 9);
+  out->user_stop = !gUserControl.allowed(user) || (!nativeStation && nativeResult != 9);
   out->op_mode = 1;
   out->state = 0;
   out->noise_dbm = -95;
   const bool canceled = !WifiUserControl::power(user) || !(user & WifiUserControl::kJoin);
-  out->associate_result = canceled ? 2u : request.nativeOwner ? nativeResult : staAppleAssociateResult(gSta);
-  if (out->user_stop || (request.nativeOwner && (!nativeStation || nativeResult > 1))) return 0;
+  out->associate_result = canceled ? 2u : nativeResult;
+  if (out->user_stop || !nativeStation || nativeResult > 1) return 0;
   // ASSOCIATE_RESULT is a public progress/result code: 0 while the station or
   // its WPA2 port is still running, 1 only after authorization, 9 for a
   // timeout/no-answer, and 2 for every other completed failure.
@@ -4395,9 +4150,9 @@ extern "C" int sm8750_wifi_assoc_snapshot(struct sm8750_wifi_assoc_snapshot *out
   const bool staEnt = staEnterpriseActive(gSta);
   const bool entReady = !staEnt || (linkSnap.state != SM8750_WIFI_8021X_STATE_IDLE && linkSnap.generation != 0 &&
                                     linkSnap.enterprise && linkSnap.eapReady &&
-                                    (!request.nativeOwner || linkSnap.joinGeneration == stationGeneration));
+                                    linkSnap.joinGeneration == stationGeneration);
   out->associated = live && gSta.vdevUp && entReady;
-  out->authorized = out->associated && gSta.authorized && (!request.nativeOwner || nativeResult == 1);
+  out->authorized = out->associated && gSta.authorized && nativeResult == 1;
   if (out->associate_result == 1 && !out->authorized) out->associate_result = 2;
   out->state = out->associated ? (out->authorized ? 4 : 3) : 0;
   if (!out->associated) return 0;
@@ -5839,9 +5594,8 @@ void level8EarlyInput(Batch &batch)
   IOLockLock(gProfileLock);
   uint32_t length = 0;
   const bool observed = gEntPmk.boundOwner != 0;
-  if (gUserControl.allowed(gUserControl.read()) &&
-      (!gJoinRequest.nativeOwner || (gJoinRequest.consumed && !gJoinRequest.terminal &&
-                                    gJoinRequest.generation == gStaProfileGeneration)))
+  if (gUserControl.allowed(gUserControl.read()) && gJoinRequest.consumed && !gJoinRequest.terminal &&
+      gJoinRequest.generation == gStaProfileGeneration)
     length = early.take(gEntPmk, gStaProfileGeneration, gSta.bssid, gLink.vdevMac, listening);
   else
     early.clear();
@@ -5936,8 +5690,7 @@ void level8Follow(uint64_t now)
 {
   const auto request = joinRequest();
   const uint32_t result = request.result(now);
-  const bool matchesRequest = !request.nativeOwner ||
-                              (request.generation == gStaProfileGeneration && request.consumed && result <= 1);
+  const bool matchesRequest = request.generation == gStaProfileGeneration && request.consumed && result <= 1;
   // Live from the association's answer on: the access point sends message 1 of the handshake right after it, before the
   // peer's association and the station's up have gone out, and the port must have the association's generation by then. The
   // transmit side waits for the station's up (a frame before it is the firmware's to drop): EAPOL_TX frames wait in the queue.
@@ -6012,7 +5765,7 @@ void level8Follow(uint64_t now)
          peer && peer->hasSearch ? "from the peer map" : "0: the peer map carried none");
     deferPhase();
   }
-  if (up && gSta.authorized && (!request.nativeOwner || result == 1) && !gL8.linkUpTold) {
+  if (up && gSta.authorized && result == 1 && !gL8.linkUpTold) {
     gL8.earlyEap.clear();
     gL8.linkUpTold = true;
     gL8.authorizedAt = now;
@@ -6656,8 +6409,6 @@ __attribute__((noinline)) void restartTurn(IOService *owner, uint64_t now)
   PassEnd &e = gPass;
   if (!e.opened) {
     e.opened = true;
-    gLastNet = gSta.choice.net;   // the next fast restart joins it directly
-    gLastNetValid = true;
     if (e.pass > 1) {
       // (10p said "came only 1890 ms after it began" of a profile that was there at once: levels 2 to 6 took that long; the
       // wait is counted from level 7's start)
@@ -7258,9 +7009,9 @@ int level7(IOService *owner)
        (o.flags & kStaFlagPrefer5) ? 1u : 0u, (o.flags & kStaFlagRadarOk) ? 1u : 0u, (o.flags & kStaFlagDeauth) ? 1u : 0u,
        (o.flags & kStaFlagNativeWifi) ? "native Wi-Fi" : "802.3", (o.flags & kStaFlagNoJoin) ? 1u : 0u,
        (o.flags & kStaFlagTxPower) ? 1u : 0u, (o.flags & kStaFlagDirected) ? 1u : 0u, (o.flags & kStaFlagNextAp) ? 1u : 0u);
-  note("level 7: the profile waited for up to %u ms (the sysctl%s), %u try(s) of %u ms per frame, up to %u access point(s), "
+  note("level 7: the profile waited for up to %u ms, %u try(s) of %u ms per frame, up to %u access point(s), "
        "watched %u ms%s, %u scan(s) of our own",
-       o.profileWaitMs, gArgs.l7file ? " or its root-only file, read every 2 s" : " only", o.frameTries, o.frameWaitMs,
+       o.profileWaitMs, o.frameTries, o.frameWaitMs,
        o.maxCandidates, o.holdMs, o.holdMs ? "" : " (until a suspend)", o.rescans);
   note("level 7: the device %u (its address from %s), %u chain(s), %u network(s) in the list, the data interface %s; %u frame "
        "buffer(s) and %u bytes of reorder queues in the window",
@@ -7279,12 +7030,10 @@ int level7(IOService *owner)
     level8Begin(started);
     awdlRadioUp(owner, o.chains);
   }
-  // The rejoin (level 8, sm8750-wifi-rejoin): one join per pass of this loop; after an association ends, the next pass waits
-  // its back-off and joins again from the profile. The reorder queues alternate between two blocks of the window, so a new
-  // peer's queues never reuse the memory of the one just deleted.
-  // (review F5: after 60 s the back-off grows to 2 and then 5 minutes rather than give up, so that a network switched off for
-  // the night costs a join every 5 minutes and is joined again when it is back)
-  static const uint32_t kRejoinBackoffMs[] = {2000, 5000, 10000, 20000, 30000, 60000, 60000, 120000, 300000};
+  // One join per pass of this loop. After an association that ended by itself or a join that failed, the driver joins again
+  // from the same request after its back-off, three times in a row; then the system's next SET20 is waited for.
+  static const uint32_t kRejoinBackoffMs[] = {2000, 5000, 10000};
+  constexpr uint32_t kRejoins = sizeof kRejoinBackoffMs / sizeof *kRejoinBackoffMs;
   // (a restart's pass begins after the wake that began it: that wake is not one this pass slept through)
   uint32_t joins = 0, rejoinStep = 0, wakesSeen = gWakes, sleepsSeen = gSleeps;
   bool stoppedOnRequest = false;
@@ -7292,22 +7041,13 @@ int level7(IOService *owner)
   uint64_t firstOpenAt = 0;
   const char *why = nullptr;
   uint32_t sendWaits = 0;
-  // a fast pass scans beside its association (bgScanTurn); with the menu binding on, every pass does
-  gBgScan = gPass.fast || gArgs.apple80211 ? kBgScanArmed : kBgScanNone;
+  gBgScan = gArgs.apple80211 ? kBgScanArmed : kBgScanNone;   // beside the association too (bgScanTurn)
   gBgScanNext = 0;
   gBgScanIdle = gBgSuspectSet = false;
   gBgScanQuickUntil = 0;
   if (!gPass.level7At) gPass.level7At = nowMs();
-  if (gPass.fast && gLastNetValid && gLink.scan.capacity) {
-    // the fast restart: the last network as the only entry of the list (level 6 did not scan)
-    gLink.scan.entries[0] = gLastNet;
-    gLink.scan.entries[0].heardRound = gLink.scan.round;
-    gLink.scan.count = 1;
-    note("level 7: the fast restart: the last network (%u MHz, channel %u) is joined directly, without a scan", gLastNet.freq,
-         unsigned(gLastNet.channel));
-  }
   for (;;) {
-  // In native mode only a fresh SET20 can start a station attempt.
+  // Only a SET20 can start a station attempt.
   gLink.hook = staHook;
   for (;;) {
     const uint32_t seen = gWork.now();
@@ -7330,12 +7070,12 @@ int level7(IOService *owner)
       break;
     }
     gUserControl.stopped(user);  // no station exists between joins
-    if (request.nativeOwner && !request.terminal && request.result(now) == 9)
+    if (!request.terminal && request.result(now) == 9)
       recordAppleJoin(request.generation, 9, now);
     linkRun(gLink, now);
     countryTurn(owner, now, false);
     if (gArgs.level >= 8) level8Turn(now);
-    if ((request.nativeOwner && gArgs.apple80211) || gLive.bgRide) bgScanTurn(owner, now, true, false, true);
+    if (gArgs.apple80211 || gLive.bgRide) bgScanTurn(owner, now, true, false, true);
     liveScanTurn(owner, now, true);
     if (gLink.step == kLinkStopped || mhiHealth(gMhiIo, gBoot.bhi).dead()) { why = "the idle firmware stopped"; break; }
     turnSleep(seen, mark);
@@ -7347,7 +7087,10 @@ int level7(IOService *owner)
   env.reoq.bytes = kStaReoqBytes;
   reoPoolTake(gReoPool, kStaReoqBytes, &env.reoq.va, &env.reoq.bus, &wrapped);
   if (wrapped) note("level 7: the reorder queues' pool started again from its beginning (wrap %u)", gReoPool.wraps);
-  profileBeforeJoin(joins == 1 ? "at the join's start" : "before the rejoin");
+  // The last join's network is not this one's: staBegin waits for the profile, which profileToSta hands over at once.
+  gSta.profileSet = false;
+  for (unsigned i = 0; i < kSsidMax; ++i) gSta.ssid[i] = 0;
+  gSta.ssidLength = 0;
   o.phy = gArgs.phy;
   o.kickoutEnds = gArgs.kickoutEnds != 0;
   o.scanFirst = gRejoinScanCause != 0;
@@ -7357,7 +7100,6 @@ int level7(IOService *owner)
   staBeginOnce(o, env, nowMs());
   gLink.hook = staHook;
   uint32_t generation = 0;
-  uint64_t nextFileTry = 0;
   bool stopping = false, profileNoted = false, clientWaitOver = false;
   uint64_t stopAt = 0, clientWaitFrom = 0;
   uint32_t userStop = 0;
@@ -7393,7 +7135,7 @@ int level7(IOService *owner)
       note("Sm8750WifiPowerLifecycleV1 teardown serial %u: deauth, vdev down, peer delete, vdev stop",
            WifiUserControl::serial(user));
     }
-    if (!stopping && request.nativeOwner) {
+    if (!stopping) {
       const bool replaced = generation && generation != request.generation;
       const bool expired = request.result(now) == 9;
       if (replaced || expired || (!generation && !request.canStart(now))) {
@@ -7439,12 +7181,6 @@ int level7(IOService *owner)
     if (generation == request.generation && !stopping)
       recordAppleJoin(generation, staAppleAssociateResult(gSta), nowMs());
     if (gArgs.level >= 8) level8Turn(now);
-    // The root-only profile file, read by the kext itself while the join waits (a RAM probe's Data may have no helper): when
-    // there is one, it is the profile's source (§13.2); the sysctl is the way in without one.
-    if (!gSta.profileSet && gArgs.l7file && gSta.step == kStaProfileWait && now >= nextFileTry && gProfileLock) {
-      nextFileTry = now + 2000;
-      profileFileCheck("while the join waits");
-    }
     // a WPA2 profile waits for the 802.1X client (sm8750-wifi-clientwait), once per join: its end, either way, lets it pass
     bool holdForClient = false;
     if (!clientWaitOver) {
@@ -7532,37 +7268,17 @@ int level7(IOService *owner)
   }
   // Keep AWDL WMI event delivery active across rejoinWait() and awdlShutdownBounded() without touching finished gSta.
   gLink.hook = gArgs.level >= 8 ? awdlOnlyHook : nullptr;
-  if (!why && !stoppedOnRequest && joinRequest().nativeOwner) {
-    bool rearmed = false;
-    if (notOurs && gArgs.level >= 8 && gArgs.rejoin && rejoinStep < 3 && gProfileLock) {
-      IOLockLock(gProfileLock);
-      const uint64_t at = nowMs();
-      if (gProfileSet && gProfileFromMenu && !sm8750_wifi_security_is_enterprise(gProfile.security) &&
-          gUserControl.allowed(gUserControl.read()) && !gJoinRequest.canStart(at)) {
-        gJoinRequest.rearm(at, __atomic_load_n(&gRestarts, __ATOMIC_ACQUIRE));
-        rearmed = true;
-      }
-      IOLockUnlock(gProfileLock);
-    }
-    if (!rearmed) {
-      note("Sm8750WifiAppleJoinV1 station idle: waiting for another SET20");
-      continue;
-    }
+  if (!why && !stoppedOnRequest && !(notOurs && rejoinStep < kRejoins && rearmJoin())) {
+    note("Sm8750WifiAppleJoinV1 station idle: waiting for another SET20");
+    continue;
   }
   // ---- the rejoin's decision: only an association that ended or a join that failed, never a stop, a dead chip, a dead link
   // or a missing profile
   const bool joinEndedByItself = !why && !stoppedOnRequest && gSta.error != kStaErrNoProfile;
-  if (gArgs.level >= 8 && gPass.fast && !firstOpenAt && joinEndedByItself) {
-    // a fast join that did not open the port: the pass ends, and the restart that follows scans (the network may have moved)
-    note("level 7: the fast restart's join did not open the port (%s): the pass ends; the next restart scans as the boot does",
-         gSta.disconnect ? staDisconnectName(gSta.disconnect) : staErrorName(gSta.error));
-    why = "the fast join did not open the port";
-    gPass.fastJoinFailed = true;
-  } else if (gArgs.level >= 8 && gArgs.rejoin && joinEndedByItself) {
+  if (joinEndedByItself) {
     const bool wasUp = gSta.vdevUp;
     if (gSta.authorized) rejoinStep = 0;   // a port that opened: the next one starts the back-off afresh
-    const uint32_t waitMs = kRejoinBackoffMs[rejoinStep < 9 ? rejoinStep : 8];
-    if (rejoinStep < 8) ++rejoinStep;
+    const uint32_t waitMs = kRejoinBackoffMs[rejoinStep++];
     note("level 7: join %u ended (%s%s): joining again in %u s, from the profile", joins,
          wasUp ? "the association ended: " : "the join failed: ",
          gSta.disconnect ? staDisconnectName(gSta.disconnect)
@@ -7711,8 +7427,7 @@ bool Sm8750Wifi::start(IOService *provider)
   note("level 1: loads only, nothing written%s", (gArgs.spmi || gArgs.level >= 2) ? "; SPMI observer read commands for the PMIC part"
                                                                                : "");
   setProperty("sm8750-wifi", gArgs.level, 32);
-  // Level 7's join profile has a way in from level 6 on (the scan's list is what a join picks from); nothing reads it below.
-  if (gArgs.level >= 6) registerJoinSysctl();
+  if (gArgs.level) gProfileLock = IOLockAlloc();
   // en0's way in (Sm8750WifiNet.h) and Sm8750AirLink's AWDL bridge exist before Sm8750Wifi registers.
   awdlRegister();
   if (gArgs.level >= 6) netRegister();
@@ -8002,8 +7717,6 @@ int Sm8750Wifi::runPass(uint32_t pass, PowerState &power, const Options &opt)
   e.pass = pass;
   e.level = 0;
   e.failed = e.opened = false;
-  e.fast = pass > 1 && gFastNext;
-  e.fastJoinFailed = false;
   e.level7At = 0;
   e.profileAt = 0;
   bool wakeReleased = false;
@@ -8268,9 +7981,6 @@ bool Sm8750Wifi::restartWait(uint32_t pass, PowerState &power, const Options &op
     why = "the firmware died";
   } else if (e.failed && e.level == 7 && gSta.error == kStaErrNoProfile) {
     why = "no join profile came";   // nothing to restart for: the chip stays as it is
-  } else if (e.failed && e.fastJoinFailed) {
-    next = kNextFailure;
-    why = "the fast join did not open the port";
   } else if (e.failed) {
     next = kNextFailure;
     why = e.level == 7 ? "level 7 failed (the link to the firmware stopped)" : "a level failed";
@@ -8373,7 +8083,7 @@ bool Sm8750Wifi::restartWait(uint32_t pass, PowerState &power, const Options &op
       }
     } else {
       const auto request = joinRequest();
-      if (request.nativeOwner && request.canStart(nowMs()) && gUserControl.allowed(gUserControl.read())) {
+      if (request.canStart(nowMs()) && gUserControl.allowed(gUserControl.read())) {
         userRestart = true;
         break;
       }
@@ -8397,14 +8107,7 @@ bool Sm8750Wifi::restartWait(uint32_t pass, PowerState &power, const Options &op
     ++gRestartsWake;
     gRestartRun = 0;   // a wake is a fresh start: the cap counts again from here
     gRestartWhy = userRestart ? "Wi-Fi user power on" : "the wake from a system sleep";
-    if (woke && gProfileLock) {
-      IOLockLock(gProfileLock);
-      const uint64_t at = nowMs();
-      if (gProfileSet && gProfileFromMenu && !sm8750_wifi_security_is_enterprise(gProfile.security) &&
-          gUserControl.allowed(gUserControl.read()) && !gJoinRequest.canStart(at))
-        gJoinRequest.rearm(at, __atomic_load_n(&gRestarts, __ATOMIC_ACQUIRE));
-      IOLockUnlock(gProfileLock);
-    }
+    if (woke) (void)rearmJoin();
     if (userRestart) {
       setProperty("sm8750-wifi-user-radio", "on: firmware restarting");
       note("Sm8750WifiPowerLifecycleV1 radio on: clean firmware restart");
@@ -8415,10 +8118,6 @@ bool Sm8750Wifi::restartWait(uint32_t pass, PowerState &power, const Options &op
     else ++gRestartsFail;
     gRestartWhy = why;
   }
-  // A fast pass after a wake or the firmware's death, when a port has opened before and the pass that just ended was not a fast
-  // one that failed to open it; a failed level, or that, restarts with the scans.
-  gFastNext = !joinRequest().nativeOwner && gArgs.fastRestart && gLastNetValid &&
-              (woke || userRestart || gChipDead) && !(e.fast && !e.opened);
   gRestartBegan = nowMs();
   char line[200];
   snprintf(line, sizeof line, "%u restart(s): %u at a wake, %u after the firmware died, %u after a failed level; the last: %s",
@@ -8427,9 +8126,8 @@ bool Sm8750Wifi::restartWait(uint32_t pass, PowerState &power, const Options &op
   if (chipOn) chipDown(power, opt);
   ladderReset();
   note("restart %u begins (%s), %llu ms after pass %u ended: every level's state as at the boot, the window's %u MiB free "
-       "again; levels 2 to 8 follow, %s",
-       gRestarts, gRestartWhy, (unsigned long long)(gRestartBegan - ended), pass, gArena.bytes >> 20,
-       gFastNext ? "fast (no scan: the last network directly)" : "with the scans");
+       "again; levels 2 to 8 follow",
+       gRestarts, gRestartWhy, (unsigned long long)(gRestartBegan - ended), pass, gArena.bytes >> 20);
   deferPhase();
   return true;
 }

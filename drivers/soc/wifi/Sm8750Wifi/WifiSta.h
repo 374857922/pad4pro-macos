@@ -5,7 +5,7 @@
 // repository; the messages are WifiAssoc.h's, the frames WifiDot11.h's.
 //
 // The steps, each with its own deadline:
-//   701 the join profile          <- machdep.sm8750_wifi_join (the owner hands it in: staSetProfile)
+//   701 the join profile          <- the system's SET20 (the owner hands it in: staSetProfile)
 //   702 the network               -- the profile's network out of the scan list: the strongest of its access points, a 5 GHz
 //                                    one first (the profile's access point when it names one)
 //   703 a scan of our own         -> only when the list does not have it (at most sm8750-wifi-l7scans of them)

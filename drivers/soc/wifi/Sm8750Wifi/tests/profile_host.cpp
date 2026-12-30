@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host test of level 7's join profile rules (WifiProfile.h), which the kext's sysctl and the tablet's sm8750-wifi-join both
-// apply: what a usable profile is, and that a wipe leaves nothing behind. The profiles here are made up for the test: no
-// network of anyone's.
+// Host test of the join profile's rules (WifiProfile.h): what a usable profile is, and that a wipe leaves nothing behind. The
+// profiles here are made up for the test.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. profile_host.cpp -o /tmp/profile_host && /tmp/profile_host
 #include "WifiProfile.h"
 #include <cstdio>
