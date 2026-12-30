@@ -9,7 +9,6 @@ import plistlib
 import runpy
 import shutil
 import subprocess
-import sys
 import tarfile
 import tomllib
 

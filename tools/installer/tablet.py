@@ -33,7 +33,7 @@ import isc_volumes
 import main
 import macos_release
 import system_disk
-from layout import CFG, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan, shares
+from layout import CFG, ESP_WRITE, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan, shares
 from sparse import zero_image
 from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, cmdline_words, quote
 

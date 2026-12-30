@@ -3,7 +3,6 @@
 """Build native macOS components in an external output directory on x86_64 Linux."""
 import argparse
 import fcntl
-import functools
 import hashlib
 import json
 import os
@@ -14,7 +13,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import tomllib
 import urllib.request
