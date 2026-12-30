@@ -11,6 +11,8 @@
 /* What one report of the cover does to its line, in ms after its first frame: each frame is an edge, and so may be the release. */
 static const uint16_t battery_edges[] = { 0u, SM8750_KBD_RELEASE_MS };
 static const uint16_t key_edges[] = { 0u, SM8750_KBD_REPEAT_MS, SM8750_KBD_REPEAT_MS + SM8750_KBD_RELEASE_MS };
+/* The touchpad, which the cover turns off for the sleep, has its first report sent three times (KA030_B_1.1.4, 0x40ce30). */
+static const uint16_t touchpad_edges[] = { 0u, SM8750_KBD_REPEAT_MS, 2 * SM8750_KBD_REPEAT_MS };
 
 static bool
 report_wakes(struct sm8750_pm_wake *b, const uint16_t *edges, unsigned count, uint64_t at)
@@ -41,12 +43,24 @@ test_keyboard_wake(void)
 		assert(!sm8750_pm_wake_key(&b, 1u, start));
 		assert(sm8750_pm_wake_key(&b, 1u, start + (uint64_t)(SM8750_KBD_REPEAT_MS + late)));
 	}
+	/* So does a press of the touchpad, by its second frame. */
+	sm8750_pm_wake_arm(&b, SM8750_SRC_KEYBOARD, true, 1u, true, ready, false, 0u);
+	assert(!report_wakes(&b, touchpad_edges, 1u, start));
+	sm8750_pm_wake_arm(&b, SM8750_SRC_KEYBOARD, true, 1u, true, ready, false, 0u);
+	assert(report_wakes(&b, touchpad_edges, 2u, start));
 	/* A key at any moment around a battery report. */
 	for (unsigned after = 1; after < 300; after++) {
 		sm8750_pm_wake_arm(&b, SM8750_SRC_KEYBOARD, true, 1u, true, ready, false, 0u);
 		assert(!sm8750_pm_wake_key(&b, 1u, start));
 		assert(report_wakes(&b, key_edges, 2u, start + after));
 	}
+	/* The log has the last edges, those that woke nothing too. */
+	sm8750_pm_wake_arm(&b, SM8750_SRC_KEYBOARD, true, 1u, true, ready, false, 0u);
+	for (unsigned i = 0; i < SM8750_KBD_LOGGED + 2u; i++) {
+		assert(!sm8750_pm_wake_key(&b, 1u, start + 1000u * i));
+	}
+	assert(b.kbd_edges == SM8750_KBD_LOGGED + 2u && b.kbd_ms[1] == start + 1000u * (SM8750_KBD_LOGGED + 1u) &&
+	    b.kbd_ms[2] == start + 2000u);
 	/* The cover closed during the sleep: its keys touch the screen. */
 	sm8750_pm_wake_arm(&b, SM8750_SRC_KEYBOARD, true, 1u, true, ready, false, 0u);
 	assert(!sm8750_pm_wake_key(&b, 0u, start));
@@ -110,7 +124,8 @@ test_rtc_feed_and_final_wake(void)
 	assert(!sm8750_s2idle_rtc_is_feed(1010u, 1060u, false));
 }
 
-/* The USB-C port's status byte: a PC or charger reads 0x29, a dock we supply 0x69, an empty port 0. */
+/* The USB-C port's status byte. Read on a tablet as it boots: 0x29 with a cable that brings power, 0x2b with its plug turned
+ * over. Made up from what the bits mean: 0x69, a dock that the tablet powers, and every value of a port with nothing in it. */
 static void
 test_usb_power_wake(void)
 {
@@ -121,6 +136,9 @@ test_usb_power_wake(void)
 	sm8750_pm_wake_arm(&b, src, true, 1u, true, 0u, true, 0u);
 	assert(!sm8750_pm_wake_usb(&b, 0u));
 	assert(sm8750_pm_wake_usb(&b, 0x29u));
+	assert(b.typec_was == 0u && b.typec_now == 0x29u);
+	sm8750_pm_wake_arm(&b, src, true, 1u, true, 0u, true, 0u);
+	assert(sm8750_pm_wake_usb(&b, 0x2bu));
 	/* It was there before: it leaves without a word, and comes back. */
 	sm8750_pm_wake_arm(&b, src, true, 1u, true, 0u, true, 0x29u);
 	assert(!sm8750_pm_wake_usb(&b, 0x29u));
@@ -136,7 +154,8 @@ test_usb_power_wake(void)
 	sm8750_pm_wake_arm(&b, src, true, 1u, true, 0u, false, 0u);
 	assert(b.src == 0u);
 
-	/* A port with nothing in it takes one role after the other, some with the attached bit for a moment: that is no power. */
+	/* A port with nothing in it that takes one role after the other, some with the attached bit for a moment, has no power. The
+	 * order and the values are assumed: no such port has been read during a sleep. */
 	static const uint8_t open_port[] = { 0x41u, 0x01u, 0x60u, 0x20u, 0x21u, 0x40u, 0x61u, 0x00u };
 	sm8750_pm_wake_arm(&b, src, true, 0u, false, 0u, true, open_port[0]);
 	for (unsigned i = 0; i < 16; i++) {

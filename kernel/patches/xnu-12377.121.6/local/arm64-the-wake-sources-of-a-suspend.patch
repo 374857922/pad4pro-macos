@@ -12,13 +12,16 @@ suspend, as nothing could be sure to end it.
 - Cover: both edges are armed whatever it reads at the start, and the level
   decides: closed, then open. So one that closed during the sleep wakes too.
 - Keyboard cover: its line is a UART and moves for a report of the cover's
-  battery as well. A key is a second edge a repeat after the first. The line
+  battery as well. A key, or a press of the touchpad, is a second edge a repeat
+  after the first, by the timers of the cover's firmware 1.1.4. The log has the
+  times of the last edges of each sleep, to check other versions by. The line
   stays on at the interrupt controller, where the empty handler takes what is
   left of a burst, and the PDC's enable bit is the gate. gpio96 is PDC pin 129
   (Linux pinctrl-sm8750.c).
 - USB-C: power that starts to come in, or stops going out to a dock. Power flows
   when a partner is attached, has passed the CC debounce and VBUS is up; a port
-  with nothing in it goes through the first two by itself. The port has no
+  with nothing in it goes through the first two by itself. The log has the
+  status byte from before the sleep and at such a wake. The port has no
   interrupt here and is read when the loop runs anyway, every 10 s.
 - A wake that a program scheduled: a driver passes its time to
   sm8750_sleep_alarm().
@@ -45,7 +48,7 @@ index 278be13..afe5906 100644
  IOCPUSleepKernel(void)
  {
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
-index 4995671..c96868a 100644
+index 4b42199..69beb43 100644
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp
 @@ -529,6 +529,8 @@ enum {
@@ -68,7 +71,7 @@ index 4995671..c96868a 100644
  		notifierThread = current_thread();
  
  #if HIBERNATION
-@@ -8944,6 +8950,9 @@ IOPMrootDomain::handlePowerNotification( UInt32 msg )
+@@ -8897,6 +8903,9 @@ IOPMrootDomain::handlePowerNotification( UInt32 msg )
  		// Update our internal state and tell general interest clients
  		clamshellClosed = false;
  		clamshellExists = true;
@@ -78,7 +81,7 @@ index 4995671..c96868a 100644
  
  		// Don't issue a hid tickle when lid is open and polled on wake
  		if (msg & kIOPMSetValue) {
-@@ -9278,6 +9287,12 @@ IOPMrootDomain::evaluatePolicy( int stimulus, uint32_t arg )
+@@ -9231,6 +9240,12 @@ IOPMrootDomain::evaluatePolicy( int stimulus, uint32_t arg )
  
  	case kStimulusDemandSystemSleep:
  		DLOG("evaluatePolicy( %d, 0x%x )\n", stimulus, arg);
@@ -410,7 +413,7 @@ index 0000000..357495e
 +
 +#endif /* _ARM64_SM8750_PDC_H_ */
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index ae4ac2c..5ac4cda 100644
+index a1d65d7..cd4bba4 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -67,6 +67,10 @@ _Static_assert(SM8750_PRINTF_LINE_MAX == SERIAL_CONS_BUF_SIZE - 2u,
@@ -424,7 +427,7 @@ index ae4ac2c..5ac4cda 100644
  #if defined(XNU_VM_GUEST)
  
  extern uint32_t ml_psci_conduit;          /* k27 0053: 1 HVC, 2 SMC (the ADT's /psci method) */
-@@ -1287,6 +1291,544 @@ sm8750_cpuidle_init(void)
+@@ -1287,6 +1291,563 @@ sm8750_cpuidle_init(void)
  }
  STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
  
@@ -966,10 +969,29 @@ index ae4ac2c..5ac4cda 100644
 +	       sm8750_pm_wake_usb(b, misc);
 +}
 +
- /* ---- the Gunyah watchdog across the suspend: a holder of k27 0063's owner (machine_routines.c sm8750_watchdog_*) ---- */
++/* What the sources of suspend N read: the USB-C port's status byte when it was the port, and the last edges of the keyboard cover's
++ * line in ms after START_MS, also of a sleep that they did not end. */
++static void
++sm8750_wake_sources_log(uint32_t n, const struct sm8750_pm_wake *b, int reason, uint64_t start_ms)
++{
++	char at_ms[SM8750_KBD_LOGGED * sizeof(" 18446744073709551615")];
++	size_t at = 0;
++	if (reason == SM8750_WAKE_USB) {
++		printf("sm8750-sleep: suspend %u USB-C status 0x%02x, then 0x%02x\n", n, b->typec_was, b->typec_now);
++	}
++	if (b->kbd_edges == 0) {
++		return;
++	}
++	for (uint32_t i = b->kbd_edges > SM8750_KBD_LOGGED ? b->kbd_edges - SM8750_KBD_LOGGED : 0; i < b->kbd_edges; i++) {
++		at += scnprintf(at_ms + at, sizeof(at_ms) - at, " %llu", b->kbd_ms[i % SM8750_KBD_LOGGED] - start_ms);
++	}
++	printf("sm8750-sleep: suspend %u keyboard: %u edges, the last at ms%s\n", n, b->kbd_edges, at_ms);
++}
++
+ /* ---- the Gunyah watchdog across the suspend: a holder of it (machine_routines.c sm8750_watchdog_*) ---- */
  
  /* ---- what a CPU that stopped answering was doing, from memory alone ---- */
-@@ -1414,6 +1956,83 @@ sm8750_stuck_dump(const char *who, uint32_t mask, bool poke)
+@@ -1414,6 +1975,83 @@ sm8750_stuck_dump(const char *who, uint32_t mask, bool poke)
  	}
  }
  
@@ -1053,7 +1075,7 @@ index ae4ac2c..5ac4cda 100644
  static void
  sm8750_rpmh_log(const char *when, uint32_t n)
  {
-@@ -1493,6 +2112,11 @@ sm8750_cpuidle_latency_release(int handle __unused)
+@@ -1493,6 +2131,11 @@ sm8750_cpuidle_latency_release(int handle __unused)
  {
  }
  
@@ -1066,14 +1088,14 @@ index ae4ac2c..5ac4cda 100644
  
  kern_return_t
 diff --git a/osfmk/arm64/sm8750_pm_policy.h b/osfmk/arm64/sm8750_pm_policy.h
-index 2eca4b8..6652c44 100644
+index d1fcf77..fcd6a64 100644
 --- a/osfmk/arm64/sm8750_pm_policy.h
 +++ b/osfmk/arm64/sm8750_pm_policy.h
-@@ -103,4 +103,109 @@ sm8750_pm_llcc_island_ok(uint32_t reserved_ways, uint32_t bonus_ways)
+@@ -103,4 +103,123 @@ sm8750_pm_llcc_island_ok(uint32_t reserved_ways, uint32_t bonus_ways)
  	return reserved_ways == 0x7fffffffu && bonus_ways == 0;
  }
  
-+/* ---- k27 0062: the wake sources ---- */
++/* ---- the wake sources ---- */
 +
 +#define SM8750_SRC_POWER         0x01
 +#define SM8750_SRC_LID           0x02
@@ -1088,16 +1110,25 @@ index 2eca4b8..6652c44 100644
 +#define SM8750_TYPEC_VBUS        0x20
 +#define SM8750_TYPEC_SOURCE      0x40    /* the port's role: it supplies the partner */
 +
++/*
++ * The keyboard cover's timers while the tablet sleeps, from the code of its firmware KA030_B_1.1.4 (in POGOPIN_KB.bin of the stock
++ * system): it lets go of the line 13 ms after its last frame (0x201cf2) and leaves 55 ms between two frames (0x201994). Other
++ * versions are not known to keep them: the wake's line in the log has the edges of the sleep to tell by.
++ */
++#define SM8750_KBD_RELEASE_MS    13
++#define SM8750_KBD_REPEAT_MS     55
++#define SM8750_KBD_LOGGED        8      /* edges kept for the log */
++
 +/* The sources a suspend armed next to the power key, and what they last read. */
 +struct sm8750_pm_wake {
 +	uint32_t src;
 +	bool     power_in, power_out;   /* the USB-C port takes or gives power */
++	uint8_t  typec_was, typec_now;  /* its status byte as the suspend began and as last read, for the log */
 +	bool     closed;                /* the cover */
 +	uint64_t kbd_first_ms;          /* the edge of the keyboard cover's line that the next ones are measured from */
++	uint32_t kbd_edges;             /* its edges and the times of the last ones, for the log */
++	uint64_t kbd_ms[SM8750_KBD_LOGGED];
 +};
-+
-+#define SM8750_KBD_RELEASE_MS    13     /* the cover's firmware, KA030 1.1.4: from its last frame until it lets go of the line */
-+#define SM8750_KBD_REPEAT_MS     55     /* and from one frame to the next while the tablet sleeps */
 +
 +/* A reading of the USB-C port's status: did power start to come in, to be charged with, or stop going out, to be turned off? */
 +static inline bool
@@ -1107,6 +1138,7 @@ index 2eca4b8..6652c44 100644
 +	const uint8_t partner = SM8750_TYPEC_ATTACHED | SM8750_TYPEC_DEBOUNCED | SM8750_TYPEC_VBUS;
 +	const bool powered = (typec_misc & partner) == partner, source = (typec_misc & SM8750_TYPEC_SOURCE) != 0;
 +	const bool in = b->power_in, out = b->power_out;
++	b->typec_now = typec_misc;
 +	b->power_in = powered && !source;
 +	b->power_out = powered && source;
 +	return (b->power_in && !in) || (out && !b->power_out);
@@ -1121,8 +1153,10 @@ index 2eca4b8..6652c44 100644
 +{
 +	b->src = wanted;
 +	b->kbd_first_ms = 0;
++	b->kbd_edges = 0;
 +	b->power_in = b->power_out = false;
 +	(void)sm8750_pm_wake_usb(b, usb_ok ? typec_misc : 0);
++	b->typec_was = b->typec_now;
 +	b->closed = hall_ok && (hall_io & 1) == 0;
 +	if (!hall_ok) {
 +		b->src &= ~(uint32_t)SM8750_SRC_LID;
@@ -1146,13 +1180,15 @@ index 2eca4b8..6652c44 100644
 +
 +/*
 + * An edge of the keyboard cover's line at NOW_MS: is it a key? Only while the cover is open, as keys touch the screen of a closed
-+ * one. The line is the cover's UART. The cover sends a key's press and release twice each and a change of its battery once, and
-+ * letting go of the line may be an edge too. So a key is an edge that follows another by a repeat, not by a release: from halfway
-+ * between the two to two repeats, in case the first was of something else.
++ * one. The line is the cover's UART. The cover sends a key's press and release twice each, a press of its touchpad as three
++ * frames and a change of its battery once, and letting go of the line may be an edge too. So a key or a press is an edge that
++ * follows another by a repeat, not by a release: from halfway between the two to two repeats, in case the first was of something
++ * else.
 + */
 +static inline bool
 +sm8750_pm_wake_key(struct sm8750_pm_wake *b, uint32_t hall_io, uint64_t now_ms)
 +{
++	b->kbd_ms[b->kbd_edges++ % SM8750_KBD_LOGGED] = now_ms;
 +	if ((b->src & SM8750_SRC_KEYBOARD) == 0 || (hall_io & 1) == 0) {
 +		return false;
 +	}
