@@ -5314,7 +5314,8 @@ __attribute__((noinline)) void awdlPublishProperty(IOService *owner, uint64_t no
            gDp.st.lastErrDstCode, gDp.st.lastErrDstDecap, gDp.st.lastErrDstLen, gDp.st.lastErrDstInfo13,
            gDp.st.lastErrDstFc, gDp.st.excLinksReturned, gDp.st.excLinkReturnFull, gDp.st.rxEntries);
   owner->setProperty("sm8750-awdl", line);
-  if (stateChanged) note("level 8: AWDL %s", line);
+  // One line for a link that came up or went away; the steps between are in the property.
+  if (stateChanged && (gAwdlBridge->state == AwdlState::Running || gAwdlBridge->state == AwdlState::Off)) note("level 8: AWDL %s", line);
 }
 
 __attribute__((noinline)) void awdlTurn(IOService *owner, uint64_t now)
