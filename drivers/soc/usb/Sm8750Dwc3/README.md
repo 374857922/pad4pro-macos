@@ -25,7 +25,7 @@ Design, hardware facts, boot arguments, test plan and the Mac-side commands: `do
 | `SmmuStream.h` | SID 0x40 through a VA64 bypass context bank of the apps SMMU |
 | `UsbIdle.h` | when the USB thread's wait has a timer, and the core interrupt handler's decision, portable |
 | `UsbHandoff.h` | the controller hand-off to Sm8750UsbHost's host mode (`sm8750-usb-handoff=1`, default off): the platform function's asks and states, the USB thread's decision, portable (`docs/drivers/usb-host.md` §6.6) |
-| `UsbCold.h` | the cold start (`sm8750-usb-cold`, default auto): the inherited state read and judged, then GDSC/clocks, stop, the rails (RPMh under Sm8750Gpu's DRV-2 lock), the eUSB2 repeater and the M31 PHY from this driver's own tables; the test hook (`sm8750-usb-cold-sim`) and the link watch, portable (`docs/drivers/usb-device-debug.md` §17) |
+| `UsbCold.h` | the cold start: the inherited state read and judged, then GDSC/clocks, stop, the rails (RPMh under Sm8750Gpu's DRV-2 lock), the eUSB2 repeater and the M31 PHY from this driver's own tables; the link watch, portable (`docs/drivers/usb-device-debug.md` §17) |
 | `Dwc3Regs.h`, `Sm8750UsbHw.h` | register facts, with their sources |
 | `tests/` | host tests: the gadget core (2 and 3 ports, without and with the network function; the ACM-only descriptors against their pre-network bytes), NTB16 and the TX FIFO plan, the SMMU planner, the input parser, the wait's timer, the hand-off decisions, the cold start against a model of the USB hardware (`tests/run.sh`) |
 
@@ -39,7 +39,6 @@ re-read, the whole takeover again); without it the controller is this driver's f
 re-reads the core's clocks right before it.
 Port state: the VBUS/session override is on for a computer or a charger, as UCSI reports the partner (`power/UsbcWake.h`), and off for
 an empty port or a peripheral; with no UCSI status within 15 s of the takeover it is on.
-Normal boot path: the takeover no longer relies on what ABL fastboot leaves. `sm8750-usb-cold=auto` (default) reads the
-inherited state and runs a cold start when it is not a running device controller, plus a link watch (no bus reset within 15 s of
-a computer or a charger on the port: a cold start; at most 3 a boot). It takes Sm8750Gpu's GCC vote and DRV-2 lock words, so
-Sm8750Gpu is a library of `Sm8750Dwc3.json`. `sm8750-usb-cold=0` is the takeover of before.
+Normal boot path: the takeover no longer relies on what ABL fastboot leaves. It reads the inherited state and runs a cold start
+when it is not a running device controller, plus a link watch (no bus reset within 15 s of a computer or a charger on the port: a
+cold start; at most 3 a boot). It takes Sm8750Gpu's GCC vote and DRV-2 lock words, so Sm8750Gpu is a library of `Sm8750Dwc3.json`.

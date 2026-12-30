@@ -21,12 +21,10 @@
 // QSCRATCH remains guarded until the glue is clocked. USB host loans keep ownership.
 // sm8750-usb-handoff=1 (default 0): Sm8750UsbHost may borrow the controller for host mode and give it back (UsbHandoff.h,
 // docs/drivers/usb-host.md H3): released between passes on its ask (only while awake), the takeover run again on its reclaim.
-// The cold start (UsbCold.h, docs/drivers/usb-device-debug.md section 17; sm8750-usb-cold=0|1|auto, default auto): before the takeover
-// the USB thread reads the inherited state and, when it is not a running device controller (the normal power-on path, no ABL
-// fastboot), brings the GDSC, clocks, rails (RPMh, under Sm8750Gpu's DRV-2 lock word), the eUSB2 repeater and the M31 PHY up from
-// this driver's own tables; after RUN_STOP a link watch runs the cold start when no host resets the device within
-// sm8750-usb-cold-wait seconds (at most 3 cold starts a boot). sm8750-usb-cold-sim=MASK first leaves the hardware as the normal path
-// may (a test from ABL fastboot); the monitor's `usb cold [sim MASK]` does the same live.
+// The cold start (UsbCold.h, docs/drivers/usb-device-debug.md section 17): before the takeover the USB thread reads the inherited state
+// and, when it is not a running device controller (the normal power-on path, no ABL fastboot), brings the GDSC, clocks, rails (RPMh,
+// under Sm8750Gpu's DRV-2 lock word), the eUSB2 repeater and the M31 PHY up from this driver's own tables; after RUN_STOP a link watch
+// runs the cold start when no host resets the device within 15 s (at most 3 cold starts a boot). The monitor's `usb cold` runs it live.
 // The role rule (C6, docs/forensics-2026-11-11.md section 7.6): no device register while GCTL reads another role, no xHCI register
 // outside the host role. c2 and the takeover's gate leave the core in the device role (the xHCI halted, PRTCAPDIR, then the device
 // soft reset; the block reset when that is not shown done); the gadget refuses outside the device role; coreRd/coreWr refuse too.
@@ -75,11 +73,10 @@ using sm8750smmu::planSmmuStream;
 #include "UsbDomain.h"
 #include "SmmuIdentity.h"
 #include "UsbHandoff.h"       // the controller hand-off to Sm8750UsbHost (sm8750-usb-handoff=1)
-#include "UsbCold.h"          // the cold start (sm8750-usb-cold)
+#include "UsbCold.h"          // the cold start
 #include "LogCursor.h"        // the console's reader of the kernel log ring
 #include <Sm8750RpmhVote.h>
 #include "BtRpmh.h"           // package/Sm8750Bluetooth: one VRM transaction on apps DRV-2 (and ErhaiKeyboard's CmdDb.h lookup)
-#include "ChargerPmic.h"      // package/Sm8750Power: the PMIC's Type-C block, found read only (only where no other kext reads it)
 #include "Sm8750Irq.h"
 #include <Sm8750PowerContract.h>
 #include <Sm8750Spmi.h>   // the SPMI lock and the transactions every kext shares
@@ -112,33 +109,16 @@ namespace {
 // ---------------------------------------------------------------------------------------------------------------- boot args
 struct Args {
   uint32_t level;     // sm8750-usb
-  uint32_t phy;       // sm8750-usb-phy=1: rerun the M31 eUSB2 PHY init before the core reset
   uint32_t smmu;      // sm8750-usb-smmu: 1 (default) stream 0x40 through a VA64 bypass bank, 0 leave the SMMU alone
-  uint32_t utmi;      // sm8750-usb-utmi: 1 (default) the UTMI clock as PIPE clock (high-speed-only operation)
-  uint32_t delay;     // sm8750-usb-delay=<s> before the takeover
   uint32_t shell;     // sm8750-usb-shell=1, for development: /dev/sm8750usb on port 1; the monitor reads memory and panics
-  uint32_t poke;      // sm8750-usb-poke=1: the monitor may write physical addresses
-  uint32_t replay;    // sm8750-usb-replay: 1 (default) the first open replays the retained log, a later one resumes where the last
-                      // session stopped; 2 every open replays it; 0 every session starts from now
-  uint32_t phyread;   // sm8750-usb-phyread: 1 (default) read the M31 PHY in the probe
-  uint32_t spmi;      // sm8750-usb-spmi: 1 (default) read the repeater over SPMI in the probe
-  uint32_t pid;       // sm8750-usb-pid: USB product ID
-  uint32_t trace;     // sm8750-usb-trace: events logged one by one after each bus reset (default 400, 0 off)
   uint32_t hid;       // sm8750-usb-hid=1: a keyboard and a pointer for macOS, driven from the Mac over a third port (piano input)
-  uint32_t hidHold;   // sm8750-usb-hid-hold=MS: keys/buttons still down this long after the last command are released (default 3000)
   uint32_t net;       // sm8750-usb-net=1: a CDC-NCM network function after the ports, an Ethernet interface for macOS (Sm8750UsbNet)
   uint32_t netTxFlow; // sm8750-usb-net-txflow=1: stall and retry TX when the frame ring fills (default 0)
-  uint32_t netFifo;   // sm8750-usb-net-fifo: 1 (default) the TX FIFO plan for the endpoints in use, 0 keep the sizes the reset left
   uint32_t handoff;   // sm8750-usb-handoff=1: Sm8750UsbHost may borrow the controller for host mode (UsbHandoff.h; default 0)
-  cold::Mode cold;    // sm8750-usb-cold=0|1|auto: the inherited state only, always the cold start, or by the inherited state (default)
-  bool coldKnown;     // false: sm8750-usb-cold had a value other than 0, 1, auto (then auto)
-  uint32_t coldSteps; // sm8750-usb-cold-steps=MASK: the cold start's optional parts (UsbCold.h kStep*, default 0x17)
-  uint32_t coldSim;   // sm8750-usb-cold-sim=MASK: the test hook, before the decision (UsbCold.h kSim*, default 0)
-  uint32_t coldWait;  // sm8750-usb-cold-wait=S: no bus reset this long after RUN_STOP: a cold start (default 15, 0: no link watch)
-  uint32_t wedgeSim;  // sm8750-usb-wedge-sim=N: the test hook of the controller recovery: 5 s after wake N the gadget is marked wedged
-                      // as a timed-out endpoint command would mark it (USB-WEDGE.md; default 0, never in the daily arguments)
 };
 Args gArgs;
+constexpr uint32_t kTraceEvents = 400;    // events logged one by one after each bus reset
+constexpr uint32_t kHidHoldMs = 3000;     // keys and buttons still down this long after the last command are released
 
 uint32_t bootArg(const char *name, uint32_t fallback)
 {
@@ -150,31 +130,12 @@ uint32_t bootArg(const char *name, uint32_t fallback)
 void readArgs()
 {
   gArgs.level = bootArg("sm8750-usb", 0);
-  gArgs.phy = bootArg("sm8750-usb-phy", 0);
   gArgs.smmu = bootArg("sm8750-usb-smmu", 1);
-  gArgs.utmi = bootArg("sm8750-usb-utmi", 1);
-  gArgs.delay = bootArg("sm8750-usb-delay", 0);
   gArgs.shell = bootArg("sm8750-usb-shell", 0);
-  gArgs.poke = bootArg("sm8750-usb-poke", 0);
-  gArgs.replay = bootArg("sm8750-usb-replay", 1);
-  gArgs.phyread = bootArg("sm8750-usb-phyread", 1);
-  gArgs.spmi = bootArg("sm8750-usb-spmi", 1);
-  gArgs.pid = bootArg("sm8750-usb-pid", kProduct) & 0xffff;
-  gArgs.trace = bootArg("sm8750-usb-trace", 400);
   gArgs.hid = bootArg("sm8750-usb-hid", 0);
-  gArgs.hidHold = bootArg("sm8750-usb-hid-hold", 3000);
   gArgs.net = bootArg("sm8750-usb-net", 0);
   gArgs.netTxFlow = bootArg("sm8750-usb-net-txflow", 0);
-  gArgs.netFifo = bootArg("sm8750-usb-net-fifo", 1);
   gArgs.handoff = bootArg("sm8750-usb-handoff", 0);
-  char text[16] = {};
-  const bool given = PE_parse_boot_arg_str("sm8750-usb-cold", text, sizeof text);
-  gArgs.cold = cold::parseMode(text, given, &gArgs.coldKnown);
-  gArgs.coldSteps = bootArg("sm8750-usb-cold-steps", cold::kStepsDefault) & cold::kStepsAll;
-  gArgs.coldSim = bootArg("sm8750-usb-cold-sim", 0) & cold::kSimAll;
-  gArgs.coldWait = bootArg("sm8750-usb-cold-wait", cold::kWatchDefaultS);
-  if (gArgs.coldWait > 3600) gArgs.coldWait = 3600;
-  gArgs.wedgeSim = bootArg("sm8750-usb-wedge-sim", 0);
 }
 
 // -------------------------------------------------------------------------------------------------------------------- MMIO
@@ -283,9 +244,8 @@ IOLock *gSleepLock;
 UsbSleep gSleep;
 enum : uint32_t { kAskNone = 0, kAskOff = 1, kAskOn = 2 };
 uint32_t gSleepAsk = kAskNone, gSleepSeq, gSleepDone;
-bool qsWrite(uint32_t offset, uint32_t value);
 void sessionValid(bool on);
-// The monitor's `usb cold [sim MASK]` for the USB thread (UsbCold.h): bit 31 pending, bits 4:0 the test hook's mask; due at gColdAskAtMs.
+// The monitor's `usb cold` for the USB thread: pending, due at gColdAskAtMs.
 volatile uint32_t gColdAsk;
 uint64_t gColdAskAtMs;
 
@@ -484,7 +444,7 @@ void logInit()
 
 void consoleClosed();   // below the gadget
 
-// The writer's position taken (LogCursor::sync): every pass, and once a second through sm8750-usb-delay.
+// The writer's position taken (LogCursor::sync): every pass.
 void logSync()
 {
   if (gLog.ok) gLog.cur.sync(gLog.start(), gLog.size(), nowNs() / 1000);
@@ -654,7 +614,7 @@ void execute(const char *line)
             "  live on|off    the live log stream on this port (output of commands is always sent)\n"
             "  echo on|off    echo typed characters\n"
             "  usb            controller and channel state\n"
-            "  usb cold [sim M]  a cold start of the controller now (sm8750-usb-cold), after the test hook M (sm8750-usb-cold-sim)\n"
+            "  usb cold       a cold start of the controller now\n"
             "  spmi           the SPMI lock every kext shares: its owner now, every kext's counts, this kext's\n"
             "  ioreg [depth]  the IOService plane (default and limit: depth 32); Ctrl-C stops it\n"
             "  args           kernel boot arguments\n"
@@ -663,7 +623,6 @@ void execute(const char *line)
             "  reset fastboot restart into ABL fastboot (sets the PMIC restart reason first)\n");
     if (gArgs.shell)
       cprintf("  peek PA [n]    n 32-bit words at physical address PA (uncached mapping)\n"
-              "  poke PA V      write V at PA (needs sm8750-usb-poke=1)\n"
               "  panic          panic on purpose\n");
   } else if (word(s, "log")) {
     gRewindRequest = 1;
@@ -676,13 +635,10 @@ void execute(const char *line)
     gEcho = !word(s, "off");
   } else if (word(s, "usb")) {
     if (word(s, "cold")) {   // the USB thread does it in 0.5 s, after this reply went out; the link drops and the Mac enumerates again
-      uint64_t mask = 0;
-      if (word(s, "sim") && (!parseNumber(s, &mask) || mask > cold::kSimAll)) { cprintf("usb cold [sim MASK]: MASK 0..%#x\n", cold::kSimAll); return; }
       gColdAskAtMs = nowNs() / 1000000 + 500;
-      __atomic_store_n(&gColdAsk, 0x80000000u | uint32_t(mask), __ATOMIC_RELEASE);
+      __atomic_store_n(&gColdAsk, 1u, __ATOMIC_RELEASE);
       usbKick();
-      cprintf("cold restart in 0.5 s (test hook %#llx): the link drops now; usb-console.py reconnects once the Mac enumerates again\n",
-              (unsigned long long)mask);
+      cprintf("cold restart in 0.5 s: the link drops now; usb-console.py reconnects once the Mac enumerates again\n");
       return;
     }
     usbStatus();
@@ -701,21 +657,6 @@ void execute(const char *line)
     if (!parseNumber(s, &a)) { cprintf("peek PA [count]\n"); return; }
     if (!parseNumber(s, &b)) b = 4;
     peek(a, b);
-  } else if (word(s, "poke")) {
-    if (!gArgs.poke) { cprintf("poke: boot with sm8750-usb-poke=1\n"); return; }
-    if (!parseNumber(s, &a) || !parseNumber(s, &b) || (a & 3)) { cprintf("poke PA VALUE (PA 4-byte aligned)\n"); return; }
-    if (a >= sm8750hw::kQscratch && a < sm8750hw::kQscratch + 0x100 && gQs.va) {   // the glue: through the sleep guard
-      const bool now = qsWrite(uint32_t(a - sm8750hw::kQscratch), uint32_t(b));
-      cprintf("%010llx <- %08x %s, reads %08x\n", a, uint32_t(b), now ? "written" : "recorded for the wake (asleep or unclocked)",
-              rd32(gQs.va + uintptr_t(a - sm8750hw::kQscratch)));
-      return;
-    }
-    Region r = {};
-    if (!mapRegion(r, a, 4)) { cprintf("poke: cannot map %#llx\n", a); return; }
-    wr32(r.va, uint32_t(b));
-    dsb();
-    cprintf("%010llx <- %08x, reads %08x\n", a, uint32_t(b), rd32(r.va));
-    r.map->release();
   } else if (word(s, "args")) {
     cprintf("%s\n", PE_boot_args());
   } else if (word(s, "uptime")) {
@@ -973,18 +914,17 @@ struct KernelHal {
     IOLockUnlock(gLock);
     note("port %u %s (DTR/RTS %x)", port, state & 1 ? "opened" : "closed", state);
     if (port == kPortConsole && opened) {
-      // The boot's first session replays the retained log (sm8750-usb-replay=1, the default; 2: every session does); a later one
-      // resumes where the last stopped, so a host that reconnects gets each line once (desk1, usb-device-debug.md section 18).
+      // The boot's first session replays the retained log; a later one resumes where the last stopped, so a host that reconnects gets
+      // each line once (desk1, usb-device-debug.md section 18).
       console_pstore_follow(&gWake.gen);
       logSync();
-      const LogCursor::Start how = gLog.ok ? gLog.cur.open(gArgs.replay != 0, gArgs.replay == 2) : LogCursor::Start::now;
-      if (how == LogCursor::Start::resume)
+      if (gLog.ok && gLog.cur.open())
         cnotice("\nSm8750Dwc3: erhai kernel console on USB (sm8750-usb=%u), session %u: the log resumes where the last session stopped "
                 "(%llu bytes; a few lines may repeat). Type 'help'.\n", gArgs.level, gLog.cur.sessions,
                 (unsigned long long)gLog.cur.behind());
       else
         cnotice("\nSm8750Dwc3: erhai kernel console on USB (sm8750-usb=%u)%s. Type 'help'.\n", gArgs.level,
-                how == LogCursor::Start::replay ? "; the retained boot log follows" : "");
+                gLog.ok ? "; the retained boot log follows" : "");
       gLive = true;
     }
     if (port == kPortInput && !(state & 1)) {   // nothing stays pressed once the Mac's end is gone
@@ -1373,23 +1313,6 @@ bool enableClocks()
   return clocksOn(gcc(kGccUsb30Gdsc), gcc(kGccUsb30Master), gcc(kGccCfgNocUsb3Axi), gcc(kGccAggreUsb3Axi));
 }
 
-// sm8750-usb-phy=1: the eUSB2 PHY reset and Project-SunUEFI's piano init sequence (the controller is halted).
-void phyInit()
-{
-  using namespace sm8750hw;
-  if (!mapRegion(gM31, kM31, 0x1000)) return;
-  gccWrite(kGccQusb2PhyBcr, gcc(kGccQusb2PhyBcr) | 1u);
-  IODelay(10);
-  gccWrite(kGccQusb2PhyBcr, gcc(kGccQusb2PhyBcr) & ~1u);
-  IODelay(10);
-  for (const RegWrite &w : kM31Init) {
-    if (w.offset == kDelay) { IODelay(w.value); continue; }
-    wr32(gM31.va + w.offset, w.value);
-    dsb();
-  }
-  probePhy();
-}
-
 // dwc3-qcom's UTMI-as-PIPE clock selection (QSCRATCH GENERAL_CFG): the core no longer needs the QMP PHY's PIPE clock.
 void selectUtmi()
 {
@@ -1503,28 +1426,24 @@ bool coldCmdDb()
   return gCmdDbOk;
 }
 
-// One rail: enable = mode 7 (high power), the set point, enable 1 (ErhaiKeyboard's order); else enable 0 only (the test hook).
-int coldRailVote(unsigned i, uint16_t mv, bool enable)
+// One rail: mode 7 (high power), the set point, enable 1 (ErhaiKeyboard's order).
+int coldRailVote(unsigned i, uint16_t mv)
 {
   if (i >= cold::kRails) return -22;
   if (!coldCmdDb() && !gRailAddr[i]) return -19;
   if (!gRailAddr[i]) return -19;
   const Sm8750WcnVrmCmd on[3] = {{Sm8750WcnVrmMode, Sm8750WcnVrmModeNpm}, {Sm8750WcnVrmVoltage, mv}, {Sm8750WcnVrmEnable, 1}};
-  const Sm8750WcnVrmCmd off[1] = {{Sm8750WcnVrmEnable, 0}};
-  const Sm8750WcnVrmCmd *src = enable ? on : off;
-  const unsigned cnt = enable ? 3 : 1;
   sm8750_rpmh_cmd batch[3];
-  for (unsigned k = 0; k < cnt; ++k) batch[k] = {gRailAddr[i] + src[k].reg, src[k].value, 1u};
-  const int kr = sm8750_rpmh_write_batch(0u, batch, cnt);
+  for (unsigned k = 0; k < 3; ++k) batch[k] = {gRailAddr[i] + on[k].reg, on[k].value, 1u};
+  const int kr = sm8750_rpmh_write_batch(0u, batch, 3);
   const int rc = kr == 0 ? 0 : kr == 6 ? -16 : kr == 49 ? -60 : -5;
-  note("cold: rsc: %s (%#x) %s via sm8750_rpmh_write_batch: %s (kr %d)", cold::kRailTable[i].cmdDb,
-       gRailAddr[i], enable ? "mode 7, set point, enable 1" : "enable 0",
-       rc == 0 ? "completed" : rc == -16 ? "NOT sent (busy)" : "NOT completed", kr);
+  note("cold: rsc: %s (%#x) mode 7, set point, enable 1 via sm8750_rpmh_write_batch: %s (kr %d)", cold::kRailTable[i].cmdDb,
+       gRailAddr[i], rc == 0 ? "completed" : rc == -16 ? "NOT sent (busy)" : "NOT completed", kr);
   return rc;
 }
 
 // SPMI for the cold start: the APIDs found once (EE 0's entry preferred), reads through the observer channel (spmiRead above), one
-// write channel (the repeater's) mapped on first use. sm8750-usb-spmi=0: nothing (-2).
+// write channel (the repeater's) mapped on first use.
 struct ApidEntry { uint16_t ppid; int apid; };
 ApidEntry gApids[12];
 unsigned gApidCount;
@@ -1553,21 +1472,18 @@ int coldApid(uint16_t ppid)
 }
 int coldSpmiRead(uint16_t ppid, uint8_t reg, uint8_t *v)
 {
-  if (!gArgs.spmi) return -2;
   const int apid = coldApid(ppid);
   if (apid < 0) return -19;
   return spmiRead(apid, reg, v) ? 0 : -5;
 }
 int coldSpmiOwner(uint16_t ppid)
 {
-  if (!gArgs.spmi) return -2;
   const int apid = coldApid(ppid);
   return apid < 0 ? -1 : int(rd32(gSpmiCnfg.va + 4 * uint32_t(apid)) & 7u);
 }
 int coldSpmiWrite(uint16_t ppid, uint8_t reg, uint8_t v)
 {
   using namespace sm8750hw;
-  if (!gArgs.spmi) return -2;
   const int apid = coldApid(ppid);
   if (apid < 0) return -19;
   if (coldSpmiOwner(ppid) != 0) return -1;
@@ -1589,39 +1505,8 @@ int coldSpmiWrite(uint16_t ppid, uint8_t reg, uint8_t v)
   return r == sm8750spmi::Result::ok ? 0 : r == sm8750spmi::Result::error ? -5 : -60;
 }
 
-// The PMIC's Type-C block (ChargerPmic.h's discovery), read only, and only where no other kext reads it: one observer channel serves
-// one reader at a time, and Sm8750Power (any level) and Sm8750UsbHost read this block themselves.
-uint32_t coldIoRd(void *, sm8750power::Window w, uint32_t off)
-{
-  return rd32((w == sm8750power::Window::core ? gSpmiCore.va : w == sm8750power::Window::cnfg ? gSpmiCnfg.va : gSpmiObs.va) + off);
-}
-void coldIoWr(void *, sm8750power::Window w, uint32_t off, uint32_t v)
-{
-  if (w == sm8750power::Window::obsv) wr32(gSpmiObs.va + off, v);
-}
-void coldIoDelay(void *, unsigned us) { IODelay(us); }
-
-cold::TypeC coldTypec()
-{
-  cold::TypeC t;
-  if (!gArgs.spmi || bootArg("sm8750-power", 0) || bootArg("sm8750-usbhost", 0) || !coldSpmiMapped()) return t;
-  const sm8750power::Io io = {nullptr, coldIoRd, coldIoWr, coldIoDelay};
-  const sm8750power::Arbiter a = sm8750power::spmiArbiter(io);
-  if (!a.v7) return t;
-  const sm8750power::ChargerLayout l = sm8750power::discoverCharger(io, a);
-  uint8_t v[6] = {};
-  if (!l.found || sm8750power::spmiRead(io, l.typec.apid, 0x06, v, 6) != sm8750power::ReadResult::ok) return t;
-  t.snk = v[0];
-  t.src = v[2];
-  t.misc = v[5];
-  (void)sm8750power::spmiRead(io, l.typec.apid, 0x44, &t.mode, 1);
-  t.read = true;
-  return t;
-}
-
 // UsbCold.h's Hal. Before RUN_STOP its lines go straight to IOLog (as the takeover's); the USB thread is the only caller (and start()
 // at sm8750-usb=1, read only).
-using ColdTypeC = cold::TypeC;
 struct ColdHal {
   uint32_t gcc(uint32_t off) { return ::gcc(off); }
   void gccWrite(uint32_t off, uint32_t v) { ::gccWrite(off, v); }
@@ -1643,12 +1528,10 @@ struct ColdHal {
     wr32(gM31.va + off, v);
     dsb();
   }
-  uint32_t qs(uint32_t off) { return rd32(gQs.va + off); }
-  bool qsWrite(uint32_t off, uint32_t v) { return ::qsWrite(off, v); }
   int spmiRead(uint16_t ppid, uint8_t reg, uint8_t *v) { return coldSpmiRead(ppid, reg, v); }
   int spmiWrite(uint16_t ppid, uint8_t reg, uint8_t v) { return coldSpmiWrite(ppid, reg, v); }
   int spmiOwner(uint16_t ppid) { return coldSpmiOwner(ppid); }
-  int railVote(unsigned rail, uint16_t mv, bool enable) { return coldRailVote(rail, mv, enable); }
+  int railVote(unsigned rail, uint16_t mv) { return coldRailVote(rail, mv); }
   bool voteLock(bool take)
   {
     if (!take) {
@@ -1668,7 +1551,6 @@ struct ColdHal {
     *io = rd32(gTlmm61.va + 4);
     return true;
   }
-  ColdTypeC typec() { return coldTypec(); }
   void udelay(unsigned us)
   {
     if (us >= 1000) IOSleep(us / 1000);
@@ -1697,18 +1579,16 @@ cold::Result gColdLast;
 uint32_t gColdReasons;
 bool gColdRan;
 
-// The test hook (if any), the inherited state read and reported, the decision: true = the cold start.
-bool coldDecide(uint32_t sim)
+// The inherited state read and reported, the decision: true = the cold start.
+bool coldDecide()
 {
   ColdHal h;
   if (!coldMap()) {
     note("cold: cannot map the USB blocks: the inherited state is taken as it is");
     return false;
   }
-  if (sim) cold::simulate(h, sim);
-  const cold::Inherited s = cold::inspect(h, gArgs.spmi != 0, (sim & cold::kSimRails) != 0);
-  gColdReasons = cold::report(h, s, gArgs.cold, gArgs.spmi != 0);
-  return gArgs.cold == cold::Mode::always || (gArgs.cold == cold::Mode::automatic && gColdReasons);
+  gColdReasons = cold::report(h, cold::inspect(h));
+  return gColdReasons != 0;
 }
 
 // ------------------------------------------------------------------------------- the core's interrupt
@@ -1761,31 +1641,30 @@ uint32_t gLastDsts = ~0u;
 
 // The controller recovery (Dwc3Gadget.h recover(), USB-WEDGE.md): at most kWedgeTries in a row (the reference's DWC3_ERR_RECOVERY_MAX),
 // the count reset once a host has configured the device again or the partner changed (the gadget's budget, so followPort
-// gives it back); then the core is left alone, as before. gWedgeSimAtMs: the test hook's moment (sm8750-usb-wedge-sim).
+// gives it back); then the core is left alone.
 constexpr unsigned kWedgeTries = Gadget<KernelHal>::kRecoveryTries;
 unsigned &gWedgeRow = gGadget.recoveryRow;
 bool &gWedgeGaveUp = gGadget.recoveryGaveUp;
 unsigned gWedgeTotal;
-uint64_t gWedgeSimAtMs;
 
 // coldStart: UsbCold.h's c1..c5 first (power, stop, rails, repeater, M31 PHY), instead of trusting what the firmware left.
-bool takeover(bool coldStart, bool restored = false, bool prepared = false)
+bool takeover(bool coldStart, bool prepared = false)
 {
   using namespace dwc3;
   using namespace sm8750hw;
   stage(10, "takeover: power and clocks");
   if (coldStart) {
-    stage(11, "takeover: cold start (sm8750-usb-cold: power, stop, rails, repeater, M31 PHY)");
+    stage(11, "takeover: cold start (power, stop, rails, repeater, M31 PHY)");
     ColdHal h;
     gColdRan = true;
     ++gWatch.colds;
-    if (prepared) cold::finishColdStart(h, gArgs.coldSteps, gColdLast);
-    else gColdLast = coldMap() ? cold::coldStart(h, gArgs.coldSteps) : cold::Result{};
+    if (prepared) cold::finishColdStart(h, gColdLast);
+    else gColdLast = coldMap() ? cold::coldStart(h) : cold::Result{};
     if (!gColdLast.ok() || !coldMap()) { stage(-11, "takeover: the cold start (its 'cold cN FAILED' line names the step)"); return false; }
     gCoreClocked = true;
     gSnpsId = 0;   // read again below
   } else {
-    // The glue's clocks as GCC reads them now (a test hook or a hand-off may have changed them since the probe).
+    // The glue's clocks as GCC reads them now (a hand-off may have changed them since the probe).
     gCoreClocked = glueClocked();
     if (!gCoreClocked && gArgs.level >= 3) gCoreClocked = enableClocks();
   }
@@ -1804,9 +1683,9 @@ bool takeover(bool coldStart, bool restored = false, bool prepared = false)
        net ? " + the CDC-NCM network function (interfaces after the ports, endpoints 7 and 8)" :
        gArgs.net ? " (no network function: it needs 9 IN endpoints)" : "");
   stage(12, "takeover: halt");
-  {   // The role rule's gate (UsbCold.h ensureDevice), before the first device register, in every mode: a core that does not read
-      // the device role (a boot path that ran it as a host, a hand-off not given back, sm8750-usb-cold=0) gets the xHCI halted and
-      // the switch first; one that still does not is left alone (C6's order hung the system).
+  {   // The role rule's gate (UsbCold.h ensureDevice), before the first device register: a core that does not read the
+      // device role (a boot path that ran it as a host, a hand-off not given back) gets the xHCI halted and the switch first; one
+      // that still does not is left alone (C6's order hung the system).
     ColdHal h;
     cold::RoleSwitch rs;
     if (!coldMap() || !cold::ensureDevice(h, rs)) {
@@ -1815,18 +1694,12 @@ bool takeover(bool coldStart, bool restored = false, bool prepared = false)
     }
   }
   if (gHal.rd(DCTL) & DCTL_RUN_STOP) note("the firmware left RUN_STOP set (DSTS %08x)", gHal.rd(DSTS));
-  gGadget.bind(&gHal, ports, uint16_t(gArgs.pid), gArgs.trace, net);
+  gGadget.bind(&gHal, ports, kProduct, kTraceEvents, net);
   if (!gGadget.halt(100)) note("no halt within 100 ms (DSTS %08x): continuing with the soft reset", gHal.rd(DSTS));
   stage(13, "takeover: DMA memory");
   if (!dmaAlloc()) { stage(-13, "takeover: DMA memory"); return false; }
-  if (gArgs.phy && !coldStart && !restored) {   // the cold start's c5 did it
-    stage(14, "takeover: M31 eUSB2 PHY init");
-    phyInit();
-  }
-  if (gArgs.utmi) {
-    stage(15, "takeover: UTMI clock select");
-    selectUtmi();
-  }
+  stage(15, "takeover: UTMI clock select");
+  selectUtmi();
   stage(16, "takeover: core soft reset");
   uint32_t waited = 0;
   if (!gGadget.softReset(dwc31, &waited)) {
@@ -1841,10 +1714,8 @@ bool takeover(bool coldStart, bool restored = false, bool prepared = false)
        gHal.rd(GTXFIFOSIZ0 + 8), gHal.rd(GTXFIFOSIZ0 + 12), gHal.rd(GTXFIFOSIZ0 + 16), gHal.rd(GTXFIFOSIZ0 + 20), gHal.rd(GTXFIFOSIZ0 + 24),
        gHal.rd(GTXFIFOSIZ0 + 28));
   // The network function: its IN endpoints' TX FIFOs (7, 8) and the ports' are laid out after EP0's (TxFifoPlan.h), as the reset
-  // values of FIFOs past the firmware's own are not known. Without sm8750-usb-net no FIFO is written; sm8750-usb-net-fifo=0 keeps the
-  // reset's sizes (a first-run experiment: is it the plan or the function).
-  if (net && !gArgs.netFifo) note("net: sm8750-usb-net-fifo=0: the TX FIFOs stay as the reset left them");
-  if (net && gArgs.netFifo) {
+  // values of FIFOs past the firmware's own are not known. Without sm8750-usb-net no FIFO is written.
+  if (net) {
     uint8_t packets[TxFifoPlan::kMax] = {};
     for (unsigned p = 0; p < ports; ++p) {
       packets[notifyEp(p)] = 1;
@@ -1860,7 +1731,7 @@ bool takeover(bool coldStart, bool restored = false, bool prepared = false)
       note("net: TX FIFO plan: %s (FIFO 0 %08x, RAM %u words of %u bytes): the network function is left out", plan.error, fifo0, plan.ram,
            plan.wordBytes);
       net = false;
-      gGadget.bind(&gHal, ports, uint16_t(gArgs.pid), gArgs.trace, false);
+      gGadget.bind(&gHal, ports, kProduct, kTraceEvents, false);
     } else {
       gGadget.setTxFifoPlan(plan);
       note("net: TX FIFO plan: words %u..%u of %u (%u bytes each): 1 %08x 2 %08x 3 %08x 4 %08x 5 %08x 6 %08x 7 %08x 8 %08x", plan.begin, plan.end,
@@ -1885,7 +1756,7 @@ bool takeover(bool coldStart, bool restored = false, bool prepared = false)
   if (!lineOn()) { stage(-19, "takeover: the core's interrupt"); return false; }
   sm8750_dwc3_stage = 20;
   gHal.note("stage 20 running: DCFG %08x DCTL %08x DSTS %08x GEVNTCOUNT %08x; waiting for the Mac (VID:PID %04x:%04x)", gHal.rd(DCFG),
-            gHal.rd(DCTL), gHal.rd(DSTS), gHal.rd(GEVNTCOUNT), kVendor, gArgs.pid);
+            gHal.rd(DCTL), gHal.rd(DSTS), gHal.rd(GEVNTCOUNT), kVendor, kProduct);
   if (gRoleRefused)
     gHal.note("role rule: %u core accesses refused so far (the first at %#x): a path reached a device register outside the device role "
               "(or the xHCI outside the host role); report this line", gRoleRefused, gRoleRefusedFirst);
@@ -1914,18 +1785,16 @@ void usbStatus()
     cprintf("role: no cold start this boot; role rule: %u accesses refused (the first at %#x)\n", gRoleRefused, gRoleRefusedFirst);
   char why[480];
   cold::whyText(gColdReasons, why, sizeof why);
-  cprintf("cold: sm8750-usb-cold=%s steps %#x sim %#x wait %u s; at the takeover the inherited state had: %s; cold starts %u (at most %u), "
-          "breadcrumb %d, last soft failures %#x; link watch %s\n", cold::modeName(gArgs.cold), gArgs.coldSteps, gArgs.coldSim, gArgs.coldWait,
-          why, gWatch.colds, cold::kColdTries, sm8750_dwc3_cold, gColdLast.soft, gWatch.armed ? "armed" : gWatch.hostSeen ? "done (a host came)" :
-          "off");
+  cprintf("cold: at the takeover the inherited state had: %s; cold starts %u (at most %u), breadcrumb %d, last soft failures %#x; "
+          "link watch %s\n", why, gWatch.colds, cold::kColdTries, sm8750_dwc3_cold, gColdLast.soft,
+          gWatch.armed ? "armed" : gWatch.hostSeen ? "done (a host came)" : "off");
   cprintf("speed %u address %u configuration %u; events %u (device %u): resets %u connects %u disconnects %u erratic %u overflows %u\n",
           s.speed, s.address, s.configuration, s.events, s.deviceEvents, s.resets, s.connects, s.disconnects, s.erratic, s.overflows);
   cprintf("setups %u stalls %u EP0 timeouts %u resyncs %u; command errors %u timeouts %u (last %08x) skipped %u start errors %u stale %u; "
           "notes dropped %llu\n", s.setups, s.stalls, s.ep0Timeouts, s.ep0Resyncs, s.cmdErrors, s.cmdTimeouts, s.lastCmdFailure, s.cmdSkipped,
           s.startErrors, s.stale, gNotes.dropped);
-  cprintf("wedge: %s; wedges %u, controller recoveries %u (%u in a row, at most %u; %s); sm8750-usb-wedge-sim=%u\n",
-          gGadget.wedged() ? gGadget.wedgeReason() : "no", s.wedges, s.recoveries, gWedgeRow, kWedgeTries, gWedgeGaveUp ? "given up" : "armed",
-          gArgs.wedgeSim);
+  cprintf("wedge: %s; wedges %u, controller recoveries %u (%u in a row, at most %u; %s)\n",
+          gGadget.wedged() ? gGadget.wedgeReason() : "no", s.wedges, s.recoveries, gWedgeRow, kWedgeTries, gWedgeGaveUp ? "given up" : "armed");
   cprintf("bulk in %u transfers %llu bytes, out %u transfers %llu bytes; ports DTR %x/%x; tx0 %u dropped %llu, tx1 %u dropped %llu, rx1 %u\n",
           s.inTransfers, s.inBytes, s.outTransfers, s.outBytes, gLines[0], gLines[1], gTx[0].used(), gTx[0].dropped, gTx[1].used(),
           gTx[1].dropped, gRx1.used());
@@ -2027,8 +1896,7 @@ bool sleepStep()
     SleepPowerHal ph;
     const SleepWakeResult wake = sleepPowerUp(ph);
     ColdHal h;
-    const uint32_t steps = cold::kStepsDefault | (wake.usb30WasCollapsed ? cold::kStepBcr : 0u);
-    const cold::Result restored = (wake.ok() && coldMap()) ? cold::coldStart(h, steps) : cold::Result{};
+    const cold::Result restored = (wake.ok() && coldMap()) ? cold::coldStart(h, wake.usb30WasCollapsed) : cold::Result{};
     const bool powered = glueClocked();
     IOLockLock(gSleepLock);
     const SleepOn o = gSleep.on(powered);
@@ -2042,7 +1910,7 @@ bool sleepStep()
     gResumeReady = o.touch && restored.ok() && restored.rptInit && restored.phyInit && domain;
     if (gResumeReady) {
       replayQscratch();
-      gResumeReady = takeover(false, true);
+      gResumeReady = takeover(false);
     }
     if (!gResumeReady) {
       IOLockLock(gSleepLock);
@@ -2051,12 +1919,6 @@ bool sleepStep()
     }
     gHal.note("wake %u: USB restore %s; clocks %u repeater %u PHY %u domain %u; new enumeration required",
               n, gResumeReady ? "ready" : "failed", powered, restored.rptInit, restored.phyInit, domain);
-    // The wake rebuilt the gadget (takeover: fresh trace budgets), so the controller recovery's test hook is armed here.
-    if (gResumeReady && gArgs.wedgeSim == n) {
-      gWedgeSimAtMs = nowNs() / 1000000 + 5000;
-      gHal.note("wake %u: sm8750-usb-wedge-sim=%u: the gadget is marked wedged in 5 s (the controller recovery's test hook)", n,
-                gArgs.wedgeSim);
-    }
     IOLockLock(gSleepLock);
   }
   const bool usable = gResumeReady && gSleep.coreUsable();
@@ -2065,7 +1927,7 @@ bool sleepStep()
   return usable;
 }
 
-// Before the takeover: a system sleep that came first (sm8750-usb-delay) is waited out.
+// Before the takeover: a system sleep that came first is waited out.
 void waitAwake()
 {
   IOLockLock(gSleepLock);
@@ -2178,12 +2040,11 @@ bool handoffRelease()
   return true;
 }
 
-// A takeover that failed: more cold starts (sm8750-usb-cold=1|auto), kRetryMs apart, while the boot's budget (kColdTries) lasts. True
-// once one went through.
+// A takeover that failed: more cold starts, kRetryMs apart, while the boot's budget (kColdTries) lasts. True once one went through.
 bool takeoverRetry(bool coldStart, bool prepared = false)
 {
-  bool ok = takeover(coldStart, false, prepared);
-  while (!ok && gArgs.cold != cold::Mode::inherited && gWatch.colds < cold::kColdTries) {
+  bool ok = takeover(coldStart, prepared);
+  while (!ok && gWatch.colds < cold::kColdTries) {
     note("takeover failed: a cold start in %u ms (cold start %u of at most %u this boot)", cold::kRetryMs, gWatch.colds + 1, cold::kColdTries);
     IOSleep(cold::kRetryMs);
     waitAwake();
@@ -2235,18 +2096,18 @@ void handoffPark()
 }
 
 // The link watch's or the monitor's cold start, on the USB thread between passes (awake, not lent): the device controller stopped (a
-// host sees a detach), the test hook if asked, the state read and reported, the cold start and the takeover. False: no takeover went
-// through (the caller stops touching the core).
-bool coldRestart(uint32_t sim, const char *why)
+// host sees a detach), the state read and reported, the cold start and the takeover. False: no takeover went through (the caller
+// stops touching the core).
+bool coldRestart(const char *why)
 {
-  note("cold restart (%s): the device controller stopped, then%s the cold start and the takeover", why, sim ? " the test hook," : "");
+  note("cold restart (%s): the device controller stopped, then the cold start and the takeover", why);
   lineOff();
   if (glueClocked()) gGadget.halt(100);
   if (gLines[kPortConsole] & 1) consoleClosed();   // the next session resumes behind what had not reached the Mac
   IOLockLock(gLock);
   for (uint16_t &line : gLines) line = 0;   // every port closed: the Mac opens them again after it enumerates
   IOLockUnlock(gLock);
-  (void)coldDecide(sim);
+  (void)coldDecide();
   const bool ok = takeoverRetry(true);
   gWatch.restarted(nowNs() / 1000000);
   return ok;
@@ -2279,30 +2140,20 @@ bool wedgeRecover()
   return true;
 }
 
-// The monitor's ask, once its reply had time to go out (0.5 s). True with the mask when it is due.
-bool coldAskDue(uint64_t nowMs, uint32_t *sim)
+// The monitor's ask, once its reply had time to go out (0.5 s).
+bool coldAskDue(uint64_t nowMs)
 {
-  const uint32_t ask = __atomic_load_n(&gColdAsk, __ATOMIC_ACQUIRE);
-  if (!(ask & 0x80000000u) || nowMs < gColdAskAtMs) return false;
+  if (!__atomic_load_n(&gColdAsk, __ATOMIC_ACQUIRE) || nowMs < gColdAskAtMs) return false;
   __atomic_store_n(&gColdAsk, 0u, __ATOMIC_RELEASE);
-  *sim = ask & cold::kSimAll;
   return true;
 }
 
 void usbThread(void *prepared, wait_result_t)
 {
   if (gArgs.handoff) handoffSet(kHoStarting);
-  if (gArgs.delay) {
-    note("waiting %u s (sm8750-usb-delay)", gArgs.delay);
-    for (uint32_t s = 0; s < gArgs.delay; ++s) {   // the log cursor follows the writer meanwhile (a step < cap - 64 KiB a sync)
-      IOSleep(1000);
-      logSync();
-    }
-  }
   waitAwake();
-  // The inherited state read (after the test hook, sm8750-usb-cold-sim) and the decision (sm8750-usb-cold), then the takeover.
-  const bool finishPrepared = prepared && !gArgs.coldSim;
-  if (!takeoverRetry(finishPrepared || coldDecide(gArgs.coldSim), finishPrepared)) {
+  // The inherited state read and the decision, then the takeover.
+  if (!takeoverRetry(prepared || coldDecide(), prepared != nullptr)) {
     if (!gArgs.handoff) {
       note("takeover failed; the controller is left as it is. Rebuild the RAM image without sm8750-usb to drop this driver.");
       return;
@@ -2313,13 +2164,9 @@ void usbThread(void *prepared, wait_result_t)
   }
   if (gArgs.handoff) handoffSet(kHoDevice);
   gRunning = true;
-  if (gArgs.cold == cold::Mode::inherited || !gArgs.coldWait) {
-    gHal.note("cold: no link watch (%s)", gArgs.cold == cold::Mode::inherited ? "sm8750-usb-cold=0" : "sm8750-usb-cold-wait=0");
-  } else {
-    gWatch.arm(gArgs.coldWait * 1000, nowNs() / 1000000);
-    gHal.note("cold: link watch: no bus reset within %u s of a computer or a charger on the port: a cold start (the wait doubles; at most "
-              "%u cold starts this boot, %u so far)", gArgs.coldWait, cold::kColdTries, gWatch.colds);
-  }
+  gWatch.arm(cold::kWatchDefaultS * 1000, nowNs() / 1000000);
+  gHal.note("cold: link watch: no bus reset within %u s of a computer or a charger on the port: a cold start (the wait doubles; at most "
+            "%u cold starts this boot, %u so far)", cold::kWatchDefaultS, cold::kColdTries, gWatch.colds);
   uint64_t lastReport = nowNs();
   sm8750irq::WakeStats wakes = sm8750irq::wakeStats(sm8750irq::wakeLogMs());
   uint32_t taken = 0;
@@ -2331,14 +2178,13 @@ void usbThread(void *prepared, wait_result_t)
       continue;
     }
     // First the override, as the link watch counts from it.
-    // The monitor's `usb cold` and the link watch (sm8750-usb-cold=1|auto): a cold start, only while awake. A host seen once ends the
+    // The monitor's `usb cold` and the link watch: a cold start, only while awake. A host seen once ends the
     // watch for the boot; a cold start that does not go through leaves the core alone from then on (parked, as a failed takeover).
     if (gSleep.state() == SleepState::awake) {
       gGadget.followPort();
       const uint64_t ms = nowNs() / 1000000;
-      uint32_t sim = 0;
       const char *why = nullptr;
-      if (coldAskDue(ms, &sim)) {
+      if (coldAskDue(ms)) {
         why = "asked on the console";
       } else if (gWatch.armed) {
         const cold::WatchDo d = gWatch.step(ms, gGadget.stats.resets != 0 || gGadget.stats.connects != 0, gGadget.session());
@@ -2349,7 +2195,7 @@ void usbThread(void *prepared, wait_result_t)
           gHal.note("cold: link watch: a host reset the device: the watch ends (%u cold starts this boot)", gWatch.colds);
       }
       if (why) {
-        const bool ok = coldRestart(sim, why);
+        const bool ok = coldRestart(why);
         lastReport = nowNs();
         if (!ok) {
           gRunning = false;
@@ -2385,15 +2231,9 @@ void usbThread(void *prepared, wait_result_t)
     const bool logAgain = logPump();
     gGadget.pump();
     gGadget.tick();
-    if (gSleep.state() == SleepState::awake) {   // the controller recovery (USB-WEDGE.md) and its test hook
-      if (gWedgeSimAtMs && nowNs() / 1000000 >= gWedgeSimAtMs) {
-        gWedgeSimAtMs = 0;
-        gGadget.markWedged("simulated: sm8750-usb-wedge-sim, as a timed-out endpoint command", gArgs.wedgeSim);
-      }
-      if (gGadget.wedged() && wedgeRecover()) {
-        lastReport = nowNs();
-        continue;
-      }
+    if (gSleep.state() == SleepState::awake && gGadget.wedged() && wedgeRecover()) {   // the controller recovery (USB-WEDGE.md)
+      lastReport = nowNs();
+      continue;
     }
     if (gWedgeRow && gGadget.configured()) {
       gHal.note("wedge: the Mac configured the device again after recovery %u (%u this boot): the count starts over", gWedgeTotal,
@@ -2428,7 +2268,6 @@ void usbThread(void *prepared, wait_result_t)
     if (logAgain) due.add(now + 1);
     if (const uint64_t tick = gGadget.tickDueUs()) due.add(tick / 1000 + 1);
     due.add(gWatch.dueMs());
-    due.add(gWedgeSimAtMs);
     if (__atomic_load_n(&gColdAsk, __ATOMIC_ACQUIRE)) due.add(gColdAskAtMs);
     taken = __atomic_load_n(&gIrqTaken, __ATOMIC_ACQUIRE);
     gHal.wr(dwc3::GEVNTSIZ, Layout::kEventBytes);   // unmask: events already pending raise the line at once
@@ -2611,11 +2450,11 @@ void hidThread(void *, wait_result_t)
       else hidReply("err hid");
     }
     const uint64_t now = nowNs();
-    if ((keys || consumer || buttons) && now - last > uint64_t(gArgs.hidHold) * 1000000ull) {
+    if ((keys || consumer || buttons) && now - last > uint64_t(kHidHoldMs) * 1000000ull) {
       hidReleaseAll();
       keys = consumer = buttons = false;
       ++gHid.autoReleases;
-      hidCounts("held past sm8750-usb-hid-hold, released");
+      hidCounts("held for 3 s without a command, released");
     }
     if (gHid.commands != reportedCommands && now - reported > 10000000000ull) {   // counts only, at most every 10 s
       reported = now;
@@ -2762,20 +2601,15 @@ bool usbcPublished(void *, void *, IOService *, IONotifier *)
 bool Sm8750Dwc3::start(IOService *provider)
 {
   if (!IOService::start(provider)) return false;
-  note("start: sm8750-usb=%u phy=%u smmu=%u utmi=%u delay=%u shell=%u hid=%u net=%u (DWC3 %#llx, SMMU stream %#x)", gArgs.level, gArgs.phy,
-       gArgs.smmu, gArgs.utmi, gArgs.delay, gArgs.shell, gArgs.hid, gArgs.net, sm8750hw::kDwc3, sm8750hw::kUsbStream);
+  note("start: sm8750-usb=%u smmu=%u shell=%u hid=%u net=%u (DWC3 %#llx, SMMU stream %#x)", gArgs.level, gArgs.smmu, gArgs.shell,
+       gArgs.hid, gArgs.net, sm8750hw::kDwc3, sm8750hw::kUsbStream);
   note("start: controller recovery (USB-WEDGE.md): EP0 left with SET STALL; a command that does not complete -> RUN_STOP off, DCTL.CSFTRST, "
-       "the device side again (at most %u in a row); sm8750-usb-wedge-sim=%u", kWedgeTries, gArgs.wedgeSim);
-  note("start: sm8750-usb-cold=%s%s steps=%#x sim=%#x wait=%u s (the cold start, UsbCold.h: %s)", cold::modeName(gArgs.cold),
-       gArgs.coldKnown ? "" : " (an unknown value: auto)", gArgs.coldSteps, gArgs.coldSim, gArgs.coldWait,
-       gArgs.cold == cold::Mode::inherited ? "never; the inherited state only, as before" : gArgs.cold == cold::Mode::always ? "always" :
-       "when the inherited state is not a running device controller, or no host comes");
-  if (gArgs.coldSim && gArgs.level < 2) note("sm8750-usb-cold-sim needs sm8750-usb=2: no test hook");
+       "the device side again (at most %u in a row)", kWedgeTries);
   if (gArgs.hid && gArgs.level < 2) note("sm8750-usb-hid needs sm8750-usb=2: no HID input");
   if (gArgs.net && gArgs.level < 2) note("sm8750-usb-net needs sm8750-usb=2: no network function");
   setProperty("sm8750-usb", gArgs.level, 32);
   gLock = IOLockAlloc();
-  gSleepLock = IOLockAlloc();   // the sleep guard: QSCRATCH writes (the takeover, a monitor poke) and setPowerState
+  gSleepLock = IOLockAlloc();   // the sleep guard: QSCRATCH writes (the takeover) and setPowerState
   gHandoffLock = IOLockAlloc();
   if (!gLock || !gSleepLock || !gHandoffLock) return false;
   stage(1, "probe: GCC and TCSR (read only)");
@@ -2783,17 +2617,13 @@ bool Sm8750Dwc3::start(IOService *provider)
   if (gCoreClocked) {
     stage(2, "probe: DWC3 core and QSCRATCH (read only)");
     probeCore();
-    if (gArgs.phyread) {
-      IOSleep(20);
-      stage(3, "probe: M31 PHY (read only)");
-      probePhy();
-    }
-  }
-  if (gArgs.spmi) {
     IOSleep(20);
-    stage(4, "probe: eUSB2 repeater over SPMI (read only)");
-    probeRepeater();
+    stage(3, "probe: M31 PHY (read only)");
+    probePhy();
   }
+  IOSleep(20);
+  stage(4, "probe: eUSB2 repeater over SPMI (read only)");
+  probeRepeater();
   logInit();
   if (gArgs.level < 2) {
     if (gArgs.smmu) {
@@ -2804,7 +2634,7 @@ bool Sm8750Dwc3::start(IOService *provider)
     // What the cold start would find (read only; at level 2 the USB thread reads it again before its decision).
     if (coldMap()) {
       ColdHal h;
-      cold::report(h, cold::inspect(h, gArgs.spmi != 0), gArgs.cold, gArgs.spmi != 0);
+      cold::report(h, cold::inspect(h));
     }
     stage(9, "probe done (sm8750-usb=1: nothing written)");
     setProperty("sm8750-usb-stage", uint64_t(uint32_t(sm8750_dwc3_stage)), 32);
@@ -2812,10 +2642,10 @@ bool Sm8750Dwc3::start(IOService *provider)
   }
   // The SMMU write happens here, on the matching thread right after NativeUfs's (piano's other SMMU user), not later from
   // another thread (ShengUfs's note: the stream-match registers were not safe to touch later).
-  const bool prepare = cold::prepareIdentityAtBoot(gCoreClocked, gArgs.smmu, gArgs.cold);
+  const bool prepare = cold::prepareIdentityAtBoot(gCoreClocked, gArgs.smmu);
   if (prepare) {
     ColdHal h;
-    if (!coldMap() || !cold::prepareColdStart(h, gArgs.coldSteps, gColdLast) || !glueClocked()) {
+    if (!coldMap() || !cold::prepareColdStart(h, gColdLast) || !glueClocked()) {
       stage(-6, "shared domain: could not prepare a clocked and stopped USB device");
       return true;
     }

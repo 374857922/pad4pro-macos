@@ -13,7 +13,7 @@ namespace sm8750usb {
 // At most three ports: 0 kernel console, 1 user pipe, 2 input (only with sm8750-usb-hid=1; without it the device has two, exactly
 // as before the input port existed).
 constexpr unsigned kPorts = 3, kPortConsole = 0, kPortPipe = 1, kPortInput = 2;
-// pid.codes test VID/PID (1209:0001, "for private testing"); sm8750-usb-pid=<n> overrides the PID.
+// pid.codes test VID/PID (1209:0001, "for private testing").
 constexpr uint16_t kVendor = 0x1209, kProduct = 0x0001, kRelease = 0x0100;
 // The board's names (ERHAI_USB_*: board.toml [usb.gadget], tools/build-support/drivers.py), so that a host tells two boards
 // apart; no unit serial (docs/drivers/README.md privacy rule). Port p's functions are named by string 4 + p. Strings 7

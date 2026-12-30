@@ -14,7 +14,7 @@
 // - The writer's position is absolute and only moves forward: a step back of at most backLimit() bytes is a late writer, ignored.
 // - A byte is sent only once it has been in the header for kSettleUs, by which time a late writer's copy is done.
 // - A reader overtaken by the writer skips to the oldest retained byte (with a margin from the writer) and counts what was lost.
-// - The port's first open of the boot replays the retained log (or starts from now). A later open resumes where the last session
+// - The port's first open of the boot replays the retained log. A later open resumes where the last session
 //   stopped: the bytes still queued or in flight at its close are sent again, so a few lines may repeat but none is skipped.
 // - While the port is open and its host awake the USB thread syncs at least once a second (its backstop). Otherwise it sleeps, and
 //   the writer may go round any number of times: after kGapUs without a sync every move is forward, and a ring the header calls full
@@ -29,7 +29,6 @@ struct LogCursor {
   static constexpr uint32_t kMaxBack = 64 * 1024;   // a late writer's step back: one console_write at most (a line; 32 KiB once)
   static constexpr uint64_t kSettleUs = 1000;       // a byte is sent this long after the header first covered it
   static constexpr uint64_t kGapUs = 2000000;       // twice the USB thread's backstop: nobody followed the writer
-  enum class Start : uint8_t { replay, now, resume };
 
   uint32_t cap = 0;            // the ring's bytes (0: no ring)
   uint32_t base = 0;           // the ring index of absolute position 0
@@ -100,21 +99,14 @@ struct LogCursor {
   }
   void consume(uint32_t n) { sent += n; }
 
-  // The console port opened. The boot's first session replays the retained log (replay) or starts from now; a later one resumes,
-  // unless everyOpen (sm8750-usb-replay=2: each open replays the retained log, as before 2026-11-12).
-  Start open(bool replay, bool everyOpen = false)
+  // The console port opened. The boot's first session replays the retained log; a later one resumes (true).
+  bool open()
   {
-    Start how;
-    if (!opened || (replay && everyOpen)) {
-      how = replay ? Start::replay : Start::now;
-      sent = replay ? oldest() : written;   // what the ring no longer holds is not this session's loss
-    } else {
-      how = Start::resume;
-      sent = resumeAt;
-    }
+    const bool resumed = opened;
+    sent = resumed ? resumeAt : oldest();   // what the ring no longer holds is not this session's loss
     opened = true;
     ++sessions;
-    return how;
+    return resumed;
   }
   // The console port closed (the host closed it, or a bus reset). unsent: the bytes that had not reached the host (still queued for
   // the port, or in a bulk IN transfer that did not complete); the next session sends them again.

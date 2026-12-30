@@ -7,7 +7,7 @@
 //             desk1's symptom (2026-11-12), reproduced.
 //   the settle: bytes are sent only kSettleUs after the header covered them (a late writer's copy is done by then).
 //   overrun: a reader stalled for more than a ring skips to the oldest retained byte, counts the loss, and goes on in order.
-//   sessions: the first open replays the retained log (or starts from now), a close remembers what had not reached the host, a
+//   sessions: the first open replays the retained log, a close remembers what had not reached the host, a
 //             reopen resumes there (once), the monitor's `log` and `live on`.
 //   small rings: the step-back limit scales with the ring.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. log_cursor_host.cpp -o /tmp/log_cursor_host && /tmp/log_cursor_host
@@ -151,7 +151,7 @@ static void testRace()
     r.write(1000);
     uint64_t t = 0;
     c.init(cap, r.start, r.size, t);
-    c.open(true);
+    c.open();
     t += 2000;
     c.sync(r.start, r.size, t);
     h.pump(c, r);
@@ -175,7 +175,7 @@ static void testRace()
     Host h;
     uint64_t t = 0;
     c.init(cap, r.start, r.size, t);
-    c.open(true);
+    c.open();
     uint32_t seed = 12345;
     auto rnd = [&]() { return seed = seed * 1103515245u + 12345u, (seed >> 16) & 0x7fff; };
     for (unsigned round = 0; round < 4000; ++round) {
@@ -204,7 +204,7 @@ static void testSettle()
   LogCursor c;
   Host h;
   c.init(r.cap, r.start, r.size, 0);
-  c.open(true);
+  c.open();
   r.write(100);
   c.sync(r.start, r.size, 100);
   CHECK(c.readable() == 0 && c.unsettled());   // covered by the header for 100 us only
@@ -223,7 +223,7 @@ static void testOverrun()
   Host h;
   uint64_t t = 0;
   c.init(cap, r.start, r.size, t);
-  c.open(true);
+  c.open();
   for (unsigned i = 0; i < 100; ++i) {   // 20 KB while the host reads nothing, synced every write
     r.write(200);
     c.sync(r.start, r.size, t += 2000);
@@ -248,7 +248,7 @@ static void testSessions()
     LogCursor c;
     uint64_t t = 0;
     c.init(cap, r.start, r.size, t);
-    CHECK(c.open(true) == LogCursor::Start::replay);
+    CHECK(!c.open());
     Host h;
     c.sync(r.start, r.size, t += 2000);
     h.pump(c, r, 3000);                 // the host took 3000 bytes
@@ -256,43 +256,26 @@ static void testSessions()
     r.write(4000);                      // the log goes on while the port is closed
     c.sync(r.start, r.size, t += 2000);
     c.sync(r.start, r.size, t += 2000);
-    CHECK(c.open(true) == LogCursor::Start::resume && c.sent == 2000);
+    CHECK(c.open() && c.sent == 2000);
     Host h2;
     h2.pump(c, r);
     CHECK(h2.got.size() == 7000 && h2.inOrderFrom(2000) && c.sessions == 2);   // 2000.., not 0..: no second full replay
     c.close(0);
-    CHECK(c.open(true) == LogCursor::Start::resume && c.readable() == 0);      // nothing new: nothing sent again
-  }
-  {   // sm8750-usb-replay=2: every open replays the retained log
-    Ring r(cap);
-    r.write(5000);
-    LogCursor c;
-    c.init(cap, r.start, r.size, 0);
-    c.open(true, true);
-    c.sent = 4000;
-    c.close(0);
-    CHECK(c.open(true, true) == LogCursor::Start::replay && c.sent == 0);
-  }
-  {   // sm8750-usb-replay=0: the first session starts from now
-    Ring r(cap);
-    r.write(5000);
-    LogCursor c;
-    c.init(cap, r.start, r.size, 0);
-    CHECK(c.open(false) == LogCursor::Start::now && c.sent == 5000);
+    CHECK(c.open() && c.readable() == 0);      // nothing new: nothing sent again
   }
   {   // a reopen after more than a ring: the oldest retained byte, the loss counted
     Ring r(cap);
     LogCursor c;
     uint64_t t = 0;
     c.init(cap, r.start, r.size, t);
-    c.open(true);
+    c.open();
     c.close(0);
     for (unsigned i = 0; i < 40; ++i) {
       r.write(2000);
       c.sync(r.start, r.size, t += 2000);
     }
     c.sync(r.start, r.size, t += 2000);
-    c.open(true);
+    c.open();
     Host h;
     h.pump(c, r);
     CHECK(c.lost > 0 && h.inOrderFrom(r.total - (cap - c.margin())));
@@ -302,11 +285,11 @@ static void testSessions()
     r.write(3000);
     LogCursor c;
     c.init(cap, r.start, r.size, 0);
-    c.open(false);
-    c.rewind(true);
-    CHECK(c.sent == 0);
+    c.open();
     c.rewind(false);
     CHECK(c.sent == 3000);
+    c.rewind(true);
+    CHECK(c.sent == 0);
   }
   {   // the ring already wrapped at init (a long boot before the probe): positions still line up with the ring
     Ring r(cap);
@@ -314,7 +297,7 @@ static void testSessions()
     LogCursor c;
     uint64_t t = 0;
     c.init(cap, r.start, r.size, t);
-    c.open(true);
+    c.open();
     r.write(100);
     c.sync(r.start, r.size, t += 2000);
     c.sync(r.start, r.size, t += 2000);
@@ -339,7 +322,7 @@ static void testGap()
     for (unsigned i = 0; i < 52; ++i) r.write(1000);
     c.sync(r.start, r.size, t += kSleep);
     CHECK(c.written == 54000 && c.backSteps == 0);
-    c.open(true);
+    c.open();
     c.sync(r.start, r.size, t += 1500);
     Host h;
     h.pump(c, r);
@@ -353,7 +336,7 @@ static void testGap()
     c.init(cap, r.start, r.size, t);
     for (unsigned i = 0; i < 200; ++i) r.write(1000);
     c.sync(r.start, r.size, t += kSleep);
-    c.open(true);
+    c.open();
     c.sync(r.start, r.size, t += 1500);
     Host h;
     h.pump(c, r);
@@ -365,7 +348,8 @@ static void testGap()
     LogCursor c;
     uint64_t t = 0;
     c.init(cap, r.start, r.size, t);
-    c.open(false);
+    c.open();
+    c.rewind(false);
     for (unsigned i = 0; i < 64; ++i) r.write(1000);
     c.sync(r.start, r.size, t += kSleep);
     c.sync(r.start, r.size, t += 1500);
@@ -405,6 +389,6 @@ int main()
     return 1;
   }
   std::printf("log_cursor_host: the writers' race (the old reader's lap reproduced; the new one once and in order), the settle, an "
-              "overrun, sessions (replay, resume once, from now, the monitor), a log nobody followed, small rings: all passed\n");
+              "overrun, sessions (replay, resume once, the monitor), a log nobody followed, small rings: all passed\n");
   return 0;
 }
