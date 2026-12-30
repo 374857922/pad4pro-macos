@@ -103,7 +103,7 @@ struct Budget {
   }
 };
 
-// The open sessions (iris core->instances), each with an ID no other session had this boot.
+// The open sessions (iris core->instances), each with an ID of its own. The IDs count up and start over after 0xffff.
 struct Sessions {
   enum Phase : uint8_t { Idle, Reserved, Running, Closing, Poisoned };
   struct Entry {
@@ -112,12 +112,20 @@ struct Sessions {
   };
   Entry entries[kMaxSessions];
   uint32_t serial = 0;
+  bool held(uint32_t s) const
+  {
+    for (const auto &e : entries)
+      if (e.id == s) return true;
+    return false;
+  }
   int acquire(uint32_t *s)
   {
     if (!s) return -22;
     for (auto &e : entries)
-      if (e.phase == Idle && serial < 0xffff) {
-        e.id = 0x56360000u | ++serial;
+      if (e.phase == Idle) {
+        do serial = serial % 0xffffu + 1u;
+        while (held(0x56360000u | serial));
+        e.id = 0x56360000u | serial;
         e.phase = Reserved;
         *s = e.id;
         return 0;
