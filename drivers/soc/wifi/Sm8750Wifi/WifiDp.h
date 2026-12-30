@@ -156,7 +156,7 @@ struct Dp {
   uint32_t freeTx = 0;             // index of first free TX cookie, kDpTxBuffers ends the list
   HttRx *rx = nullptr;             // the refill ring the receive buffers go back into
   bool planned = false, programmed = false, txReady = false, rxInContinuation = false;
-  DpAmsdu rxAmsdu;                 // REO2SW1's: it can span polls
+  DpAmsdu rxAmsdu, relAmsdu;       // REO2SW1's and WBM2SW3's: they can span polls
   uint8_t bssid[6] = {};           // the station's access point, for the group frames' counts
   uint32_t vdevId = 0, pdevId = 0, bank = 0, tclMetadata = 0, searchIndex = 0, cacheSet = 0, tid = 0;
   uint32_t writes = 0;
@@ -424,7 +424,7 @@ inline void dpProgramBlocks(Dp &dp, const ChipIo &io, uint64_t msiAddress, uint3
                 completed = {msiAddress, kMsiVectorDp, kDpTxIrqEntries, kDpTxIrqUs},
                 refused = {msiAddress, kMsiVectorDp, 1, kDpErrIrqUs};
   dp.rxInContinuation = false;
-  dp.rxAmsdu = {};
+  dp.rxAmsdu = dp.relAmsdu = {};
   for (uint32_t block = 0; block < kDpBlocks; ++block) {
     if (block > lastBlock) return;
     trace(block);
@@ -514,7 +514,7 @@ inline void dpTxStop(Dp &dp)
 {
   dp.txReady = false;
   dp.rxInContinuation = false;
-  dp.rxAmsdu = {};
+  dp.rxAmsdu = dp.relAmsdu = {};
 }
 
 // The receive DMA's ring selection for radio buffer ring `radio` (0, 1): what this chip's host sends for each of them — data
@@ -941,7 +941,7 @@ inline void dpAwdlRx(Dp &dp, bool on)
     dp.rx->errDstOwnedByDp = on;
     // Fail-closed across dpPollEx <-> dpPoll transitions so a sub0 rejected by dpAllowEn0Frame at a budget boundary cannot
     // leak sub1 into unfiltered dpPoll on the next turn (and vice versa).
-    dp.rxAmsdu = {};
+    dp.rxAmsdu = dp.relAmsdu = {};
   }
 }
 
@@ -1285,6 +1285,8 @@ inline uint32_t poll(Dp &dp, const ChipIo &io, Deliver &deliver, DeliverEx &deli
         else ++dp.st.relUnicast;
       }
       if (dp.st.relRecorded < kDpRelRecords) dp.st.rel[dp.st.relRecorded++] = rec;
+      const bool awdl = Awdl && ours && allowNonEth && rec.source == kDpRelSrcRxdma && rec.rxdmaPush <= 1u && rx->refillVa[cookie];
+      if (!awdl) dp.relAmsdu = {};
       // The reorder unit releases a frame for which it has no queue (push reason 0, error 0: the queue descriptor's address is
       // zero) — this chip's group-addressed frames when they are not routed to the non-QoS queue (boot 10g: every ARP and
       // IPv4 broadcast of the access point came this way, decrypted, with no error bit). This chip's host passes such a frame
@@ -1294,15 +1296,14 @@ inline uint32_t poll(Dp &dp, const ChipIo &io, Deliver &deliver, DeliverEx &deli
         const uint32_t info5 = get16(va + kRxDescInfo5);
         DpAmsdu alone;
         if (en0(va, (info5 & kRxDescFirstMsdu) != 0, (info5 & kRxDescLastMsdu) != 0, false, false, alone)) ++dp.st.relDelivered;
-      } else if (Awdl && ours && allowNonEth && rec.source == kDpRelSrcRxdma && rec.rxdmaPush <= 1u && rx->refillVa[cookie]) {
+      } else if (awdl) {
         // On the AWDL device a peer's data frame (address 2 not the BSSID) is released by the receive DMA with push reason 0
-        // (error detected) or 1 (routing), never 2 (flush): a single-buffer one goes to AWDL only.
+        // (error detected) or 1 (routing), never 2 (flush): its single-buffer MSDUs go to AWDL only. An A-MSDU's come one after
+        // the other, each with its own entry (ath12k wifi7/dp_rx.c:1955-2064).
         const uint8_t *va = rx->refillVa[cookie];
         const uint32_t info5 = get16(va + kRxDescInfo5);
-        const bool isFirst = (info5 & kRxDescFirstMsdu) != 0;
-        const bool isLast = (info5 & kRxDescLastMsdu) != 0;
-        DpAmsdu alone;
-        deliverOther(va, isFirst, isLast, !isFirst && !isLast, true, false, alone, deliverEx);
+        deliverOther(va, (info5 & kRxDescFirstMsdu) != 0, (info5 & kRxDescLastMsdu) != 0,
+                     (get32(e + kDpRelInfo3At) & kDpRelContinuation) != 0, true, false, dp.relAmsdu, deliverEx);
       }
       if (ours && httRefillReturn(*rx, cookie, rx->refillBus[cookie]))
         ++dp.st.relRecycled;

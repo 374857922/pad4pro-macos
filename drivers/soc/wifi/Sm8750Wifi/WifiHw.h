@@ -1122,6 +1122,8 @@ constexpr uint32_t kDpTclMetaVdevType = 1, kDpTclMetaVdevShift = 3, kDpTclMetaPd
 // TQM's reason in 16:13 of info0.
 constexpr uint32_t kDpRelSrcMask = 0x7, kDpRelSrcTqm = 0, kDpRelSrcRxdma = 1, kDpRelSrcReo = 2, kDpRelSrcFw = 3,
                    kDpRelSrcSw = 4;
+// Receive entries, one a buffer: info3 (word 5) bit 2, the MSDU goes on in the next buffer (ath12k wifi7/hal_desc.h:1720).
+constexpr uint32_t kDpRelInfo3At = 20, kDpRelContinuation = 1u << 2;
 constexpr uint32_t kDpRelBmActShift = 3, kDpRelBmActPutInIdle = 0;
 constexpr uint32_t kDpRelDescTypeShift = 6, kDpRelDescTypeMsduLink = 1;
 constexpr uint32_t kDpTqmReasonShift = 13, kDpTqmReasonMask = 0xf;

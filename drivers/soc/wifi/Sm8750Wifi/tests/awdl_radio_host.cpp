@@ -334,13 +334,14 @@ static void testAwdlRx()
 
   // WBM2SW3 RXDMA AWDL RX delivery, en0 isolation, error-bit rejection, and flush rejection.
   {
-    auto pushRel = [&](uint32_t c, uint32_t info0) {
-      const uint32_t slot = dp.rel3.ours;
+    auto pushRel = [&](uint32_t c, uint32_t info0, uint32_t info3 = 0u) {
+      const uint32_t slot = dpdetail::slotOf(dp.rel3, *dp.rel3.theirs);
       uint8_t *e = dp.rel3.va + slot * dp.rel3.words * 4;
       std::memset(e, 0, dp.rel3.words * 4);
       put32(e + 0, uint32_t(rx.refillBus[c] & 0xffffffffu));
       put32(e + 4, uint32_t((rx.refillBus[c] >> 32) & 0xffu) | (c << 12));
       put32(e + 8, info0);
+      put32(e + kDpRelInfo3At, info3);
       *dp.rel3.theirs = ((slot + 1u) % dp.rel3.entries) * dp.rel3.words;
     };
     auto prepRxBuf = [&](uint32_t c, uint32_t info13, uint16_t info5) {
@@ -387,9 +388,9 @@ static void testAwdlRx()
       assert(seenOther == 0u);
     }
 
-    // (d) Continuation buffer (!first && !last) on WBM2SW3 MUST be rejected.
+    // (d) A buffer whose MSDU goes on in the next one MUST be rejected.
     prepRxBuf(12u, 0u, 0u);
-    pushRel(12u, kDpRelSrcRxdma | (0u << 17));
+    pushRel(12u, kDpRelSrcRxdma | (0u << 17), kDpRelContinuation);
     seenOther = 0;
     dpPollEx(
         dp, io, [&](DpRxKind, const DpRxMeta &, const uint8_t *, uint32_t) { ++seenOther; }, true);
@@ -790,6 +791,48 @@ static void testAwdlRx()
           pushReo(89u, kDpMsduLast);
           assert(dpPollEx(dp, io, receive, true) == 3u && delivered == 5u && dp.rxAmsdu.owner == kDpAmsduNone);
         }
+      }
+
+      // The receive DMA's releases: an A-MSDU's middle MSDU is no continuation, and the turn may end between two of them.
+      {
+        std::vector<uint8_t> got;
+        auto receive = [&](DpRxKind kind, const DpRxMeta &meta, const uint8_t *frame, uint32_t len) {
+          assert(kind == kDpRxOther && !meta.fromErrDst);
+          awdlForEachRxData(meta, frame, len, filter, [&](const AwdlRxData &view) {
+            assert(meta.peerId == 7u && view.payloadLen == 1u);
+            got.push_back(view.payload[0]);
+          });
+        };
+        auto release = [&](uint32_t c, bool first, bool last, uint32_t info3 = 0u) {
+          prepAwdlSub(c, first, last, uint8_t(c));
+          pushRel(c, kDpRelSrcRxdma, info3);
+        };
+        release(64u, true, false);
+        assert(dpPollEx(dp, io, receive, true) == 1u && dp.relAmsdu.owner == kDpAmsduAwdl);
+        release(65u, false, false);
+        release(66u, false, true);
+        release(67u, false, true);   // after the last one: an orphan
+        assert(dpPollEx(dp, io, receive, true) == 3u && got == std::vector<uint8_t>({64u, 65u, 66u}));
+
+        // A split MSDU, another unit's release or a flush between two of them ends it, and so does the end of AWDL's receive.
+        got.clear();
+        release(68u, true, false);
+        release(69u, false, false, kDpRelContinuation);
+        release(70u, false, true);
+        assert(dpPollEx(dp, io, receive, true) == 3u && got == std::vector<uint8_t>({68u}));
+        for (uint32_t between : {kDpRelSrcReo | (1u << 24), kDpRelSrcRxdma | (2u << 17)}) {
+          got.clear();
+          release(71u, true, false);
+          prepAwdlSub(72u, false, false, 72u);
+          pushRel(72u, between);
+          release(73u, false, true);
+          assert(dpPollEx(dp, io, receive, true) == 3u && got == std::vector<uint8_t>({71u}));
+        }
+        release(74u, true, false);
+        assert(dpPollEx(dp, io, receive, true) == 1u && dp.relAmsdu.owner == kDpAmsduAwdl);
+        dpAwdlRx(dp, false);
+        assert(dp.relAmsdu.owner == kDpAmsduNone);
+        dpAwdlRx(dp, true);
       }
 
       // An A-MSDU does not go on under another owner: no en0 MSDU after AWDL's first one, and none of AWDL's after en0's.
