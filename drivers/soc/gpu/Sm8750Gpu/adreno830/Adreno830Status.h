@@ -7,18 +7,18 @@
 
 /* The A830 status block (ARCHITECTURE 8.2): a fixed-layout global the driver only stores into. Nothing here logs or
  * formats on a hot path: the stages write fields, adreno830_status_publish() lays the overlay rows out when a stage
- * starts, ends, stops or fails (and the DCVS thread once a second), and hands them to the boot overlay (BootProgress)
+ * starts, ends or fails (and the DCVS thread once a second), and hands them to the boot overlay (BootProgress)
  * and the registry property only when their text changed. */
 enum A830Stage : uint8_t {A830SInputs,A830SPower,A830SSecureCx,A830SSmmu,A830SFirmware,A830SGmu,
                           A830SCp,A830SZap,A830SFence,A830SMetal,A830SDcvs,A830StageCount,A830SRunning=15};
-enum A830State : uint8_t {A830Idle,A830Busy,A830Done,A830Failed,A830Stopped,A830Lost,A830Recovering,A830Slumber};
+enum A830State : uint8_t {A830Idle,A830Busy,A830Done,A830Failed,A830Lost=5,A830Recovering,A830Slumber};
 /* Reason codes (ARCHITECTURE 8.3), shown as r<n>. */
 enum A830Reason : uint16_t {
     A830ReasonNone,A830ReasonArgument,A830ReasonFirmware,A830ReasonSocInfo,A830ReasonCmdDb,A830ReasonTimeout,
     A830ReasonUnexpectedState,A830ReasonReadback,A830ReasonSmc,A830ReasonRpmh,A830ReasonSmmuRoute,A830ReasonSmmuFault,
     A830ReasonNoMemory,A830ReasonGmuNmi,A830ReasonGmuFault,A830ReasonHfiStatus,A830ReasonF2hError,A830ReasonCpFault,
-    A830ReasonHang,A830ReasonIrqWiring,A830ReasonPublish,A830ReasonStopped,
-    A830ReasonGmuHostResource,   /* 22: the GMU asked for a host resource (F2H MEM_ALLOC / CNTR_REGISTER), unsupported in RB mode */
+    A830ReasonHang,A830ReasonIrqWiring,A830ReasonPublish,
+    A830ReasonGmuHostResource=22,   /* 22: the GMU asked for a host resource (F2H MEM_ALLOC / CNTR_REGISTER), unsupported in RB mode */
     A830ReasonIrqStorm,          /* 23: an interrupt was turned off by the storm guard (run-time event, see irq_off) */
     A830ReasonUnsupported,       /* 24: a boot argument asks for what this build does not have (pagani-gpu-hwsched=1) */
     A830ReasonCount
@@ -156,7 +156,6 @@ void adreno830_status_reset(void);
 void adreno830_status_begin(uint8_t stage);
 void adreno830_status_step(uint16_t step);                        /* store only; no publish */
 void adreno830_status_end(uint8_t stage,uint32_t elapsed_us);
-void adreno830_status_stop(uint8_t stage,uint16_t reason);        /* A830ReasonStopped for pagani-gpu-stop */
 void adreno830_status_fail(uint8_t stage,uint16_t step,uint16_t reason,IOReturn ior,uint64_t reg,uint64_t value,uint64_t expect);
 /* Run time (thread context only: they publish). Running: S10 done ("GPU RUN ..."). Lost: a global device loss of
  * ARCHITECTURE 4.13.4 ("GPU LOST S<s>.<step> ..."; faults is counted by the caller). Recovering: a recovery re-runs stage

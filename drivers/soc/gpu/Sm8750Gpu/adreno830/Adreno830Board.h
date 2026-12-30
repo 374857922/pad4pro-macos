@@ -27,7 +27,7 @@ struct Adreno830Firmware {const uint8_t *bytes;uint64_t length;uint8_t sha256[32
 /* Boot-argument knobs (ARCHITECTURE 3.6), in this order. Adreno830ParseKnobs sets bit (1 << index) of Adreno830Board::flags
  * for every knob given on the command line, so a stage can tell a default from an explicit value (perf, ddr). */
 enum Adreno830Knob : uint32_t {
-    Adreno830KnobStop,Adreno830KnobStatus,Adreno830KnobAsync,Adreno830KnobRails,Adreno830KnobDdrBoot,Adreno830KnobDdrFloor,
+    Adreno830KnobStatus,Adreno830KnobAsync,Adreno830KnobRails,Adreno830KnobDdrBoot,Adreno830KnobDdrFloor,
     Adreno830KnobActlr,Adreno830KnobDcvs,Adreno830KnobDcvsMin,Adreno830KnobPerf,
     Adreno830KnobSpeedbin,Adreno830KnobAcd,Adreno830KnobHfi,Adreno830KnobDiag,Adreno830KnobQmp,
     /* M13 single-variable switches the design leaves unnamed (IMPLEMENTATION_PLAN M13 c, e, f; ARCHITECTURE 4.4.2, 4.17):
@@ -44,10 +44,6 @@ enum Adreno830Knob : uint32_t {
     Adreno830KnobScreenOff,Adreno830KnobCount
 };
 static_assert(uint32_t(Adreno830KnobCount)<=32,"Adreno830Board::flags: a bit per knob");
-enum : uint32_t {
-    Adreno830StopNever=0xffffffff,   /* knobs.stop when pagani-gpu-stop is absent */
-};
-
 struct Adreno830Board {
     uint32_t magic,version;
     Adreno830Window gpu,rscc,cx_dbgc,cx_misc,gmu,gmu_ao,gpucc,gcc,smmu,cmd_db,smem,zap,qfprom,rsc_drv2,
@@ -71,7 +67,7 @@ struct Adreno830Board {
     uint32_t ubwc_mode,highest_bank_bit,min_access_length;
     Adreno830Firmware gmu_fw,sqe_fw,aqe_fw,zap_fw;
     uint32_t flags;                                  /* Adreno830Knob bits: boot arguments given */
-    struct Adreno830Knobs {uint32_t stop,status,async,rails,ddr_boot,ddr_floor,actlr,
+    struct Adreno830Knobs {uint32_t status,async,rails,ddr_boot,ddr_floor,actlr,
                            dcvs,dcvs_min_mhz,perf,speedbin,acd,hfi,diag,
                            qmp,
                            slumber,ifpc,ahbto,          /* slumber 0 off, 1 P1 full, 2 P1 keeping CX; ifpc 0/1 (P2); ahbto 0/1 */
@@ -84,7 +80,6 @@ static_assert(sizeof(Adreno830Board::Adreno830Knobs)==Adreno830KnobCount*sizeof(
 /* Boot-argument names and fields, in Adreno830Knob order. "pagani-gpu" itself is the board's master switch, not a knob. */
 using Adreno830KnobField=uint32_t Adreno830Board::Adreno830Knobs::*;
 inline constexpr struct {const char *name;Adreno830KnobField field;} Adreno830KnobTable[Adreno830KnobCount]={
-    {"pagani-gpu-stop",&Adreno830Board::Adreno830Knobs::stop},
     {"pagani-gpu-status",&Adreno830Board::Adreno830Knobs::status},
     {"pagani-gpu-async",&Adreno830Board::Adreno830Knobs::async},
     {"pagani-gpu-rails",&Adreno830Board::Adreno830Knobs::rails},
@@ -112,7 +107,7 @@ inline constexpr struct {const char *name;Adreno830KnobField field;} Adreno830Kn
 static inline void Adreno830KnobDefaults(Adreno830Board::Adreno830Knobs *knobs)
 {
     *knobs={};
-    knobs->stop=Adreno830StopNever;knobs->status=1;knobs->rails=1;knobs->ddr_boot=11;knobs->ddr_floor=11;knobs->actlr=0x303;
+    knobs->status=1;knobs->rails=1;knobs->ddr_boot=11;knobs->ddr_floor=11;knobs->actlr=0x303;
     knobs->dcvs=1;knobs->dcvs_min_mhz=160;knobs->perf=2;
     knobs->hwsched=0;
 }
@@ -137,8 +132,8 @@ static inline void Adreno830ParseKnobs(Adreno830Board *board,bool (*get)(void *c
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Synchronous bring-up of the stages S0..S10 (ARCHITECTURE 3.4); returns once the GPU runs, a stage failed, or the stage
- * selected by pagani-gpu-stop succeeded. Called once per boot; a second call is refused with kIOReturnBusy. */
+/* Synchronous bring-up of the stages S0..S10 (ARCHITECTURE 3.4); returns once the GPU runs or a stage failed.
+ * Called once per boot; a second call is refused with kIOReturnBusy. */
 IOReturn adreno830_start(const Adreno830Board *board);
 #ifdef __cplusplus
 }

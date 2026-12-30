@@ -27,8 +27,8 @@ generated device-tree constants and the embedded gen80000 firmware, parses the `
 | S9 | `METAL` | `GpuPublish`: the device starts and the service programs open appears |
 | S10 | `DCVS` | power state machine, recovery and the DCVS service thread (`pagani-gpu-dcvs=0`: one fixed vote) |
 
-A failure stops at its stage with step, reason code, IOReturn and register (no retry but the S5 cold boot, no publication);
-`pagani-gpu-stop=N` stops after S_N. The status block `adreno830_status` (`Adreno830Status.h`, ARCHITECTURE 8) is written
+A failure stops at its stage with step, reason code, IOReturn and register (no retry but the S5 cold boot, no publication).
+The status block `adreno830_status` (`Adreno830Status.h`, ARCHITECTURE 8) is written
 by the stages and modules, laid out as overlay rows (BootProgress, text rows 10-13; `pagani-gpu-status=0..2`) and, after
 S9, the registry property `Adreno830Status` of `NativeAdrenoGpuPublished`. After the bring-up the power state machine
 (`A830PowerState`) and the recovery (`A830Recovery`) re-run the stage bodies through the operations the orchestrator binds.

@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Sm8750Gpu's IOKit side (k27 native kext, tooling/k27/kext/Sm8750Gpu.json):
-//  - Sm8750Gpu, matched on the platform expert like Sm8750Dwc3/Sm8750Power: probe() declines unless sm8750-gpu=N is given, so without
-//    the boot argument nothing is mapped, read or published. N=1: the read-only survey (Sm8750GpuSurvey.cpp) around the driver's S0,
-//    which only reads (pins, cmd-db, SMEM, the speed-bin fuse); N=2: the staged bring-up S1..S10 (Adreno830Start.cpp) in polled mode
-//    (no interrupt is attached: the k27 KC has no armcpu_spi_enable/disable, the driver's weak defaults refuse the attach and every
-//    stage takes its polled path), sm8750-gpu-stop=N stopping after S_N. Both run on a
-//    kernel thread of their own, never in matching.
+//  - Sm8750Gpu, matched on the platform expert like Sm8750Dwc3/Sm8750Power: probe() declines without sm8750-gpu=2, and then nothing is
+//    mapped, read or published. The staged bring-up S0..S10 (Adreno830Start.cpp) runs on a kernel thread of its own once the stock
+//    firmware was handed over, never in matching.
 //  - AGXAccelerator: the macOS accelerator, an ordinary IOAccelerator subclass of IOGraphicsFamily. Its personality matches the
 //    NativeAdrenoGpuPublished service the driver's S9 registers (only after S0..S8 passed) and carries MetalPluginName
 //    TurnipMetal / MetalPluginClassName TurnipMetalDevice, the VM's plugin contract; opens go to
@@ -13,8 +10,6 @@
 //    ../UPSTREAM).
 //  - The BootProgress hooks the driver calls (strong definitions; tooling/k27/coalesce-weak.py drops the driver's weak defaults):
 //    status rows and stage results, through a line ring that a logger thread prints (see the ring below).
-//  sm8750-gpu-delay=<s> (default 0): the survey or bring-up thread waits that long first (after the root is up, say), so a hang there
-//  does not also stop the boot.
 //  The GPU's events (recoveries and their snapshot, page faults) are printed as "Sm8750Gpu: gpu ..." through the same ring.
 //  2026-11-11 (docs/drivers/gpu.md "System suspend", "The LLCC island", "Ceiling slots"):
 //  - "sm8750-llcc-island-ready": whether the ADSP's slice of the system cache is reserved;
@@ -85,7 +80,6 @@ extern "C" const Adreno830Board *sm8750_a830_board(void);
 extern "C" int vsnprintf(char *, size_t, const char *, va_list) __attribute__((format(printf, 3, 0)));
 
 namespace {
-uint32_t gLevel;    // sm8750-gpu
 char gRows[Adreno830StatusRows][Adreno830StatusRowBytes];
 
 uint32_t bootArg(const char *name, uint32_t fallback)
@@ -948,11 +942,11 @@ void pmWork(thread_call_param_t, thread_call_param_t)
   if (gService) gService->acknowledgeSetPowerState();
 }
 
-void suspendConfigure(unsigned level)
+void suspendConfigure()
 {
   A830SuspendConfig &c = gSuspendConfig;
   c = A830SuspendConfig{};
-  c.enabled = level >= 2 && bootArg("sm8750-gpu-suspend", 0) == 1;
+  c.enabled = bootArg("sm8750-gpu-suspend", 0) == 1;
   c.eagerWake = bootArg("sm8750-gpu-suspend-wake", 1) != 0;
   const uint32_t bound = bootArg("sm8750-gpu-suspend-wake-ms", 100);
   c.wakeBoundMs = bound < 1 ? 1 : bound > 10000 ? 10000 : bound;
@@ -981,48 +975,26 @@ void suspendJoin()
 namespace {
 void run(void *, wait_result_t)
 {
-  const uint32_t delay = bootArg("sm8750-gpu-delay", 0);
-  if (delay) {
-    sm8750_a830_note("sm8750-gpu-delay=%u: waiting %u s before the %s", delay, delay, gLevel == 1 ? "survey" : "bring-up");
-    IOSleep(delay * 1000);
-  }
   islandStart();
-  const uint32_t defaultMask = gLevel == 1 ? uint32_t(Sm8750GpuSurveyDefault) : 0u;
-  const uint32_t mask = bootArg("sm8750-gpu-survey", defaultMask);
-  if (gLevel == 1) {
-    sm8750_a830_note("sm8750-gpu=1: read-only survey (mask %#x) around the driver's S0; nothing is written, nothing is published", mask);
-    sm8750_a830_survey(mask & Sm8750GpuSurveyInputs);
-    sm8750_a830_note("S0 (board inputs, read only): adreno830_start with sm8750-gpu-stop=0");
-    sm8750_a830_report(sm8750_a830_board_start(1));
-    sm8750_a830_survey(mask & ~uint32_t(Sm8750GpuSurveyInputs));
-    sm8750_a830_note("survey done (sm8750-gpu=1)");
-    return;
-  }
-  sm8750_a830_note("sm8750-gpu=2: staged bring-up S1..S10, polled (sm8750-gpu-stop=%d)", int(bootArg("sm8750-gpu-stop", ~0u)));
-  if (mask) {
-    sm8750_a830_survey(mask);   // sm8750-gpu-survey=<mask>: the read-only survey first
-  }
-  const IOReturn result = sm8750_a830_board_start(2);
+  const IOReturn result = sm8750_a830_board_start();
   sm8750_a830_report(result);
-  sm8750_a830_note("bring-up %s", adreno830_running() ? "done: the GPU runs" : result == kIOReturnSuccess ? "stopped (sm8750-gpu-stop)" : "failed");
+  sm8750_a830_note("bring-up %s", adreno830_running() ? "done: the GPU runs" : "failed");
   if (adreno830_running()) suspendJoin();   // sm8750-gpu-suspend=1: the GPU's part of a system sleep (A830Suspend.h)
   else if (gSuspendConfig.enabled) sm8750_a830_note("gpu suspend: sm8750-gpu-suspend=1 but the GPU does not run: not in the power tree");
   // Where the GPU-side streams go, once S3 programmed the SMMU, and again once the session's Metal clients are up. Only while the GPU
   // stays on: sm8750-gpu-slumber would collapse CX, and an unclocked SMMU read can hang the bus.
   const Adreno830Board *board = sm8750_a830_board();
-  if (result == kIOReturnSuccess && adreno830_status.stage >= A830SSmmu && board && !board->knobs.slumber) {
+  if (adreno830_running() && !board->knobs.slumber) {
     sm8750_a830_smmu_routes("after the bring-up");
-    if (adreno830_running()) {
-      IOSleep(60000);
-      // By now the GPU may sleep (its idle slumber, a system suspend's): read only while it is up, holding it
-      // so (a slumber entry waits for the reader).
-      A830PowerState *power = adreno830_power_state();
-      if (!power || power->accessBegin(false)) {
-        sm8750_a830_smmu_routes("60 s later");
-        if (power) power->accessEnd(false);
-      } else {
-        sm8750_a830_note("SMMU routes (60 s later): skipped, the GPU sleeps (CX may be off: an unclocked SMMU read can hang the bus)");
-      }
+    IOSleep(60000);
+    // By now the GPU may sleep (its idle slumber, a system suspend's): read only while it is up, holding it
+    // so (a slumber entry waits for the reader).
+    A830PowerState *power = adreno830_power_state();
+    if (!power || power->accessBegin(false)) {
+      sm8750_a830_smmu_routes("60 s later");
+      if (power) power->accessEnd(false);
+    } else {
+      sm8750_a830_note("SMMU routes (60 s later): skipped, the GPU sleeps (CX may be off: an unclocked SMMU read can hang the bus)");
     }
   }
 }
@@ -1044,8 +1016,7 @@ OSDefineMetaClassAndStructors(Sm8750Gpu, IOService)
 
 IOService *Sm8750Gpu::probe(IOService *provider, SInt32 *score)
 {
-  gLevel = bootArg("sm8750-gpu", 0);
-  if (!gLevel || !OSDynamicCast(IOPlatformExpertDevice, provider)) return nullptr;
+  if (bootArg("sm8750-gpu", 0) != 2 || !OSDynamicCast(IOPlatformExpertDevice, provider)) return nullptr;
   return IOService::probe(provider, score);
 }
 
@@ -1086,14 +1057,9 @@ bool Sm8750Gpu::start(IOService *provider)
   static bool started;
   if (started) return true;
   started = true;
-  if (gLevel > 2) {
-    sm8750_a830_note("sm8750-gpu=%u: unknown level (1 survey, 2 bring-up); nothing done", gLevel);
-    return true;
-  }
   gLoggerPollMs = bootArg("sm8750-gpu-logger-ms", 0);
   if (gLoggerPollMs > 1000) gLoggerPollMs = 1000;
   nanoseconds_to_absolutetime(10ull * 1000000000ull, &gRowEvery);
-  setProperty("sm8750-gpu", gLevel, 32);
   gService = this;
   registerGpuMemory();
   registerGpuBoost();
@@ -1112,14 +1078,14 @@ bool Sm8750Gpu::start(IOService *provider)
   gCeilingLock = IOLockAlloc();
   registerGpuControls();
   setProperty("sm8750-gpu-ceiling-clients", sm8750gpu::kCeilingClients, 32);   // docs/policy.md §5.3: one slot per caller
-  suspendConfigure(gLevel);
+  suspendConfigure();
   if (gSuspendConfig.enabled) {
     // The platform sleep and wake actions (the host votes): installed from these properties when start() returns.
     setProperty("IOPlatformSleepAction", kActionPriority, 32);
     setProperty("IOPlatformWakeAction", kActionPriority, 32);
   }
   // The async line ring is not allocated yet: use the direct startup IOLog channel.
-  sm8750_a830_note("start: sm8750-gpu=%u (A830 chip %#x, k27 native kext, polled)", gLevel, 0x44050001u);
+  sm8750_a830_note("start: A830 chip %#x", 0x44050001u);
   thread_t thread = nullptr;
   gRing.text = static_cast<char (*)[RingBytes]>(IOMallocZero(size_t(RingLines) * RingBytes));
   if (!gRing.text || kernel_thread_start(logger, nullptr, &thread) != KERN_SUCCESS) {
@@ -1134,7 +1100,6 @@ bool Sm8750Gpu::start(IOService *provider)
   const bool following = gDisplayFollow.start(displayChanged, nullptr);
   sm8750_a830_note("display power: %s", following ? "following NativeGopDisplay's messages" : "NOT followed (no notification)");
   // For the display's frames, the thermal and power-profile ceilings and the LLCC island query (callPlatformFunction below).
-  // At sm8750-gpu=1 too since 2026-11-11 (the island query): the frames answer NotReady and a ceiling waits for a DCVS that never starts.
   registerService();
   __atomic_store_n(&gStartDone, 1u, __ATOMIC_RELEASE);
   return true;

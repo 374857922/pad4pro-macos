@@ -575,8 +575,7 @@ IOReturn validateBoard(const Adreno830Board *board,Adreno830Failure *failure)
         {Adreno830KnobQmp,knobs.qmp,1},
         {Adreno830KnobSlumber,knobs.slumber,2},{Adreno830KnobIfpc,knobs.ifpc,1},{Adreno830KnobAhbTimeout,knobs.ahbto,1},
         {Adreno830KnobHfi,knobs.hfi,3},   /* bit0: Linux dependency vote, bit1: START after OOB; nothing else exists */
-        {Adreno830KnobIrq,knobs.irq,1},
-        {Adreno830KnobStop,knobs.stop==Adreno830StopNever?0:knobs.stop,A830SDcvs}};
+        {Adreno830KnobIrq,knobs.irq,1}};
     for(const auto &limit:knobLimits)
         if(limit.value>limit.limit)return refuse(failure,A830S0StepKnobs,A830ReasonArgument,limit.knob,limit.value,limit.limit);
     /* pagani-gpu-hwsched is reserved until the GMU hardware scheduler exists: RB is the only submission mode built, so any
@@ -1889,8 +1888,6 @@ using Stage=IOReturn (*)(Adreno830Device *,Adreno830Failure *);
 const Stage stages[A830StageCount]={stageInputs,stagePower,stageSecureCx,stageSmmu,stageFirmware,stageGmu,stageCp,stageZap,
                                     stageFence,stageMetal,stageDcvs};
 
-bool stopAfter(const Adreno830Board *board,uint8_t stage) {return board->knobs.stop!=Adreno830StopNever && stage>=board->knobs.stop;}
-
 /* A failure after S3: the claimed streams back to FAULT and the banks disabled, so no live route points at tables nobody
  * maintains (4.5.7). Not after S9 published: the services own the device then. */
 void rollbackStreams(uint8_t stage)
@@ -1902,8 +1899,8 @@ void rollbackStreams(uint8_t stage)
 }
 
 /* S0..S10 in order: the first failure stops the bring-up (written once the late GMU report and the stream rollback are
- * done), pagani-gpu-stop stops after its stage, else the GPU runs. */
-IOReturn runStages(const Adreno830Board *board)
+ * done), else the GPU runs. */
+IOReturn runStages()
 {
     for(uint8_t stage=A830SInputs;stage<A830StageCount;++stage) {
         adreno830_status_begin(stage);
@@ -1912,17 +1909,12 @@ IOReturn runStages(const Adreno830Board *board)
         const IOReturn result=stages[stage](&g830,&failure);
         const uint64_t elapsed=nowUs()-begin;
         adreno830_status_end(stage,uint32_t(elapsed>UINT32_MAX?UINT32_MAX:elapsed));
-        const bool stop=result==kIOReturnSuccess && stopAfter(board,stage);
         if(result!=kIOReturnSuccess) {
             failure.stage=stage;failure.ior=result;
             g830.failure=failure;
             rollbackStreams(stage);
             adreno830_status_fail(stage,failure.step,failure.reason,result,failure.reg,failure.value,failure.expect);
             return result;
-        }
-        if(stop) {
-            adreno830_status_stop(stage,A830ReasonStopped);
-            return kIOReturnSuccess;
         }
     }
     g830.running=true;
@@ -1941,7 +1933,7 @@ extern "C" IOReturn adreno830_start(const Adreno830Board *board)
     adreno830_status_reset();
     const bool known=board && board->magic==Adreno830BoardMagic && board->version==Adreno830BoardVersion;
     adreno830_status_mode(known?board->knobs.status:1);
-    return runStages(board);
+    return runStages();
 }
 
 const Sm8750CmdDb *adreno830_cmd_db(void) {return cmdDbHeap && cmdDbSnapshot.bytes?&cmdDbSnapshot:nullptr;}

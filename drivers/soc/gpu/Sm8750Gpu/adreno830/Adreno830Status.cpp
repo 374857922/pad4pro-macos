@@ -89,9 +89,6 @@ void row0(const Adreno830Status *s,Row r)
         r.put('S').dec(s->stage).put('.').hex(s->step,2).put(' ').str(name).str(" FAIL ").hex(s->ioreturn,8).put(' ')
          .hex(s->reg&0xfffffffffULL,1).put('=').hex(s->value,s->value>>32?16:8).str(" r").dec(s->reason);
         break;
-    case A830Stopped:
-        r.put('S').dec(s->stage).put(' ').str(name).str(" STOP ok ").dec(s->boot_ms).str("ms");
-        break;
     case A830Lost:
         r.str("LOST S").dec(s->stage).put('.').hex(s->step,2).put(' ').hex(s->ioreturn,8).str(" r").dec(s->reason)
          .str(" f").dec(s->faults);
@@ -406,13 +403,6 @@ void adreno830_status_end(uint8_t stage,uint32_t elapsed_us)
     uint64_t total=0;
     for(unsigned i=0;i<A830StageCount;++i)total+=s->stage_us[i];
     s->boot_ms=uint32_t(total/1000);
-}
-
-void adreno830_status_stop(uint8_t stage,uint16_t reason)
-{
-    Adreno830Status *s=&adreno830_status;
-    s->stage=stage;s->state=A830Stopped;s->reason=reason;
-    adreno830_status_publish();
 }
 
 void adreno830_status_fail(uint8_t stage,uint16_t step,uint16_t reason,IOReturn ior,uint64_t reg,uint64_t value,uint64_t expect)
