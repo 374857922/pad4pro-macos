@@ -84,9 +84,5 @@ constexpr uint64_t kTlmm = 0x0f100000, kTlmmGpio61 = kTlmm + 61u * 0x1000u;
 // device mode), tuning 0x50..0x5b (0x51 IUSB2 amplitude, 0x52 RES_FSDIF, 0x53 HSDISC threshold, 0x54 SQUELCH_U, 0x57 USB2 PREEM).
 constexpr uint8_t kRptForceEn5 = 0xe8, kRptForceVal5 = 0xed, kRptClk19p2 = 1u << 6, kRptOk = 1u << 7, kRptEnable = 1u << 7;
 constexpr uint8_t kRptTuneFirst = 0x50, kRptTuneLast = 0x5b;
-// RPMh (apps_rsc, DT rsc@16500000, qcom,drv-id 2): this processor's DRV at 0x16520000, its TCS block +0xd00; the AOP command
-// database at 0x81c60000 + 0x20000 (package/ErhaiKeyboard, package/Sm8750Bluetooth: the same addresses, hardware-verified there).
-constexpr uint64_t kRscDrv2 = 0x16520000, kRscDrv2Bytes = 0x10000, kCmdDb = 0x81c60000, kCmdDbBytes = 0x20000;
-constexpr uint32_t kRscTcsBlock = 0xd00;
 
 }  // namespace sm8750hw

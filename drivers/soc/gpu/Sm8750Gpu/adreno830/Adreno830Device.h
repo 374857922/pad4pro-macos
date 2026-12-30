@@ -49,12 +49,12 @@ struct Adreno830Os {
 };
 
 /* ---- Register windows -------------------------------------------------------------------------------------------
- * The orchestrator maps every board window once (S0: cmd-db, SMEM, qfprom; S1: the rest; Device-nGnRE) and never unmaps
+ * The orchestrator maps every board window once (S0: SMEM, qfprom; S1: the rest; Device-nGnRE) and never unmaps
  * it. Accesses are 32-bit; writes are followed by dsb sy (a write that must land before a poll or before the next block is
  * touched, ARCHITECTURE 0.3). */
 enum Adreno830WindowId : unsigned {
     A830WinGpu,A830WinRscc,A830WinCxDbgc,A830WinCxMisc,A830WinGmu,A830WinGmuAo,A830WinGpuCc,A830WinGcc,A830WinSmmu,
-    A830WinCmdDb,A830WinSmem,A830WinZap,A830WinQfprom,A830WinRscDrv2,A830WinAossMsgram,A830WinIpcc,A830WinTsensTm,A830WinCount
+    A830WinSmem,A830WinZap,A830WinQfprom,A830WinRscDrv2,A830WinAossMsgram,A830WinIpcc,A830WinTsensTm,A830WinCount
 };
 struct Adreno830Mmio {volatile uint8_t *base;uint64_t phys,bytes;};
 static inline uint32_t adreno830_read32(const Adreno830Mmio *window,uint32_t offset)
@@ -68,7 +68,7 @@ static inline void adreno830_write32(const Adreno830Mmio *window,uint32_t offset
 }
 
 /* ---- What S0-S2 established, for the modules that run later ------------------------------------------------------ */
-const Sm8750CmdDb *adreno830_cmd_db(void);                    /* S0 snapshot, 128 KiB */
+const uint8_t *adreno830_cmd_db(void);                        /* S0's copy (CmdDb.h) */
 /* A stage failure as adreno830_status records it (ARCHITECTURE 8.3). */
 struct Adreno830Failure {uint8_t stage;uint16_t step,reason;IOReturn ior;uint64_t reg,value,expect;};
 /* The last bring-up failure (adreno830_start or a restart through the power operations); zero when none. */

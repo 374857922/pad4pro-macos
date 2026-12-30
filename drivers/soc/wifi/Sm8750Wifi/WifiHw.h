@@ -148,8 +148,6 @@ constexpr unsigned kVotedRails = 6;   // kRails[0..5]; the two PHY LDOs are read
 constexpr uint8_t smpsPage(unsigned n) { return uint8_t(0x9b + 3 * (n - 1)); }
 constexpr uint8_t ldoPage(unsigned n) { return uint8_t(0xc0 + n); }
 // SPMI arbiter v7 (DT spmi@c400000, qcom,ee = 0): the windows of SpmiObserver.h
-// AOP command database (DT aop-cmd-db@81c60000, 0x20000 bytes, no-map): read only, copied out word by word (ErhaiKeyboard's way)
-constexpr uint64_t kCmdDb = 0x81c60000, kCmdDbBytes = 0x20000;
 
 // ================================================================================================= level 2: the rails by RPMh
 // A VRM resource takes the set point in mV at +0, the enable at +4 and the mode at +8 (7 = NPM/HPM).

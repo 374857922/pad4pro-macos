@@ -164,20 +164,20 @@ int A830GmuGxVote(void *opaque,int on)
 {
     A830GmuGxVoter *voter=static_cast<A830GmuGxVoter *>(opaque);
     if(!voter)return Sm8750RpmhArgument;
-    if(!voter->drv2 || !voter->res || !voter->res->gfx.present)return voter->status=Sm8750RpmhArgument;
-    const Sm8750RpmhArc &gfx=voter->res->gfx,&gmxc=voter->res->gmxc;
+    if(!voter->drv2 || !voter->res || !voter->res->gfx.count)return voter->status=Sm8750RpmhArgument;
+    const Sm8750CmdDbArc &gfx=voter->res->gfx,&gmxc=voter->res->gmxc;
     uint32_t gfx_hlvl=0,gmxc_hlvl=0;
     if(on) {
-        int status=Sm8750RpmhArcLevel(&gfx,1,&gfx_hlvl);
-        if(!status && gmxc.present)status=Sm8750RpmhArcLevel(&gmxc,1,&gmxc_hlvl);
+        int status=sm8750_cmd_db_level(&gfx,1,&gfx_hlvl);
+        if(!status && gmxc.count)status=sm8750_cmd_db_level(&gmxc,1,&gmxc_hlvl);
         if(status)return voter->status=status;
     }
     /* The memory rail of GX (MXC) leads when raising and follows when lowering, as mx before cx (ARCHITECTURE 4.3.2). */
     Sm8750RpmhCmd cmds[2]={};
     unsigned n=0;
-    if(on && gmxc.present)cmds[n++]={gmxc.addr,gmxc_hlvl};
+    if(on && gmxc.count)cmds[n++]={gmxc.addr,gmxc_hlvl};
     cmds[n++]={gfx.addr,gfx_hlvl};
-    if(!on && gmxc.present)cmds[n++]={gmxc.addr,0};
+    if(!on && gmxc.count)cmds[n++]={gmxc.addr,0};
     const int status=Sm8750RpmhWriteActive(voter->drv2,cmds,n,(1u<<n)-1u,&voter->result);
     voter->status=status;
     if(!status) {voter->held=on;voter->gfx_hlvl=gfx_hlvl;voter->gmxc_hlvl=gmxc_hlvl;}

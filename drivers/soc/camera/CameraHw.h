@@ -19,7 +19,6 @@ constexpr uint64_t kQup2Se1 = 0x00884000;                           // DT i2c@88
 constexpr uint64_t kSmmu = 0x15000000, kSmmuBytes = 0x100000;       // apps SMMU (MMU-500), read only here
 constexpr uint16_t kCamStream = 0x1c00;                             // DT camss iommus = <&apps_smmu 0x1c00 0x0>
 constexpr uint16_t kCamStreamScanLast = 0x1c1f;                     // the survey lists every group covering 0x1c00..0x1c1f
-constexpr uint64_t kCmdDb = 0x81c60000, kCmdDbBytes = 0x20000;      // as Sm8750Wifi/Sm8750Bluetooth (reserved memory, read only)
 
 // The CAMSS register blocks (DT camss reg, reg-names). HW_VERSION at +0 for CSID and TFE (CAMSS: generation 31:28, revision 27:16,
 // step 15:0). A block is read only when TITAN_TOP is on, the camera AHB branch runs, and (when not 0) its GDSC is on and its own

@@ -12,6 +12,7 @@
 #include <Sm8750UsbcPort.h>
 #include <kern/thread.h>
 #include <sys/sysctl.h>
+#include "CmdDbCopy.h"
 #include "DpBoard.h"
 #include "DpOutput.h"
 #include "Sm8750RpmhVote.h"
@@ -29,8 +30,6 @@ namespace {
 
 using namespace sm8750dp;
 
-constexpr uint64_t kCmdDb = 0x81c60000;
-constexpr uint32_t kCmdDbBytes = 0x20000;
 constexpr uint32_t kMmTag = 0x44505458;     // "DPTX"
 constexpr uint32_t kMmcxNeed = 0x140;       // NOM_L1, the display subsystem's own (DpuSlices.cpp kMmcxNeed)
 constexpr uint32_t kMxHbr3 = 0x180;         // TURBO, qcom,pll-supply-entries
@@ -56,7 +55,7 @@ struct DpHost {
     Sm8750DpuTiming running = {};   // what the client's display runs in since
     // DpBlock's order.
     Window windows[3] = {{0x0af00000, 0x9000}, {0x088e8000, 0x4000}, {0x0af54000, 0x3000}};
-    Sm8750MmArc mmcx = {}, mx = {};
+    Sm8750CmdDbArc mmcx = {}, mx = {};
     uint32_t mxVote = 0;
     Sm8750MmVotes votes = {};
     bool prepared = false;
@@ -78,7 +77,7 @@ struct DpHost {
     bool pllRail(bool turbo)
     {
         uint32_t level = 0;
-        if (turbo && sm8750_mm_arc_level(&mx, kMxHbr3, &level)) return false;
+        if (turbo && sm8750_cmd_db_level(&mx, kMxHbr3, &level)) return false;
         if (level != mxVote && sm8750_rpmh_proxy_arc(kMmTag, mx.addr, level)) return false;
         mxVote = level;
         return true;
@@ -137,7 +136,7 @@ const Sm8750MmVotesOps kMmOps = {
     nullptr,
     [](void *context, unsigned r) { return r == SM8750_MM_MMCX ? static_cast<DpHost *>(context)->mmcx.addr : 0; },
     [](void *context, unsigned r, uint32_t vlvl, uint32_t *hlvl) {
-        return r == SM8750_MM_MMCX ? sm8750_mm_arc_level(&static_cast<DpHost *>(context)->mmcx, vlvl, hlvl) : -3;
+        return r == SM8750_MM_MMCX ? sm8750_cmd_db_level(&static_cast<DpHost *>(context)->mmcx, vlvl, hlvl) : -3;
     },
     [](void *, const Sm8750MmCmd *cmds, unsigned count) {
         sm8750_rpmh_cmd c[SM8750_MM_RESOURCES];
@@ -158,18 +157,9 @@ bool DpHost::prepare()
         if (!map) return false;
         w.va = uintptr_t(map->getVirtualAddress());
     }
-    IODeviceMemory *memory = IODeviceMemory::withRange(kCmdDb, kCmdDbBytes);
-    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-    OSSafeReleaseNULL(memory);
-    uint8_t *db = map ? static_cast<uint8_t *>(IOMallocData(kCmdDbBytes)) : nullptr;
-    bool found = db;
-    if (db) {
-        const auto *words = reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress());
-        for (uint32_t i = 0; i < kCmdDbBytes / 4; ++i) reinterpret_cast<uint32_t *>(db)[i] = words[i];
-        found = !sm8750_mm_cmd_db_arc(db, kCmdDbBytes, "mmcx.lvl", &mmcx) && !sm8750_mm_cmd_db_arc(db, kCmdDbBytes, "mx.lvl", &mx);
-        IOFreeData(db, kCmdDbBytes);
-    }
-    OSSafeReleaseNULL(map);
+    uint8_t *db = sm8750CmdDbCopy();
+    const bool found = !sm8750_cmd_db_arc(db, "mmcx.lvl", &mmcx) && !sm8750_cmd_db_arc(db, "mx.lvl", &mx);
+    sm8750CmdDbFree(db);
     votes = {.words = sm8750_mm_votes, .lock = &sm8750_mm_votes_owner, .tag = kMmTag, .client = SM8750_MM_DP};
     votes.floor[SM8750_MM_MMCX] = kMmcxNeed;
     static Sm8750MmVotesOps ops = kMmOps;

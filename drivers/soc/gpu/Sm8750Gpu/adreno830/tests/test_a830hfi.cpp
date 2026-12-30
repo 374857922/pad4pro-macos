@@ -206,9 +206,9 @@ static const A830HfiIo io={nullptr,ioRead,ioWrite,ioSleep,ioNow,ioLock,ioUnlock,
 
 static A830VoteTables tables;
 
-static void arc(Sm8750RpmhArc &a,uint32_t addr,const std::vector<uint16_t> &levels)
+static void arc(Sm8750CmdDbArc &a,uint32_t addr,const std::vector<uint16_t> &levels)
 {
-    a={};a.addr=addr;a.present=1;a.count=uint8_t(levels.size());
+    a={};a.addr=addr;a.count=uint32_t(levels.size());
     for(size_t i=0;i<levels.size();++i)a.vlvl[i]=levels[i];
 }
 
@@ -218,10 +218,10 @@ static void makeTables()
     arc(res.gfx,0x30020,{0x0,0x30,0x32,0x34,0x38,0x3c,0x40,0x50,0x80,0x90,0xc0,0xe0,0x100,0x140,0x1a0,0x1c4});
     arc(res.mx,0x30010,{0x0,0x10,0x30,0x40,0x80,0xc0,0x100,0x140,0x180,0x1a0});
     arc(res.cx,0x30000,{0x0,0x10,0x30,0x38,0x40,0x50,0x60,0x80,0x90,0xc0,0xe0,0x100,0x120,0x140,0x180,0x1a0});
-    res.sh0={0x50008,4800000,64,1,1,8};
-    res.mc0={0x50004,4800000,16,0,1,8};
-    res.acv={0x50000,1,1,0,1,8};
-    res.cn0={0x5000c,1000,4,2,1,8};
+    res.sh0={0x50008,4800000,64,1};
+    res.mc0={0x50004,4800000,16,0};
+    res.acv={0x50000,1,1,0};
+    res.cn0={0x5000c,1000,4,2};
     Adreno830Board board={};
     board.ddr_kbps=Sm8750DtDdrKbps;board.ddr_levels=Sm8750DtDdrLevels;
     board.cnoc_levels[0]=0;board.cnoc_levels[1]=100;

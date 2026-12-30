@@ -26,6 +26,7 @@
 #include <vector>
 #include <CommonCrypto/CommonDigest.h>
 #include "VideoBringup.h"
+#include "tests/CmdDbImage.h"
 
 using namespace sm8750video;
 static int failures;
@@ -39,25 +40,25 @@ static const uint16_t kCxLevels[] = {0x0, 0x10, 0x40, 0x80, 0x100, 0x140, 0x180}
 constexpr uint32_t kAddrCx = 0x30000, kAddrMxc = 0x30050, kAddrMmcx = 0x30060, kAddrSh0 = 0x50000, kAddrMm0 = 0x50030, kAddrMm1 = 0x50034;
 constexpr uint32_t kMxcSvs = 4, kMxcLowSvs = 3, kMmcxLowSvs = 4, kMmcxNomL1 = 8;
 
-struct DbEntry {
-  const char *name;
-  uint32_t addr;
-  std::vector<uint8_t> aux;
+static std::vector<uint8_t> makeCmdDb(bool mmcx = true)
+{
+  static const CmdDbImageBcm bcm = {1000, 32, 1, 0};
+  static const CmdDbImageEntry arcs[] = {{"cx.lvl", kAddrCx, kCxLevels, sizeof kCxLevels}, {"mxc.lvl", kAddrMxc, kMxcLevels, sizeof kMxcLevels},
+                                         {"mmcx.lvl", kAddrMmcx, kMmcxLevels, sizeof kMmcxLevels}};
+  static const CmdDbImageEntry bcms[] = {{"SH0", kAddrSh0, &bcm, 8}, {"MM0", kAddrMm0, &bcm, 8}, {"MM1", kAddrMm1, &bcm, 8}};
+  std::vector<uint8_t> db(Sm8750CmdDbBytes);
+  cmd_db_image_slave(db.data(), Sm8750CmdDbSlaveArc, arcs, mmcx ? 3 : 2);
+  cmd_db_image_slave(db.data(), Sm8750CmdDbSlaveBcm, bcms, 3);
+  return db;
+}
+
+// ------------------------------------------------------------------------------------------------------ the firmware image
+// A small signed-image layout of the real one's shape: PT_NULL headers segment, relocatable PT_LOADs (one with a memory-only tail,
+// one memory-only), the hash segment at the end of the file.
+struct ImageSpec {
+  bool noHash = false, outside = false, notElf = false;
 };
-static std::vector<uint8_t> levelsAux(const uint16_t *v, size_t n, size_t pad)
-{
-  std::vector<uint8_t> a;
-  for (size_t i = 0; i < n + pad; ++i) {
-    const uint16_t x = i < n ? v[i] : 0;
-    a.push_back(uint8_t(x));
-    a.push_back(uint8_t(x >> 8));
-  }
-  return a;
-}
-static std::vector<uint8_t> bcmAux(uint32_t unit, uint16_t width, uint8_t vcd)
-{
-  return {uint8_t(unit), uint8_t(unit >> 8), uint8_t(unit >> 16), uint8_t(unit >> 24), uint8_t(width), uint8_t(width >> 8), vcd, 0};
-}
+constexpr uint32_t kImgMin = 0xf500000;
 static void put16(std::vector<uint8_t> &b, size_t at, uint32_t v)
 {
   b[at] = uint8_t(v);
@@ -68,54 +69,6 @@ static void put32(std::vector<uint8_t> &b, size_t at, uint32_t v)
   put16(b, at, v);
   put16(b, at + 2, v >> 16);
 }
-static std::vector<uint8_t> makeCmdDb(const std::vector<DbEntry> &arcs, const std::vector<DbEntry> &bcms)
-{
-  std::vector<uint8_t> db(kCmdDbBytes, 0);
-  put32(db, 0, 1);
-  put32(db, 4, rpmh::kMagic);
-  uint32_t cursor = 0;   // from the data area (byte 144)
-  const struct {
-    unsigned id;
-    const std::vector<DbEntry> *list;
-  } slaves[] = {{3, &arcs}, {5, &bcms}};
-  for (unsigned s = 0; s < 2; ++s) {
-    const auto &list = *slaves[s].list;
-    const uint32_t table = cursor;
-    cursor += uint32_t(24 * list.size());
-    const uint32_t data = cursor;
-    uint32_t auxAt = 0;
-    for (size_t i = 0; i < list.size(); ++i) {
-      const size_t e = 144 + table + 24 * i;
-      for (unsigned c = 0; c < 8 && list[i].name[c]; ++c) db[e + c] = uint8_t(list[i].name[c]);
-      put32(db, e + 16, list[i].addr);
-      put16(db, e + 20, uint32_t(list[i].aux.size()));
-      put16(db, e + 22, auxAt);
-      for (size_t k = 0; k < list[i].aux.size(); ++k) db[144 + data + auxAt + k] = list[i].aux[k];
-      auxAt += uint32_t(list[i].aux.size());
-    }
-    cursor = data + auxAt;
-    const size_t h = 8 + 16 * s;
-    put16(db, h, slaves[s].id);
-    put16(db, h + 2, table);
-    put16(db, h + 4, data);
-    put16(db, h + 6, uint32_t(list.size()));
-  }
-  return db;
-}
-static std::vector<uint8_t> sm8750CmdDb()
-{
-  return makeCmdDb({{"cx.lvl", kAddrCx, levelsAux(kCxLevels, 7, 9)}, {"mxc.lvl", kAddrMxc, levelsAux(kMxcLevels, 9, 7)},
-                    {"mmcx.lvl", kAddrMmcx, levelsAux(kMmcxLevels, 11, 5)}},
-                   {{"SH0", kAddrSh0, bcmAux(1000, 16, 0)}, {"MM0", kAddrMm0, bcmAux(1000, 32, 1)}, {"MM1", kAddrMm1, bcmAux(1000, 32, 1)}});
-}
-
-// ------------------------------------------------------------------------------------------------------ the firmware image
-// A small signed-image layout of the real one's shape: PT_NULL headers segment, relocatable PT_LOADs (one with a memory-only tail,
-// one memory-only), the hash segment at the end of the file.
-struct ImageSpec {
-  bool noHash = false, outside = false, notElf = false;
-};
-constexpr uint32_t kImgMin = 0xf500000;
 static std::vector<uint8_t> makeImage(const ImageSpec &s = {})
 {
   const unsigned n = 5;
@@ -257,7 +210,7 @@ struct Model {
     R(kVideoCc + kCcAhbClk) = 1;
     R(kVideoCc + kCcXoClk) = 1;
     R(kVideoCc + kCcSleepClk) = 1;
-    cmddb = sm8750CmdDb();
+    cmddb = makeCmdDb();
     smmuInit();
     carve.assign(kCarveoutBytes, 0xaa);
     image = makeImage();
@@ -267,11 +220,7 @@ struct Model {
   // ---------------------------------------------------------------------------------------------------------- rails
   uint32_t mxc = 0, mmcx = kMmcxNomL1, mm1 = kBcmMm1Off;   // the boot display holds MMCX at NOM_L1
   std::vector<uint8_t> cmddb;
-  const uint8_t *cmdDb(uint32_t *bytes)
-  {
-    *bytes = uint32_t(cmddb.size());
-    return f.noCmdDb ? nullptr : cmddb.data();
-  }
+  const uint8_t *cmdDb() { return f.noCmdDb ? nullptr : cmddb.data(); }
   bool rpmhWrite(const rpmh::Cmd *cmds, unsigned n)
   {
     if (f.rpmhFails) return false;
@@ -1246,7 +1195,7 @@ static void testNoCmdDb()
   x.m->f.noCmdDb = true;
   CHECK(x.go() == kErrRpmh && x.m->writes == 0);
   Run y;
-  y.m->cmddb = makeCmdDb({{"mxc.lvl", kAddrMxc, levelsAux(kMxcLevels, 9, 7)}}, {{"MM1", kAddrMm1, bcmAux(1000, 32, 1)}});
+  y.m->cmddb = makeCmdDb(false);
   CHECK(y.go() == kErrRpmh && y.m->writes == 0 && y.b->res.missing && std::strcmp(y.b->res.missing, "mmcx.lvl") == 0);
 }
 
@@ -1806,26 +1755,6 @@ static void testPackets()
   CHECK(hfi::debugText(d, 32, line, sizeof line) && std::strcmp(line, "hi!") == 0);
 }
 
-static void testRpmhPieces()
-{
-  const std::vector<uint8_t> db = sm8750CmdDb();
-  rpmh::Arc a;
-  CHECK(rpmh::arc(db.data(), uint32_t(db.size()), "mxc.lvl", &a) == rpmh::kFound && a.count == 9 && a.addr == kAddrMxc);
-  uint32_t h = 0;
-  CHECK(rpmh::level(a, 0x80, &h) && h == 4 && rpmh::level(a, 0x81, &h) && h == 5 && !rpmh::level(a, 0x200, &h));
-  CHECK(rpmh::arc(db.data(), uint32_t(db.size()), "gfx.lvl", &a) == rpmh::kNotFound);
-  uint32_t addr = 0;
-  CHECK(rpmh::bcm(db.data(), uint32_t(db.size()), "MM1", &addr) == rpmh::kFound && addr == kAddrMm1);
-  CHECK(rpmh::bcm(db.data(), uint32_t(db.size()), "mxc.lvl", &addr) == rpmh::kCorrupt);    // an ARC asked as a BCM (A830's rule)
-  CHECK(rpmh::bcm(db.data(), uint32_t(db.size()), "MM9", &addr) == rpmh::kNotFound);
-  std::vector<uint8_t> dup = makeCmdDb({{"mxc.lvl", kAddrMxc, levelsAux(kMxcLevels, 9, 7)}, {"mxc.lvl", kAddrMmcx, levelsAux(kMxcLevels, 9, 7)}}, {});
-  CHECK(rpmh::arc(dup.data(), uint32_t(dup.size()), "mxc.lvl", &a) == rpmh::kCorrupt);
-  std::vector<uint8_t> dummy = makeCmdDb({{"mxc.lvl", kAddrMxc, levelsAux(kMxcLevels, 1, 15)}}, {});
-  CHECK(rpmh::arc(dummy.data(), uint32_t(dummy.size()), "mxc.lvl", &a) == rpmh::kCorrupt);
-  std::vector<uint8_t> nodb(kCmdDbBytes, 0);
-  CHECK(rpmh::arc(nodb.data(), uint32_t(nodb.size()), "mxc.lvl", &a) == rpmh::kNotCmdDb);
-}
-
 static void testSmmuPieces()
 {
   Model m;
@@ -2245,7 +2174,6 @@ int main()
   testZeroCopyLifecycle();
   testQueues();
   testPackets();
-  testRpmhPieces();
   testSmmuPieces();
   testResidentSleepResume();
   testFwLines();

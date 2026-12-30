@@ -39,6 +39,7 @@ extern volatile uint32_t sm8750_mm_votes[32];
 // Post-mortem breadcrumb (also in the console log): the last stage reached, negative when it failed there.
 volatile int32_t sm8750_video_stage = 0;
 }
+#include "CmdDbCopy.h"
 #include "VideoBringup.h"
 #include "VideoIrq.h"
 #include "VideoSleepGate.h"
@@ -231,28 +232,10 @@ struct KernelHw {
   volatile uint32_t *mmWords() { return sm8750_mm_votes; }
   volatile uint32_t *mmLock() { return &sm8750_mm_votes_owner; }
 
-  // The AOP command database: copied once with aligned loads (no-map reserved memory, a device mapping).
-  uint8_t *db = nullptr;
-  const uint8_t *cmdDb(uint32_t *bytes)
+  uint8_t *db = nullptr;   // kept
+  const uint8_t *cmdDb()
   {
-    *bytes = uint32_t(kCmdDbBytes);
-    if (db) return db;
-    uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCmdDbBytes));
-    IODeviceMemory *m = copy ? IODeviceMemory::withRange(kCmdDb, kCmdDbBytes) : nullptr;
-    IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-    if (m) m->release();
-    if (!map) {
-      if (copy) IOFreeData(copy, kCmdDbBytes);
-      ::note("cmd-db: %#llx does not map", (unsigned long long)kCmdDb);
-      return nullptr;
-    }
-    const uintptr_t va = uintptr_t(map->getVirtualAddress());
-    for (uint32_t i = 0; i < kCmdDbBytes; i += 4) {
-      const uint32_t w = rd32(va + i);
-      memcpy(copy + i, &w, 4);
-    }
-    map->release();
-    db = copy;
+    if (!db && !(db = sm8750CmdDbCopy())) ::note("cmd-db: no copy");
     return db;
   }
 

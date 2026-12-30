@@ -34,8 +34,8 @@ enum : uint16_t {
     A830S0StepKnobs=0x49,      /* reg = Adreno830Knob, value = knob value, expect = limit (pagani-gpu-hwsched: reason 24) */
     A830S0StepFirmware=0x50,   /* + firmware (0 GMU, 1 SQE, 2 AQE, 3 ZAP): reg = index, value = length, expect = pinned sha256[0..7] */
     A830S0StepOptionalWindow=0x58,   /* + optional window, checked only when set: reg = phys, value = bytes */
-    A830S0StepMap=0x60,        /* mapping cmd-db (0), SMEM (1), qfprom (2) failed: reg = phys, value = bytes */
-    A830S0StepCmdDb=0x61,      /* snapshot or parse: reg = cmd-db phys, value = Sm8750Rpmh status, expect = failed resource */
+    A830S0StepMap=0x60,        /* mapping SMEM (1), qfprom (2) failed: reg = phys, value = bytes */
+    A830S0StepCmdDb=0x61,      /* reg = cmd-db phys, value = Sm8750RpmhResourcesParse's, expect = failed resource */
     A830S0StepSocInfo=0x62,    /* SMEM walk: reg = last offset, value = Sm8750SocInfo status */
     A830S0StepSocId=0x63,      /* reg = SMEM phys, value = id read, expect = board soc_id */
     A830S0StepLevelTable=0x64, /* level selection: value = status, expect = pagani-gpu-perf or the DCVS bounds */
@@ -111,7 +111,7 @@ enum : uint16_t {
 /* The windows, interrupts and firmware images S0 checks, in step order. */
 inline constexpr Adreno830Window Adreno830Board::*Adreno830BoardWindows[]={
     &Adreno830Board::gpu,&Adreno830Board::rscc,&Adreno830Board::cx_dbgc,&Adreno830Board::cx_misc,&Adreno830Board::gmu,
-    &Adreno830Board::gmu_ao,&Adreno830Board::gpucc,&Adreno830Board::gcc,&Adreno830Board::smmu,&Adreno830Board::cmd_db,
+    &Adreno830Board::gmu_ao,&Adreno830Board::gpucc,&Adreno830Board::gcc,&Adreno830Board::smmu,
     &Adreno830Board::smem,&Adreno830Board::zap,&Adreno830Board::qfprom,&Adreno830Board::rsc_drv2};
 /* Optional inputs of later milestones (AOSS QMP in M3, thermal in M11): zero means absent. */
 inline constexpr Adreno830Window Adreno830Board::*Adreno830BoardOptionalWindows[]={

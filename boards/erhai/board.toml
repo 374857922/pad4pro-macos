@@ -305,8 +305,6 @@ smem_size = 0x200000
 mutex = 0x01f43000
 ipcc = 0x00406000
 aoss = 0x0c300000
-cmd_db = 0x81c60000
-cmd_db_size = 0x20000
 # The SoCCP's carveout (sm8750.dtsi soccp_mem); its D-state register is the kernel's (sm8750_soccp_dstate).
 soccp_base = 0x9ec00000
 soccp_size = 0x180000

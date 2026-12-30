@@ -313,11 +313,7 @@ struct MiniHw {
     if (bytes) *bytes = 0;
     return nullptr;
   }
-  const uint8_t *cmdDb(uint32_t *bytes)
-  {
-    if (bytes) *bytes = 0;
-    return nullptr;
-  }
+  const uint8_t *cmdDb() { return nullptr; }
   bool dmaAllocArena(const Dma &, Arena &, uint32_t) { return false; }
   void dmaFreeArena(Arena &) {}
   void *lockSmmu() { return this; }

@@ -809,18 +809,18 @@ int main()
         const Sm8750RpmhIo io{nullptr,[](void *,uint32_t)->uint32_t {return 0;},[](void *,uint32_t,uint32_t) {},[](void *,unsigned) {}};
         static Sm8750RpmhResources res;
         res=Sm8750RpmhResources{};
-        res.gfx.addr=0x30000;res.gfx.present=1;res.gfx.count=4;res.gfx.vlvl[0]=0;res.gfx.vlvl[1]=0x30;res.gfx.vlvl[2]=0x40;
+        res.gfx.addr=0x30000;res.gfx.count=4;res.gfx.vlvl[0]=0;res.gfx.vlvl[1]=0x30;res.gfx.vlvl[2]=0x40;
         res.gfx.vlvl[3]=0x80;
-        res.gmxc.addr=0x30010;res.gmxc.present=1;res.gmxc.count=3;res.gmxc.vlvl[0]=0;res.gmxc.vlvl[1]=0x40;res.gmxc.vlvl[2]=0x80;
+        res.gmxc.addr=0x30010;res.gmxc.count=3;res.gmxc.vlvl[0]=0;res.gmxc.vlvl[1]=0x40;res.gmxc.vlvl[2]=0x80;
         A830GmuGxVoter voter{&io,&res,{},0,0,0,0};
         CHECK(A830GmuGxVote(&voter,1)==0 && voter.held==1 && voter.gfx_hlvl==1 && voter.gmxc_hlvl==1);
         CHECK(sent.size()==2 && sent[0].first==0x30010 && sent[0].second==1 && sent[1].first==0x30000 && sent[1].second==1);
         sent.clear();
         CHECK(A830GmuGxVote(&voter,0)==0 && voter.held==0);
         CHECK(sent.size()==2 && sent[0].first==0x30000 && sent[0].second==0 && sent[1].first==0x30010 && sent[1].second==0);
-        res.gmxc.present=0;sent.clear();
+        res.gmxc.count=0;sent.clear();
         CHECK(A830GmuGxVote(&voter,1)==0 && sent.size()==1 && sent[0].first==0x30000);
-        res.gfx.present=0;
+        res.gfx.count=0;
         CHECK(A830GmuGxVote(&voter,1)==Sm8750RpmhArgument && A830GmuGxVote(nullptr,1)==Sm8750RpmhArgument);
         checks+=6;
     }

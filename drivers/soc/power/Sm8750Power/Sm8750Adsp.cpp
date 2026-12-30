@@ -12,7 +12,7 @@
 // load_state "adsp"; SMEM 0x81d00000 + 0x200000 with TCSR mutex 3 (hwlock@1f40000, stride 0x1000); smp2p-adsp items 443 (in) and 429
 // (out), remote pid 2, entries "master-kernel" (bit 0 stop) and "slave-kernel" (fatal 0, ready 1, handover 2, stop ack 3); IPCC
 // mailbox@406000: LPASS client 3 with signal 0 GLINK and 2 SMP2P, AOP client 0 signal 0; GLINK items 478 (descriptor), 479 (our FIFO),
-// 480 (the DSP's FIFO); AOSS message RAM 0xc300000 + 0x400; cmd-db 0x81c60000 + 0x20000. PAS ids 1 and
+// 480 (the DSP's FIFO); AOSS message RAM 0xc300000 + 0x400. PAS ids 1 and
 // 36 (0x24) as Linux's SM8750 ADSP resource and sheng.
 //
 // Design (sheng's): one kernel thread owns every step and all protocol state. The thread waits on an event with a deadline for each
@@ -50,10 +50,10 @@ uint32_t sm8750_soccp_dstate(void);
 int sm8750_sdam_read8(uint16_t ppid, uint8_t reg, uint8_t *val);
 int sm8750_sdam_write8(uint16_t ppid, uint8_t reg, uint8_t val);
 kern_return_t sm8750_rpmh_proxy_arc(uint32_t voter, uint32_t addr, uint32_t level);
+#include "CmdDbCopy.h"
 #include "QcomGlink.h"
 #include "QcomMdt.h"
 #include "QcomQmp.h"
-#include "QcomRpmh.h"
 #include "QcomSmem.h"
 #include "QcomSmp2p.h"
 #include "Sm8750Scm.h"
@@ -75,7 +75,6 @@ constexpr uint32_t ipccId(uint32_t client, uint32_t signal) { return client << 1
 
 constexpr uint64_t kSmem = ERHAI_ADSP_SMEM, kSmemSize = ERHAI_ADSP_SMEM_SIZE, kMutex = ERHAI_ADSP_MUTEX;
 constexpr uint64_t kIpcc = ERHAI_ADSP_IPCC, kAoss = ERHAI_ADSP_AOSS;
-constexpr uint64_t kCmdDb = ERHAI_ADSP_CMD_DB, kCmdDbSize = ERHAI_ADSP_CMD_DB_SIZE;
 constexpr uint64_t kAdspBase = ERHAI_ADSP_IMAGE_BASE, kAdspSize = ERHAI_ADSP_IMAGE_SIZE;
 constexpr uint64_t kDtbBase = ERHAI_ADSP_DTB_BASE, kDtbSize = ERHAI_ADSP_DTB_SIZE;
 constexpr uint32_t kPasAdsp = 1, kPasDtb = 36, kRemotePid = 2, kItemIn = 443, kItemOut = 429, kItemCrash = 423, kItemGaugeAuth = 418;
@@ -445,14 +444,14 @@ void service(uint32_t bits);
 void watchSoccp();
 
 // ---- RPMh proxy votes ----
-bool readCmdDb(uint8_t *copy) {
-    Window db = {};
-    if (!mapWindow(db, kCmdDb, kCmdDbSize)) return false;
-    for (uint64_t i = 0; i < kCmdDbSize; i += 4) {const uint32_t w = rd(db, i); memcpy(copy + i, &w, 4);}
-    unmap(db);
-    return true;
+// Two rails, false when cmd-db lacks either.
+bool rails(const char *first, Sm8750CmdDbArc &a, const char *second, Sm8750CmdDbArc &b) {
+    uint8_t *db = sm8750CmdDbCopy();
+    const bool found = !sm8750_cmd_db_arc(db, first, &a) && !sm8750_cmd_db_arc(db, second, &b);
+    sm8750CmdDbFree(db);
+    return found;
 }
-QcomRpmhResource gLcx, gLmx;
+Sm8750CmdDbArc gLcx, gLmx;
 bool gVoted;
 
 // Apps RSC DRV-2 writes go through XNU's unified RPMh transport (sm8750_rpmh_write_batch).
@@ -468,7 +467,7 @@ int writeBatch(const uint32_t *addresses, const uint32_t *values, unsigned count
 }
 
 int vote(uint32_t lcx, uint32_t lmx, const char *why) {
-    const uint32_t addresses[] = {gLcx.address, gLmx.address};
+    const uint32_t addresses[] = {gLcx.addr, gLmx.addr};
     const uint32_t values[] = {lcx, lmx};
     return writeBatch(addresses, values, 2, why);
 }
@@ -939,17 +938,12 @@ bool start() {
     stage(Sm8750AdspLoadState);
 
     begin(Sm8750AdspRails, "cmd-db lcx.lvl/lmx.lvl, highest level, the kernel's RPMh transport");
-    // A copy of the command database, held only while the levels are looked up.
-    struct CmdDbCopy {uint8_t *bytes = static_cast<uint8_t *>(IOMallocData(kCmdDbSize)); ~CmdDbCopy() {if (bytes) IOFreeData(bytes, kCmdDbSize);}} copy;
-    uint8_t *const db = copy.bytes;
-    uint32_t lcx = 0, lmx = 0;
-    if (!db || !readCmdDb(db) || qcom_cmd_db_find(db, kCmdDbSize, "lcx.lvl", &gLcx) || qcom_cmd_db_find(db, kCmdDbSize, "lmx.lvl", &gLmx) ||
-        qcom_rpmh_level_index(&gLcx, 0xffffffffu, &lcx) || qcom_rpmh_level_index(&gLmx, 0xffffffffu, &lmx)) {
+    if (!rails("lcx.lvl", gLcx, "lmx.lvl", gLmx)) {
         fail(Sm8750AdspRails, -2); release(dtb); release(adsp); return false;
     }
-    say("cmd-db: lcx.lvl at %#x (%u levels, top %u), lmx.lvl at %#x (%u levels, top %u)", gLcx.address, gLcx.level_count,
-        gLcx.level_count ? gLcx.levels[gLcx.level_count - 1] : 0, gLmx.address, gLmx.level_count,
-        gLmx.level_count ? gLmx.levels[gLmx.level_count - 1] : 0);
+    const uint32_t lcx = gLcx.count - 1, lmx = gLmx.count - 1;
+    say("cmd-db: lcx.lvl at %#x (%u levels, top %u), lmx.lvl at %#x (%u levels, top %u)", gLcx.addr, gLcx.count, gLcx.vlvl[lcx],
+        gLmx.addr, gLmx.count, gLmx.vlvl[lmx]);
     gVoted = true;   // a vote that did not complete may still take effect: it is taken back at handover or on a failure
     if ((rc = vote(lcx, lmx, "proxy votes for the DSP start"))) {
         fail(Sm8750AdspRails, rc); dropVotes(); release(dtb); release(adsp); return false;
@@ -1029,7 +1023,7 @@ QcomSmp2p gSoccpP2p;
 QcomSmemPartition gSoccpPart;
 bool gSoccpWatch;
 uint32_t gSoccpBits;
-QcomRpmhResource gCx, gMx;
+Sm8750CmdDbArc gCx, gMx;
 const char *soccpDstateName(uint32_t v) {
     return v == 0xffffffffu ? "not read" : v & kSoccpD3 ? "D3" : v & 4u ? "D1" : v & 2u ? "D0" : "unknown";
 }
@@ -1037,24 +1031,21 @@ const char *soccpDstateName(uint32_t v) {
 // CX and MX at their highest level while the image starts (Linux's proxy power domains), beside the other votes on DRV-2.
 bool soccpProxy(bool on) {
     if (!on) {
-        if (!gCx.address) return true;
-        const kern_return_t cx = sm8750_rpmh_proxy_arc(kPasSoccp, gCx.address, 0), mx = sm8750_rpmh_proxy_arc(kPasSoccp, gMx.address, 0);
+        if (!gCx.count) return true;
+        const kern_return_t cx = sm8750_rpmh_proxy_arc(kPasSoccp, gCx.addr, 0), mx = sm8750_rpmh_proxy_arc(kPasSoccp, gMx.addr, 0);
         say("soccp: CX/MX proxy votes taken back (kr %d, %d)", cx, mx);
         gCx = {}; gMx = {};
         return !cx && !mx;
     }
-    struct CmdDbCopy {uint8_t *bytes = static_cast<uint8_t *>(IOMallocData(kCmdDbSize)); ~CmdDbCopy() {if (bytes) IOFreeData(bytes, kCmdDbSize);}} copy;
-    uint32_t cx = 0, mx = 0;
-    if (!copy.bytes || !readCmdDb(copy.bytes) || qcom_cmd_db_find(copy.bytes, kCmdDbSize, "cx.lvl", &gCx) ||
-        qcom_cmd_db_find(copy.bytes, kCmdDbSize, "mx.lvl", &gMx) || qcom_rpmh_level_index(&gCx, 0xffffffffu, &cx) ||
-        qcom_rpmh_level_index(&gMx, 0xffffffffu, &mx)) {
+    if (!rails("cx.lvl", gCx, "mx.lvl", gMx)) {
         gCx = {}; gMx = {};
         say("soccp: cx.lvl/mx.lvl not found in cmd-db: no proxy votes, the start goes on at the rails' current levels");
         return false;
     }
-    const kern_return_t krc = sm8750_rpmh_proxy_arc(kPasSoccp, gCx.address, cx), krm = sm8750_rpmh_proxy_arc(kPasSoccp, gMx.address, mx);
-    say("soccp: CX/MX proxy votes for the start: cx.lvl %#x level %u (kr %d), mx.lvl %#x level %u (kr %d)", gCx.address, cx, krc,
-        gMx.address, mx, krm);
+    const uint32_t cx = gCx.count - 1, mx = gMx.count - 1;
+    const kern_return_t krc = sm8750_rpmh_proxy_arc(kPasSoccp, gCx.addr, cx), krm = sm8750_rpmh_proxy_arc(kPasSoccp, gMx.addr, mx);
+    say("soccp: CX/MX proxy votes for the start: cx.lvl %#x level %u (kr %d), mx.lvl %#x level %u (kr %d)", gCx.addr, cx, krc,
+        gMx.addr, mx, krm);
     return !krc && !krm;
 }
 
@@ -1197,13 +1188,12 @@ extern "C" void erhai_adsp_irq_counters(uint64_t *irqs, uint64_t *wakeups, uint6
 
 extern "C" int erhai_adsp_vrm_enable(const char *resource, uint32_t millivolts) {
     if (!resource) return -22;
-    auto *db = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
-    if (!db) return -12;
-    QcomRpmhResource target = {};
-    int rc = readCmdDb(db) ? qcom_cmd_db_find(db, kCmdDbSize, resource, &target) : -5;
-    IOFreeData(db, kCmdDbSize);
+    uint8_t *db = sm8750CmdDbCopy();
+    Sm8750CmdDbEntry vrm;
+    int rc = sm8750_cmd_db_find(db, resource, Sm8750CmdDbSlaveVrm, &vrm);
+    sm8750CmdDbFree(db);
     if (rc) return rc;
-    const uint32_t base = target.address;
+    const uint32_t base = vrm.addr;
     const uint32_t address[] = {base, base + 8, base + 4};
     const uint32_t data[] = {millivolts, 7, 1};
     // Preserve programmable system regulators when millivolts is zero.

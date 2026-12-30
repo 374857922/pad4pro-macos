@@ -46,7 +46,7 @@ static uint32_t y(const std::array<uint32_t,3> &vote,unsigned bcm) {return vote[
 static Sm8750RpmhResources resources()
 {
     Sm8750RpmhResources r{};
-    r.sh0={0x50008,4800000,64,1,1,8};r.mc0={0x50004,4800000,16,0,1,8};r.acv={0x50000,0,0,0,1,8};
+    r.sh0={0x50008,4800000,64,1};r.mc0={0x50004,4800000,16,0};r.acv={0x50000,0,0,0};
     return r;
 }
 static const Sm8750RpmhResources res=resources();

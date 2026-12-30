@@ -24,7 +24,6 @@
 } while (0)
 
 int Sm8750RpmhWriteActive(const Sm8750RpmhIo *, const Sm8750RpmhCmd *, unsigned, uint32_t, Sm8750RpmhResult *) { return 0; }
-int Sm8750RpmhArcLevel(const Sm8750RpmhArc *, uint32_t, uint32_t *) { return 0; }
 IOReturn A830GmuFirmware::load(const A830GmuBlocks &, A830GmuIo &, NativeAdrenoGmuMemory &, unsigned)
 {
     return kIOReturnSuccess;

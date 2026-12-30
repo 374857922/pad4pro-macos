@@ -46,7 +46,7 @@ enum Adreno830Knob : uint32_t {
 static_assert(uint32_t(Adreno830KnobCount)<=32,"Adreno830Board::flags: a bit per knob");
 struct Adreno830Board {
     uint32_t magic,version;
-    Adreno830Window gpu,rscc,cx_dbgc,cx_misc,gmu,gmu_ao,gpucc,gcc,smmu,cmd_db,smem,zap,qfprom,rsc_drv2,
+    Adreno830Window gpu,rscc,cx_dbgc,cx_misc,gmu,gmu_ao,gpucc,gcc,smmu,smem,zap,qfprom,rsc_drv2,
                     aoss_msgram,ipcc,tsens_tm;           /* the last three are optional: the M3 QMP step, M11 thermal */
     uint32_t chip_id,soc_id;                          /* 0x44050001, 618 */
     uint32_t irq_gpu,irq_cx_host,irq_hfi,irq_gmu;    /* 332, 112, 336, 337 */

@@ -33,6 +33,7 @@
 #include <sys/kern_control.h>
 #include <sys/kpi_mbuf.h>
 #include "BootArg.h"
+#include "CmdDbCopy.h"
 #include "Sm8750WifiNet.h"
 #include "Sm8750WifiRadio.h"
 #include "Sm8750SmmuStream.h"
@@ -393,40 +394,26 @@ uint16_t gRailPpid[kRailCount];
 int gRailApid[kRailCount];   // Valid only with the corresponding nonzero PPID.
 // The PCIe NoC's bus clock manager (WifiHw.h, kNocBcmName): its RPMh address and aux data from cmd-db, and whether our vote stands.
 struct NocBcm {
-  uint32_t address = 0, vote = 0;
-  BcmAux aux;
-  int rc = -2;
+  Sm8750CmdDbBcm bcm = {};
+  uint32_t vote = 0;
+  int rc = Sm8750CmdDbUnreadable;
   bool voted = false;
 };
 NocBcm gNoc;
 
 void readCmdDb()
 {
-  uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCmdDbBytes));
-  if (!copy) {
-    note("cmd-db: no memory for its copy");
-    return;
+  uint8_t *db = sm8750CmdDbCopy();
+  if (!db) note("cmd-db: no copy");
+  Sm8750CmdDbEntry vrm;
+  for (unsigned i = 0; i < kRailCount; ++i) {
+    sm8750_cmd_db_find(db, kRails[i].cmdDb, Sm8750CmdDbSlaveVrm, &vrm);
+    gRailAddress[i] = vrm.addr;
   }
-  // memory, not MMIO: one mapping of the whole region (ErhaiKeyboard's way), copied out word by word and released
-  IODeviceMemory *m = IODeviceMemory::withRange(kCmdDb, kCmdDbBytes);
-  IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-  if (m) m->release();
-  if (!map) {
-    IOFreeData(copy, kCmdDbBytes);
-    note("cmd-db: cannot map %#llx", (unsigned long long)kCmdDb);
-    return;
-  }
-  const uintptr_t va = uintptr_t(map->getVirtualAddress());
-  for (uint32_t i = 0; i < kCmdDbBytes; i += 4) {
-    const uint32_t w = rd32(va + i);
-    memcpy(copy + i, &w, 4);
-  }
-  map->release();
-  for (unsigned i = 0; i < kRailCount; ++i)
-    if (cmdDbFind(copy, kCmdDbBytes, kRails[i].cmdDb, &gRailAddress[i])) gRailAddress[i] = 0;
-  if (cmdDbFind(copy, kCmdDbBytes, SM8750_WCN_REF_CLOCK, &gRefClockAddress)) gRefClockAddress = 0;
-  gNoc.rc = cmdDbBcm(copy, kCmdDbBytes, kNocBcmName, &gNoc.address, gNoc.aux);
-  IOFreeData(copy, kCmdDbBytes);
+  sm8750_cmd_db_find(db, SM8750_WCN_REF_CLOCK, Sm8750CmdDbSlaveVrm, &vrm);
+  gRefClockAddress = vrm.addr;
+  gNoc.rc = sm8750_cmd_db_bcm(db, kNocBcmName, &gNoc.bcm);
+  sm8750CmdDbFree(db);
 }
 
 // Under the PMU lock: Sm8750Bluetooth reads the same peripherals through the same observer channel. While the charger, the DSP and
@@ -722,19 +709,19 @@ int hwVrm(const char *resource, const Sm8750WcnVrmCmd *cmds, unsigned count)
 void nocVote(bool on)
 {
   if (!on && !gNoc.voted) return;
-  if (!gNoc.address || (gNoc.rc && gNoc.rc != -4)) {
+  if (gNoc.rc) {
     if (on) note("PCIe NoC: %s is not in cmd-db (%d): not voted; the chip's DMA may not reach memory", kNocBcmName, gNoc.rc);
     return;
   }
   const uint64_t kbps = on ? uint64_t(kPcieLanes) * pcieLaneKbps(kLinkGen) : 0;
-  uint32_t peak = on ? bcmVote(kbps, gNoc.aux.unit, gNoc.aux.width, kNocBusWidth) : 0;
+  uint32_t peak = on ? bcmVote(kbps, gNoc.bcm.unit, gNoc.bcm.width, kNocBusWidth) : 0;
   const bool smallest = on && !peak;
   if (smallest) peak = 1;
   const Sm8750WcnVrmCmd cmd = {0, bcmCommand(0, peak)};
-  const int rc = rpmhSend(kNocBcmName, gNoc.address, &cmd, 1);
+  const int rc = rpmhSend(kNocBcmName, gNoc.bcm.addr, &cmd, 1);
   note("PCIe NoC: %s %s: peak %llu kB/s (Gen%u x%u) -> vote %u%s (unit %u, width %u, bus width %u), command %08x: %s (%d)",
        kNocBcmName, on ? "voted" : "withdrawn", (unsigned long long)kbps, kLinkGen, kPcieLanes, peak,
-       smallest ? " (the smallest: no aux data)" : "", gNoc.aux.unit, gNoc.aux.width, kNocBusWidth, cmd.value,
+       smallest ? " (the smallest: no aux data)" : "", gNoc.bcm.unit, gNoc.bcm.width, kNocBusWidth, cmd.value,
        rc ? "NOT taken" : "taken", rc);
   if (!rc) {
     gNoc.voted = on;

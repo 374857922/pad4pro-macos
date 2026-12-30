@@ -44,6 +44,7 @@
 #include "DpuBacklight.h"
 #include "DpuCommandPanel.h"
 #endif
+#include <CmdDbCopy.h>
 #include <Sm8750Bandwidth.h>
 #include <Sm8750MmVotes.h>
 #include <Sm8750RpmhVote.h>
@@ -623,8 +624,6 @@ void sleepProbeLoop(void *, wait_result_t)
 // that fails leaves the display dark for the boot. Nothing is loaded from a display block the rebuild did not power (the gate is read
 // first).
 constexpr uint32_t kExternalDownMs = 1000;   // an external display's link, taken down in an ordinary sleep before this is asked
-constexpr uint64_t kCmdDb = 0x81c60000, kCmdDbBytes = 0x20000;   // AOP's command database (read only, copied once)
-constexpr unsigned kCmdDbVrm = 4;              // cmd-db's slave id of a VRM resource (Linux cmd-db.h CMD_DB_HW_VRM)
 constexpr uint32_t kVrmEnable = 0x4;           // qcom-rpmh-regulator.c RPMH_REGULATOR_REG_ENABLE
 constexpr uint32_t kRpmhActive = 0, kRpmhSleep = 2;
 constexpr uint32_t kMmTagDisplay = 0x44495350u;   // "DISP"
@@ -650,7 +649,7 @@ bool gColdDown;                        // the wake rebuilds the display, from gC
 cold::Stage gColdReached;
 bool gColdSleepVote;                   // MMCX's SLEEP vote is 0 for this sleep
 cold::Snapshot *gColdSnap;             // null with gColdWhy
-Sm8750MmArc gColdMmcx;
+Sm8750CmdDbArc gColdMmcx;
 uint32_t gColdLdo;                      // the panel's vddio VRM (board.toml [display.panel.power] vddio)
 Sm8750MmVotes gColdVotes;
 uint32_t gColdMisses, gColdRefused;
@@ -699,7 +698,7 @@ struct ColdIo {
 } gColdIo;
 
 uint32_t coldMmAddress(void *, unsigned r) { return r == SM8750_MM_MMCX ? gColdMmcx.addr : 0; }
-int coldMmLevel(void *, unsigned r, uint32_t vlvl, uint32_t *hlvl) { return r == SM8750_MM_MMCX ? sm8750_mm_arc_level(&gColdMmcx, vlvl, hlvl) : -3; }
+int coldMmLevel(void *, unsigned r, uint32_t vlvl, uint32_t *hlvl) { return r == SM8750_MM_MMCX ? sm8750_cmd_db_level(&gColdMmcx, vlvl, hlvl) : -3; }
 int coldMmSend(void *, const Sm8750MmCmd *cmds, unsigned n)
 {
   sm8750_rpmh_cmd c[SM8750_MM_RESOURCES];
@@ -755,23 +754,15 @@ void coldCcNote(const char *tag)
 // cmd-db's two resources, and the display's MMCX need.
 const char *coldRails()
 {
-  uint8_t *db = static_cast<uint8_t *>(IOMallocData(kCmdDbBytes));
-  IODeviceMemory *m = db ? IODeviceMemory::withRange(kCmdDb, kCmdDbBytes) : nullptr;
-  IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-  if (m) m->release();
-  const char *why = map ? nullptr : "cmd-db could not be read";
-  if (map) {
-    const uintptr_t va = uintptr_t(map->getVirtualAddress());
-    for (uint32_t i = 0; i < kCmdDbBytes; i += 4) {
-      const uint32_t w = rd32(va + i);
-      memcpy(db + i, &w, 4);
-    }
-    map->release();
-    if (cold::kVddio && sm8750_mm_cmd_db(db, kCmdDbBytes, cold::kVddio, kCmdDbVrm, &gColdLdo, nullptr, nullptr))
-      why = "cmd-db has no panel vddio";
-    if (sm8750_mm_cmd_db_arc(db, kCmdDbBytes, "mmcx.lvl", &gColdMmcx)) why = "cmd-db has no mmcx.lvl";
+  uint8_t *db = sm8750CmdDbCopy();
+  const char *why = db ? nullptr : "cmd-db could not be read";
+  if (db) {
+    Sm8750CmdDbEntry vddio = {};
+    if (cold::kVddio && sm8750_cmd_db_find(db, cold::kVddio, Sm8750CmdDbSlaveVrm, &vddio)) why = "cmd-db has no panel vddio";
+    if (sm8750_cmd_db_arc(db, "mmcx.lvl", &gColdMmcx)) why = "cmd-db has no mmcx.lvl";
+    gColdLdo = vddio.addr;
+    sm8750CmdDbFree(db);
   }
-  if (db) IOFreeData(db, kCmdDbBytes);
   if (!gColdMmcx.addr) return why;
   gColdVotes.words = sm8750_mm_votes;
   gColdVotes.lock = &sm8750_mm_votes_owner;

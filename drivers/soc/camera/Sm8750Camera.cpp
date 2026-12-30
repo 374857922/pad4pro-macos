@@ -17,7 +17,7 @@
 #include <Sm8750SensorsContract.h>
 #include "CameraPower.h"
 #include "CameraStream.h"
-#include "CmdDb.h"
+#include "CmdDbCopy.h"
 #include "Sm8750RpmhVote.h"
 #include "CameraSurvey.h"
 #include "Sm8750CameraABI.h"
@@ -257,28 +257,21 @@ int pmicRead(void *, int apid, uint8_t reg, uint8_t *value, unsigned n)
 }
 
 // ---------------------------------------------------------------------------------------------------------------- cmd-db
-uint8_t *gCmdDb;   // a copy, read once (IOMallocData), freed at the end of the run
-int cmdDbLookup(void *, const char *name, uint32_t *address)
+uint8_t *gCmdDb;   // read once, kept
+const uint8_t *cmdDb()
 {
   if (!gCmdDb) {
     stackCheck("cmd-db's mapping");
-    uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCmdDbBytes));
-    IODeviceMemory *m = copy ? IODeviceMemory::withRange(kCmdDb, kCmdDbBytes) : nullptr;
-    IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-    if (m) m->release();
-    if (!map) {
-      if (copy) IOFreeData(copy, kCmdDbBytes);
-      return -12;
-    }
-    const uintptr_t va = uintptr_t(map->getVirtualAddress());
-    for (uint32_t i = 0; i < kCmdDbBytes; i += 4) {
-      const uint32_t w = rd32(va + i);
-      memcpy(copy + i, &w, 4);
-    }
-    map->release();
-    gCmdDb = copy;
+    gCmdDb = sm8750CmdDbCopy();
   }
-  return sm8750_rpmh::cmdDbFind(gCmdDb, kCmdDbBytes, name, address);
+  return gCmdDb;
+}
+int cmdDbLookup(void *, const char *name, uint32_t *address)
+{
+  Sm8750CmdDbEntry vrm;
+  const int rc = sm8750_cmd_db_find(cmdDb(), name, Sm8750CmdDbSlaveVrm, &vrm);
+  *address = vrm.addr;
+  return rc;
 }
 const Pmic gPmic = {nullptr, pmicApid, pmicRead, cmdDbLookup};
 
@@ -306,36 +299,31 @@ void lockRelease(volatile uint32_t *word)
 
 // ------------------------------------------------------------------ the shared multimedia votes (Sm8750MmVotes.h): MXC, MMCX, MM1
 // This kext is the helper's camera client: CAMCC's domains (levels 2 and 3), MM1 for the camera NoC (level 3). The resources from
-// the cmd-db copy (the helper's reader), each update one batch of the kernel's RPMh service.
-Sm8750MmArc gArc[2];   // mxc.lvl, mmcx.lvl
-uint32_t gMm1Addr;
+// the cmd-db copy, each update one batch of the kernel's RPMh service.
+Sm8750CmdDbArc gArc[2];   // mxc.lvl, mmcx.lvl
+Sm8750CmdDbBcm gMm1;
 int gMmLookup = 1;    // 1 not looked up, 0 found, negative missing
 const char *gMmMissing = "";
 int mmLookup()
 {
   if (gMmLookup <= 0) return gMmLookup;
-  uint32_t any = 0;
-  (void)cmdDbLookup(nullptr, "mxc.lvl", &any);   // the copy, made once
-  if (!gCmdDb) {
-    gMmMissing = "cmd-db";
-    return gMmLookup = -12;
-  }
-  int rc = sm8750_mm_cmd_db_arc(gCmdDb, kCmdDbBytes, "mxc.lvl", &gArc[0]);
+  const uint8_t *db = cmdDb();
+  int rc = sm8750_cmd_db_arc(db, "mxc.lvl", &gArc[0]);
   if (rc) gMmMissing = "mxc.lvl";
-  if (!rc && (rc = sm8750_mm_cmd_db_arc(gCmdDb, kCmdDbBytes, "mmcx.lvl", &gArc[1]))) gMmMissing = "mmcx.lvl";
-  if (!rc && (rc = sm8750_mm_cmd_db(gCmdDb, kCmdDbBytes, "MM1", SM8750_MM_SLAVE_BCM, &gMm1Addr, nullptr, nullptr))) gMmMissing = "MM1";
-  if (!rc && (gArc[0].addr == gArc[1].addr || gMm1Addr == gArc[0].addr || gMm1Addr == gArc[1].addr)) {
-    rc = -3;
+  if (!rc && (rc = sm8750_cmd_db_arc(db, "mmcx.lvl", &gArc[1]))) gMmMissing = "mmcx.lvl";
+  if (!rc && (rc = sm8750_cmd_db_bcm(db, "MM1", &gMm1))) gMmMissing = "MM1";
+  if (!rc && (gArc[0].addr == gArc[1].addr || gMm1.addr == gArc[0].addr || gMm1.addr == gArc[1].addr)) {
+    rc = Sm8750CmdDbCorrupt;
     gMmMissing = "distinct addresses";
   }
   gMmLookup = rc ? rc : 0;
   if (!rc)
     note("votes: mxc.lvl %#x (%u levels, top vlvl %#x), mmcx.lvl %#x (%u levels), MM1 %#x", gArc[0].addr, gArc[0].count,
-         gArc[0].vlvl[gArc[0].count - 1], gArc[1].addr, gArc[1].count, gMm1Addr);
+         gArc[0].vlvl[gArc[0].count - 1], gArc[1].addr, gArc[1].count, gMm1.addr);
   return gMmLookup;
 }
-uint32_t mmAddress(void *, unsigned r) { return r == SM8750_MM_MXC ? gArc[0].addr : r == SM8750_MM_MMCX ? gArc[1].addr : r == SM8750_MM_MM1 ? gMm1Addr : 0; }
-int mmLevel(void *, unsigned r, uint32_t vlvl, uint32_t *hlvl) { return r < 2 ? sm8750_mm_arc_level(&gArc[r], vlvl, hlvl) : -3; }
+uint32_t mmAddress(void *, unsigned r) { return r == SM8750_MM_MXC ? gArc[0].addr : r == SM8750_MM_MMCX ? gArc[1].addr : r == SM8750_MM_MM1 ? gMm1.addr : 0; }
+int mmLevel(void *, unsigned r, uint32_t vlvl, uint32_t *hlvl) { return r < 2 ? sm8750_cmd_db_level(&gArc[r], vlvl, hlvl) : -3; }
 int mmSend(void *, const Sm8750MmCmd *cmds, unsigned n)
 {
   sm8750_rpmh_cmd batch[SM8750_MM_RESOURCES];

@@ -76,7 +76,7 @@ using sm8750smmu::planSmmuStream;
 #include "UsbCold.h"          // the cold start
 #include "LogCursor.h"        // the console's reader of the kernel log ring
 #include <Sm8750RpmhVote.h>
-#include "CmdDb.h"
+#include "CmdDbCopy.h"
 #include "Sm8750WcnRails.h"   // the VRM registers
 #include "Sm8750Irq.h"
 #include <Sm8750PowerContract.h>
@@ -1371,29 +1371,23 @@ bool coldCmdDb()
   using namespace sm8750hw;
   if (gCmdDbTried) return gCmdDbOk;
   gCmdDbTried = true;
-  uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCmdDbBytes));
-  Region db = {};
-  if (!copy || !mapRegion(db, kCmdDb, kCmdDbBytes)) {
-    if (copy) IOFreeData(copy, kCmdDbBytes);
-    note("cold: cmd-db: cannot map %#llx or allocate its copy: no rail can be voted", (unsigned long long)kCmdDb);
+  uint8_t *db = sm8750CmdDbCopy();
+  if (!db) {
+    note("cold: cmd-db: no copy: no rail can be voted");
     return false;
   }
-  for (uint32_t i = 0; i < kCmdDbBytes; i += 4) {
-    const uint32_t w = rd32(db.va + i);
-    memcpy(copy + i, &w, 4);
-  }
-  db.map->release();
   gCmdDbOk = true;
   char line[200];
   size_t n = 0;
   for (unsigned i = 0; i < cold::kRails && n < sizeof line; ++i) {
-    const int rc = sm8750_rpmh::cmdDbFind(copy, kCmdDbBytes, cold::kRailTable[i].cmdDb, &gRailAddr[i]);
-    if (rc) gRailAddr[i] = 0;
+    Sm8750CmdDbEntry vrm;
+    const int rc = sm8750_cmd_db_find(db, cold::kRailTable[i].cmdDb, Sm8750CmdDbSlaveVrm, &vrm);
+    gRailAddr[i] = vrm.addr;
     gCmdDbOk = gCmdDbOk && !rc;
     n += size_t(rc ? snprintf(line + n, sizeof line - n, "%s%s none (%d)", i ? ", " : "", cold::kRailTable[i].cmdDb, rc)
                    : snprintf(line + n, sizeof line - n, "%s%s %#x", i ? ", " : "", cold::kRailTable[i].cmdDb, gRailAddr[i]));
   }
-  IOFreeData(copy, kCmdDbBytes);
+  sm8750CmdDbFree(db);
   note("cold: cmd-db: %s", line);
   return gCmdDbOk;
 }

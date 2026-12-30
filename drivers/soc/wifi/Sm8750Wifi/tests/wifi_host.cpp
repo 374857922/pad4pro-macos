@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host test of what the power-up asks before its first write (WifiSurvey.h): the cmd-db lookup and the PCIe NoC's vote, and the
+// Host test of what the power-up asks before its first write (WifiSurvey.h): the PCIe NoC's vote, and the
 // supplies' regulators over an SPMI arbiter model, with no store other than the observer channel's read commands.
 #include "WifiSurvey.h"
 #include <cstdio>
@@ -12,54 +12,8 @@ using namespace sm8750wifi;
 static int failures;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
-static void testCmdDb()
+static void testNocVote()
 {
-  std::vector<uint8_t> db(4096, 0);
-  auto put16 = [&](size_t at, uint32_t v) { db[at] = uint8_t(v); db[at + 1] = uint8_t(v >> 8); };
-  auto put32 = [&](size_t at, uint32_t v) { put16(at, v & 0xffff); put16(at + 2, v >> 16); };
-  put32(4, kCmdDbMagic);
-  put16(8, 3);        // slave 0: VRM
-  put16(10, 0);       // header offset (from byte 144)
-  put16(14, 2);       // two entries
-  const char *names[2] = {"ldof3", "smpi7"};
-  for (unsigned e = 0; e < 2; ++e) {
-    std::memcpy(&db[144 + 24 * e], names[e], std::strlen(names[e]));
-    put32(144 + 24 * e + 16, 0x30000 + 0x100 * e);
-  }
-  uint32_t address = 0;
-  CHECK(cmdDbFind(db.data(), db.size(), "ldof3", &address) == 0 && address == 0x30000);
-  CHECK(cmdDbFind(db.data(), db.size(), "smpi7", &address) == 0 && address == 0x30100);
-  CHECK(cmdDbFind(db.data(), db.size(), "smpg3", &address) == -2);
-
-  // A second slave (BCM, id 5) with SN4 and its aux data: the data area of that slave at +0x200, the entry's aux at +0x10.
-  put16(24, 5);        // slave 1
-  put16(26, 0x100);    // its entries at 144 + 0x100
-  put16(28, 0x200);    // its data at 144 + 0x200
-  put16(30, 2);
-  std::memcpy(&db[144 + 0x100], "SN4", 3);
-  put32(144 + 0x100 + 16, 0x50020);
-  put16(144 + 0x100 + 20, 8);       // 8 bytes of aux
-  put16(144 + 0x100 + 22, 0x10);
-  const size_t aux = 144 + 0x200 + 0x10;
-  put32(aux, 1000);                 // unit
-  put16(aux + 4, 16);               // width
-  db[aux + 6] = 4;                  // clock domain
-  std::memcpy(&db[144 + 0x100 + 24], "SN7", 3);
-  put32(144 + 0x100 + 24 + 16, 0x50030);
-  put16(144 + 0x100 + 24 + 20, 4);  // too short to carry unit, width and domain
-  put16(144 + 0x100 + 24 + 22, 0x20);
-  BcmAux bcm;
-  CHECK(cmdDbBcm(db.data(), db.size(), "SN4", &address, bcm) == 0 && address == 0x50020 && bcm.unit == 1000 && bcm.width == 16 &&
-        bcm.domain == 4);
-  CHECK(cmdDbFind(db.data(), db.size(), "SN4", &address) == 0 && address == 0x50020);
-  CHECK(cmdDbBcm(db.data(), db.size(), "SN7", &address, bcm) == -4 && address == 0x50030 && bcm.unit == 0);
-  CHECK(cmdDbBcm(db.data(), db.size(), "SN9", &address, bcm) == -2);
-  put16(144 + 0x100 + 20, 0x4000);  // aux past the copy: no aux
-  uint64_t at = 1;
-  uint32_t length = 1;
-  CHECK(cmdDbEntry(db.data(), db.size(), "SN4", &address, &at, &length) == 0 && at == 0 && length == 0);
-  CHECK(cmdDbBcm(db.data(), db.size(), "SN4", &address, bcm) == -4);
-
   // The vote: Gen2 x2 (1 000 000 kB/s) over a bus 8 bytes wide, aux width 16, unit 1000: 2 000 000 x 1000 / 1000, clamped.
   CHECK(pcieLaneKbps(1) == 250000 && pcieLaneKbps(2) == 500000 && pcieLaneKbps(3) == 984500);
   CHECK(bcmVote(2 * pcieLaneKbps(2), 1000, 16, kNocBusWidth) == kBcmVoteMask);
@@ -70,9 +24,6 @@ static void testCmdDb()
   CHECK(bcmCommand(0, 0) == kBcmCommit);                                     // the vote withdrawn: commit, not valid
   CHECK(bcmCommand(0x5000, 0x5000) == (kBcmCommit | kBcmValid | kBcmVoteMask << kBcmVoteXShift | kBcmVoteMask));
   CHECK(!(bcmCommand(kBcmVoteMask, kBcmVoteMask) & 0x90000000u));            // bits 31 and 28 clear (Sm8750Gpu's BCM rule)
-
-  put32(4, 0);
-  CHECK(cmdDbFind(db.data(), db.size(), "ldof3", &address) == -1);
 }
 
 // ------------------------------------------------------------------------------------------------------- the SPMI arbiter model
@@ -190,7 +141,7 @@ static void testRegulatorsAskedAgain()
 
 int main()
 {
-  testCmdDb();
+  testNocVote();
   testRegulators();
   testRegulatorsAskedAgain();
   if (failures) {

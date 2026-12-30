@@ -185,8 +185,6 @@ constexpr uint32_t kH2xEnable = 1, kSoftIntH2a = 1;                 // HOST2XTEN
 constexpr uint32_t kHfiResponseMs = 1000;                           // HW_RESPONSE_TIMEOUT_VALUE
 
 // ------------------------------------------------------------------------------------------------------------- RPMh
-// The AOP command database (DT aop-cmd-db@81c60000, 0x20000, no-map).
-constexpr uint64_t kCmdDb = 0x81c60000, kCmdDbBytes = 0x20000;
 // The resources (rpmhpd.c sm8750: mxc "mxc.lvl", mmcx_w_cx_parent "mmcx.lvl"; interconnect sm8750.c: BCM "MM1", enable_mask BIT(0)).
 constexpr const char *kArcMxc = "mxc.lvl", *kArcMmcx = "mmcx.lvl", *kBcmMm1 = "MM1";
 // Corners (RPMH_REGULATOR_LEVEL_*; DT rpmhpd opp table): what the core needs. VIDEO_CC itself: MMCX and MXC at low_svs (its

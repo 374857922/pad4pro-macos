@@ -8,7 +8,7 @@
 //
 // The Hw (a duck type: the kernel's in Sm8750Video.cpp, the model in tests/bringup_host.cpp): VideoOps.h's rd/wr/delayUs/sleepMs/
 // nowUs/note/stage, VideoRpmh.h's rpmhWrite, VideoFirmware.h's firmware, carveout and secure-call members, and:
-//   const uint8_t *cmdDb(uint32_t *bytes)   the AOP command database (a snapshot, kCmdDbBytes; nullptr when not readable)
+//   const uint8_t *cmdDb()                  a copy of the AOP command database (CmdDb.h; nullptr when not readable)
 //   bool dmaAllocArena(const Dma &d, Arena &a, uint32_t bytes) / void dmaFreeArena(Arena &a)   one session's arena (below)
 // The includer declares snprintf (libkern/libkern.h in the kernel, <stdio.h> on the host).
 #pragma once
@@ -204,9 +204,8 @@ class Bringup {
   int run()
   {
     rep = Report{};
-    uint32_t bytes = 0;
-    const uint8_t *db = hw.cmdDb(&bytes);
-    res = rpmh::resources(db, bytes);
+    const uint8_t *db = hw.cmdDb();
+    res = rpmh::resources(db);
     if (res.error) {
       hw.note("rpmh: cmd-db %s: %s (error %d): nothing powered", db ? "read" : "not readable", res.missing ? res.missing : "-", res.error);
       return finish(kStepRails, kErrRpmh);

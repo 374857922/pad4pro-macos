@@ -20,7 +20,8 @@ Re-expressed (nothing linked; these files are BSD-2-Clause-Patent, this reposito
     ARC table's count up to the zero padding, the corner rule (the first hlvl whose vlvl reaches the request), the BCM command
     encoding, and Sm8750RpmhWriteActive's protocol (the DRV-2 owner word, the version-selected layout, the idle-TCS test, the
     masked IRQ_ENABLE bit, MSGID/ADDR/DATA, WAIT_FOR_CMPL, CMD_ENABLE, AMC mode, read-backs, the trigger, the completion test, the
-    clean-up, a TCS that never completed left as evidence) -> VideoRpmh.h, written fresh around the video's three resources.
+    clean-up, a TCS that never completed left as evidence) -> VideoRpmh.h (cmd-db: drivers/common/rpmh/CmdDb.h),
+    written fresh around the video's three resources.
   package/PianoWifi/PianoWifi.cpp (sha256 a33ceb1d998a28b8c6ba597e42f49731b19f3b57caed07533d828f0b7fa51308) and
     package/PianoPower/PianoAdsp.cpp (sha256 9b90b3d9ed1f53c12baee6378f653b7143c1b0c19dca754f24aa85c52900918a): how a kext imports
     PianoA830's DRV-2 owner word and takes it (compare-exchange for its own tag, 10 us steps, at most 2 s), PianoAdsp.cpp's secure()

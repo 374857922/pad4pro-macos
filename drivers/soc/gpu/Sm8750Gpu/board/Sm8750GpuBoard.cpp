@@ -54,7 +54,6 @@ void fillBoard(Adreno830Board *b)
   b->gpucc = SM8750_GPU_WINDOW_GPUCC;
   b->gcc = SM8750_GPU_WINDOW_GCC;
   b->smmu = SM8750_GPU_WINDOW_SMMU;
-  b->cmd_db = SM8750_GPU_WINDOW_CMD_DB;
   b->smem = SM8750_GPU_WINDOW_SMEM;
   b->zap = SM8750_GPU_WINDOW_ZAP;
   b->qfprom = SM8750_GPU_WINDOW_QFPROM;

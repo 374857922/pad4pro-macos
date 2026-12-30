@@ -36,7 +36,7 @@ void *operator new(size_t, void *) noexcept;
 #include "qbt_transport.h"
 #include <sys/errno.h>
 #include "BtFirmware.h"
-#include "CmdDb.h"
+#include "CmdDbCopy.h"
 #include "ErhaiBtHciShim.h"
 #include "ErhaiBtUartIrq.h"
 #include "GeniUart.h"
@@ -510,34 +510,24 @@ bool gCmdDbRead;
 bool readCmdDb()
 {
   if (gCmdDbRead) return true;
-  uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCmdDbBytes));
-  IODeviceMemory *m = copy ? IODeviceMemory::withRange(kCmdDb, kCmdDbBytes) : nullptr;
-  IOMemoryMap *map = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-  if (m) m->release();
-  if (!map) {
-    if (copy) IOFreeData(copy, kCmdDbBytes);
-    note("cmd-db: cannot map %#llx or allocate its copy", (unsigned long long)kCmdDb);
+  uint8_t *db = sm8750CmdDbCopy();
+  if (!db) {
+    note("cmd-db: no copy");
     return false;
   }
-  const uintptr_t va = uintptr_t(map->getVirtualAddress());
-  for (uint32_t i = 0; i < kCmdDbBytes; i += 4) {
-    const uint32_t w = rd32(va + i);
-    memcpy(copy + i, &w, 4);
-  }
-  map->release();
   char line[300];
   size_t n = 0;
   bool all = true;
   for (unsigned i = 0; i <= SM8750_WCN_VOTED_RAILS && n < sizeof line; ++i) {
     const char *name = i < SM8750_WCN_VOTED_RAILS ? sm8750_wcn_rail_table[i].cmd_db : SM8750_WCN_REF_CLOCK;
-    uint32_t address = 0;
-    const int rc = sm8750_rpmh::cmdDbFind(copy, kCmdDbBytes, name, &address);
-    gResource[i] = {name, rc ? 0 : address};
+    Sm8750CmdDbEntry vrm;
+    const int rc = sm8750_cmd_db_find(db, name, Sm8750CmdDbSlaveVrm, &vrm);
+    gResource[i] = {name, vrm.addr};
     all = all && !rc;
     n += size_t(rc ? snprintf(line + n, sizeof line - n, "%s%s none (%d)", i ? ", " : "", name, rc)
-                   : snprintf(line + n, sizeof line - n, "%s%s %#x", i ? ", " : "", name, address));
+                   : snprintf(line + n, sizeof line - n, "%s%s %#x", i ? ", " : "", name, vrm.addr));
   }
-  IOFreeData(copy, kCmdDbBytes);
+  sm8750CmdDbFree(db);
   note("cmd-db: %s", line);
   gCmdDbRead = true;
   return all;

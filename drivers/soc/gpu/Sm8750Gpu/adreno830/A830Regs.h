@@ -83,8 +83,6 @@
 #define SM8750_GCC_BYTES                0x001F4200u
 #define SM8750_RSC_DRV2_PHYS            0x16520000ull  /* apps_rsc "drv-2"：tcs-offset 0xD00、tcs-distance 0x2A0 [DT][HW] */
 #define SM8750_RSC_DRV2_BYTES           0x00010000u
-#define SM8750_CMD_DB_PHYS              0x81C60000ull  /* aop_cmd_db_region */
-#define SM8750_CMD_DB_BYTES             0x00020000u
 #define SM8750_SMEM_PHYS                0x81D00000ull  /* 只允许读 [0x1000,0x9E000) 与 [0x1FF000,0x200000) [HW] */
 #define SM8750_SMEM_BYTES               0x00200000u
 #define SM8750_QFPROM_PHYS              0x221C8000ull  /* qfprom 中含 GPU 速度档的页 */
@@ -1093,7 +1091,7 @@
 
 /* ===================================================================================================================
  * 14. RPMh 票的编码与 DDR 档（ARCH 4.3.2、4.7.7）[LNX tcs.h、bcm-voter.c、sm8750.c][KGSL adreno_rpmh.c、adreno_gen8_rpmh.c]
- *     发送与 cmd-db 解析在 platform/sm8750/Sm8750Rpmh.*；两种 BCM 用途（GMU 带宽表、主机票）不能混用。
+ *     发送在 platform/sm8750/Sm8750Rpmh.*，cmd-db 解析在 drivers/common/rpmh/CmdDb.h；两种 BCM 用途（GMU 带宽表、主机票）不能混用。
  * =================================================================================================================== */
 #define A830_BCM_TCS_CMD(commit, valid, x, y) \
     ((((uint32_t)(commit) & 1u) << 30) | (((uint32_t)(valid) & 1u) << 29) | \

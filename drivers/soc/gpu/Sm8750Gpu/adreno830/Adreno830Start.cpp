@@ -32,6 +32,7 @@
 #include "NativeAdrenoGmuMemory.h"
 #include "NativeAdrenoGpuContext.h"
 #include "A830Rings.h"
+#include "CmdDbCopy.h"
 #include "Sm8750AossQmp.h"
 #include "Sm8750Tsens.h"
 #include <string.h>
@@ -75,7 +76,7 @@ struct Adreno830Device {
     Adreno830OppMax oppMax;
     A830GmuBlocks gmu_blocks;
     /* S1/S2 */
-    Sm8750RpmhIo cmd_db_io,drv2_io;
+    Sm8750RpmhIo drv2_io;
     Sm8750RpmhHost host;
     Sm8750GpuPowerIo power_io;
     Sm8750GpuPowerTrace power;
@@ -167,10 +168,7 @@ void qmpGive()
 }
 namespace {
 Adreno830Device g830;
-/* The cmd-db snapshot, 128 KiB. On the heap: the collection places a kext's __DATA in the gaps of its own, the largest about 166 KiB,
- * and the snapshot would not fit there with the rest of the driver. adreno830_start allocates it before S0; it is never freed. */
-Sm8750CmdDb *cmdDbHeap;
-#define cmdDbSnapshot (*cmdDbHeap)
+uint8_t *cmdDb;   /* kept: the RSCC snapshots name what they hold */
 
 /* ===== Kernel services ============================================================================================== */
 uint64_t kNowUs()
@@ -323,7 +321,7 @@ bool writeDword(uint32_t dword,uint32_t value)
 uint32_t dwordOr(uint32_t dword,uint32_t fallback) {uint32_t v=fallback;readDword(dword,&v);return v;}
 
 /* ===== IO bindings for the modules ================================================================================== */
-/* cmd-db and DRV-2 (Sm8750RpmhIo), AOSS QMP (same shape): the context is the window id. */
+/* DRV-2 (Sm8750RpmhIo), AOSS QMP (same shape): the context is the window id. */
 uint32_t rpmhRead(void *context,uint32_t offset) {return rd(unsigned(uintptr_t(context)),offset);}
 void rpmhWrite(void *context,uint32_t offset,uint32_t value) {wr(unsigned(uintptr_t(context)),offset,value);}
 void rpmhDelay(void *,unsigned us) {os().delay_us(us);}
@@ -616,14 +614,11 @@ IOReturn stageInputs(Adreno830Device *d,Adreno830Failure *f)
     /* The performance knobs the RUN row will show. */
     s.knobs_set=1;
     adreno830_status_knobs(b->knobs.irq);
-    /* cmd-db (4.1.1): aligned 32-bit copy into the static snapshot, then only the snapshot is parsed. */
     adreno830_status_step(A830S0StepCmdDb);
-    if((r=mapWindow(A830WinCmdDb,b->cmd_db,f,A830S0StepMap))!=kIOReturnSuccess)return r;
-    d->cmd_db_io={reinterpret_cast<void *>(uintptr_t(A830WinCmdDb)),rpmhRead,rpmhWrite,rpmhDelay};
-    int rc=Sm8750CmdDbCopy(&d->cmd_db_io,&cmdDbSnapshot);
-    if(rc==Sm8750RpmhOk)rc=Sm8750RpmhResourcesParse(&cmdDbSnapshot,&d->rpmh);
+    if(!cmdDb)cmdDb=sm8750CmdDbCopy();
+    const int rc=Sm8750RpmhResourcesParse(cmdDb,&d->rpmh);
     if(rc!=Sm8750RpmhOk)
-        return refuse(f,A830S0StepCmdDb,A830ReasonCmdDb,b->cmd_db.phys,uint64_t(int64_t(rc)),d->rpmh.failed,kIOReturnNotReady);
+        return refuse(f,A830S0StepCmdDb,A830ReasonCmdDb,SM8750_CMD_DB_PHYS,uint64_t(int64_t(rc)),d->rpmh.failed,kIOReturnNotReady);
     s.aux[0]|=A830Votes::statusAux(d->rpmh,s.aux);
     /* SMEM socinfo (4.1.2): only the two readable ranges are ever touched. */
     adreno830_status_step(A830S0StepSocInfo);
@@ -1777,7 +1772,7 @@ IOReturn dcvsPerfVote(void *,uint8_t level,uint32_t bw)
     return r;
 }
 /* ===== The idle GPU (A830Idle.h) =============================================================================================== */
-uint32_t railVlvl(const Sm8750RpmhArc &arc,uint32_t hlvl) {return hlvl<arc.count?arc.vlvl[hlvl]:0;}
+uint32_t railVlvl(const Sm8750CmdDbArc &arc,uint32_t hlvl) {return hlvl<arc.count?arc.vlvl[hlvl]:0;}
 void idleEvent(A830IdleEvent event)
 {
     const Sm8750RpmhHost &h=g830.host;
@@ -1923,8 +1918,6 @@ IOReturn runStages()
 extern "C" IOReturn adreno830_start(const Adreno830Board *board)
 {
     if(__atomic_exchange_n(&g830.started,true,__ATOMIC_ACQ_REL))return kIOReturnBusy;
-    if(!cmdDbHeap)cmdDbHeap=IONewZeroData(Sm8750CmdDb,1);
-    if(!cmdDbHeap)return kIOReturnNoMemory;
     g830.board=board;g830.started_us=nowUs();
     adreno830_status_reset();
     const bool known=board && board->magic==Adreno830BoardMagic && board->version==Adreno830BoardVersion;
@@ -1932,7 +1925,7 @@ extern "C" IOReturn adreno830_start(const Adreno830Board *board)
     return runStages();
 }
 
-const Sm8750CmdDb *adreno830_cmd_db(void) {return cmdDbHeap && cmdDbSnapshot.bytes?&cmdDbSnapshot:nullptr;}
+const uint8_t *adreno830_cmd_db(void) {return cmdDb;}
 const Adreno830Failure *adreno830_last_failure(void) {return &g830.failure;}
 bool adreno830_running(void) {return __atomic_load_n(&g830.running,__ATOMIC_ACQUIRE);}
 
