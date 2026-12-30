@@ -925,7 +925,6 @@ const char *coldRails()
   gColdVotes.lock = &sm8750_mm_votes_owner;
   gColdVotes.tag = kMmTagDisplay;
   gColdVotes.client = SM8750_MM_DISPLAY;
-  gColdVotes.bound_ms = 100;
   gColdVotes.floor[SM8750_MM_MMCX] = kMmcxNeed;
   gColdVotes.ops = &gColdMmOps;
   const uint32_t need[SM8750_MM_RESOURCES] = {0, kMmcxNeed, 0};
@@ -952,6 +951,7 @@ void coldInit()
   }
   gColdSnap = why ? nullptr : static_cast<cold::Snapshot *>(IOMallocZero(sizeof(cold::Snapshot)));
   if (!why && !gColdSnap) why = "no memory for the capture";
+  gService->setProperty("sm8750-dpu-power-down", why ? why : "ready");
   if (why) {
     gColdWhy = why;
     note("cold: the display cannot be powered down (%s): every system sleep will be cancelled", why);
@@ -1133,7 +1133,7 @@ void dpuSlicesStart(IOService *dpu)
   }
   sleepScanoutInit();
   if (!kPanelCommand && !gDisplayFollow.start(onDisplayPower, nullptr))
-    note("sleep scanout: display-power follow unavailable: a sleep keeps the display running, a wake does not replay the colour");
+    note("sleep scanout: display-power follow unavailable: every system sleep will be cancelled, a wake does not replay the colour");
   if (!dpuSlicesWanted()) return;
   note("slices: pcc=%u panel=%u (these write; the survey above stays read only)", gA.pcc, unsigned(kPanelCommand));
   thread_t t = nullptr;
