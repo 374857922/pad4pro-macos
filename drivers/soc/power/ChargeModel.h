@@ -102,6 +102,11 @@ struct ChargeModel {
     bool computerPort(const Facts &f) const {
         return classify(f, fixedMv).computerPort && !supply.pump.evidence && !cell.ffc();
     }
+    // Asleep, nothing ends a charge at full, follows the temperature regions or gives back an input that a test holds off. A
+    // computer port, a full or held battery do not need it.
+    bool needsAwake(const Facts &f) const {
+        return !f.stop && (f.inputSuspend || (online && !computerPort(f) && !full() && !held));
+    }
 
     // The channel was rebuilt: the firmware kept its state, the replies were
     // lost. A write sequence goes on with the step whose answer was lost.

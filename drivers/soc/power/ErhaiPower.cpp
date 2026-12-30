@@ -49,10 +49,10 @@ static Runtime runtime;
 // Low 32 bits hold the charge limit; high 32 bits hold CHLS byte 1. One atomic
 // keeps the SMC pair in one snapshot.
 static uint64_t chargeState;
-static bool inputSuspend;
+static InputHold inputHold;
 static bool pdStop;
 static bool refreshNow;
-static IOPMDriverAssertionID awake; // held while the AP supervises a charge
+static IOPMDriverAssertionID awake; // keepAwake()
 static uint64_t relinkAt, relinkMs; // UCSI quarantine recovery
 static uint32_t relinks;
 static IOLock *snapshotLock;
@@ -155,6 +155,11 @@ extern "C" bool sm8750_usbc_wake_attach(void (*wake)(void *), void *ctx) {
 static uint64_t uptimeMs() {
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000;
+}
+static uint64_t continuousMs() {
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
     return ns / 1000000;
 }
 // Time asleep since the last call. uptimeMs() stands still meanwhile, so no deadline or time stamp moves.
@@ -620,7 +625,8 @@ static Facts facts(uint64_t now) {
     f.usb.offerUA = s.offerUA;
     f.limit = chargeLimitNow();
     f.stop = __atomic_load_n(&pdStop, __ATOMIC_RELAXED);
-    f.inputSuspend = __atomic_load_n(&inputSuspend, __ATOMIC_RELAXED);
+    if (f.battery.known) inputHold.battery(f.battery.capacity / 100);
+    f.inputSuspend = inputHold.held(continuousMs());
     return f;
 }
 
@@ -696,17 +702,15 @@ static void telemetry(uint64_t clock) {
     d->setObject("UCSIQuarantined", session.contract.quarantined ? kOSBooleanTrue : kOSBooleanFalse);
     d->setObject("OTGRequest", otg.requested() ? kOSBooleanTrue : kOSBooleanFalse);
     d->setObject("OTGVbus", otg.powered ? kOSBooleanTrue : kOSBooleanFalse);
-    d->setObject("InputSuspendRequested", __atomic_load_n(&inputSuspend, __ATOMIC_RELAXED) ? kOSBooleanTrue : kOSBooleanFalse);
+    d->setObject("InputSuspendRequested", inputHold.held(continuousMs()) ? kOSBooleanTrue : kOSBooleanFalse);
     d->setObject("InputSuspended", m.supply.suspended ? kOSBooleanTrue : kOSBooleanFalse);
     runtime.service->setProperty("ChargeModel", d);
     d->release();
 }
 
-/* Hold the system awake while the AP supervises a charge: asleep, nothing
- * ends it at full or follows the temperature regions. A CPU assertion makes
+/* Hold the system awake (ChargeModel::needsAwake). A CPU assertion makes
  * IOPMrootDomain cancel any sleep transition (checkSystemCanSleep:
- * kPMCPUAssertion), lid sleep included, and stay in dark wake instead. A
- * computer port, a full or held battery do not need it. */
+ * kPMCPUAssertion), lid sleep included, and stay in dark wake instead. */
 static void keepAwake(bool want) {
     IOPMrootDomain *root = IOService::getPMRootDomain();
     if (!root || want == (awake != 0)) return;
@@ -777,8 +781,7 @@ static void charge(uint64_t now) {
         if (pagani_bm_set(&b, a.opcode, a.property, w.value, w.lever + 1u)) answered(-1, now);
     }
     // Asleep, nothing gives the firmware the temperature: its fast charge is off first.
-    keepAwake(adspPump.status.end == PumpStatus::Running ||
-              (!f.stop && !f.inputSuspend && m.online && !m.computerPort(f) && !m.full() && !m.held));
+    keepAwake(adspPump.status.end == PumpStatus::Running || m.needsAwake(f));
     if (wasOnline && !m.online) publishLastCharge(m.lastCharge);
     telemetry(now);
 }
@@ -942,7 +945,7 @@ static void feedPump(uint64_t now) {
     const bool at5V = session.readAt[PbmUsbVoltage] > busyAt && vbusUV >= int32_t(PumpRoute::idleMinUV) &&
         vbusUV <= int32_t(PumpRoute::idleMaxUV);
     const bool written = !m.levers.inFlight && !b.set_in_flight && (!m.online || !m.held || m.levers.same(ChgEn, 0)) &&
-        (!supply.suspended || __atomic_load_n(&inputSuspend, __ATOMIC_RELAXED));
+        (!supply.suspended || inputHold.held(continuousMs()));
     feed.inputAt5V = !session.ready || (!busy && written && (!busyAt || at5V));
     if (feed.inputAt5V) busyAt = 0;
     IOLockLock(runtime.lock);
@@ -1184,7 +1187,7 @@ public:
         case erhaipower::ControlAnswer::BadArgument: return kIOReturnBadArgument;
         case erhaipower::ControlAnswer::Apply: break;
         }
-        if (r.suspend) __atomic_store_n(&erhaipower::inputSuspend, r.suspendValue != 0, __ATOMIC_RELAXED);
+        if (r.suspend) erhaipower::inputHold.set(r.suspendValue, erhaipower::continuousMs());
         if (r.limit) erhaipower::storeChargeLimit(unsigned(r.limitValue));
         erhaipower::wakeWorker();
         return kIOReturnSuccess;

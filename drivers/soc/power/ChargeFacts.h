@@ -42,7 +42,7 @@ struct Facts {
     } port;
     unsigned limit = 0;              // user end threshold in %, 0 or 55..100
     bool stop = false;               // the driver is stopping
-    bool inputSuspend = false;       // runtime test hold: keep buck input suspended
+    bool inputSuspend = false;       // a test holds the charger input off (ChargeControls.h)
     PumpStatus pump;                 // the charge pump session's last report
     struct { uint32_t seen = 0, mv = 0, ma = 0; } pumpInput; // reported less often than status
 };

@@ -858,10 +858,13 @@ int main() {
         size_t at = s.mark();
         s.f.inputSuspend = true; s.tick();
         assert(s.find(Icl, Supply::suspendUA, at) >= 0 && s.m.supply.suspended);
+        assert(s.m.needsAwake(s.f));              // asleep, nothing would end the hold
         // If firmware drops USB_ONLINE while suspended, suspension stays held (no releaseUA).
         at = s.mark();
         s.f.usb.online = false; s.tick();
         assert(s.m.supply.suspended && s.find(Icl, Supply::releaseUA, at) < 0);
+        assert(!s.m.online && s.m.needsAwake(s.f));
+        s.f.inputSuspend = false; assert(!s.m.needsAwake(s.f)); s.f.inputSuspend = true;
         // After a system sleep (wake() forgets acks), Icl=0 is reasserted while held.
         s.m.wake(1000); at = s.mark(); s.tick();
         assert(s.find(Icl, Supply::suspendUA, at) >= 0 && s.m.supply.suspended);
