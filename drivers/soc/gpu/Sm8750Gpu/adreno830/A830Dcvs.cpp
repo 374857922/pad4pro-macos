@@ -31,7 +31,7 @@ void threadBody(void *argument) {static_cast<A830Dcvs *>(argument)->run();}
 IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,const A830PowerIo &io,const A830PowerEnv &env,
                         const A830DcvsOps &ops,A830PowerState *power,A830Recovery *recovery,const Sm8750TsensIo *tsens)
 {
-    if(!power || !io.read32 || !env.nowNs || !env.wake || !env.lock || !env.unlock || !ops.perfVote)return kIOReturnBadArgument;
+    if(!power || !io.read32 || !env.nowNs || !env.lock || !env.unlock || !ops.perfVote)return kIOReturnBadArgument;
     if(!table.levels || !table.count || table.count>Adreno830LevelMax || !table.ddrKbps || !table.ddrLevels)
         return kIOReturnBadArgument;
     for(unsigned i=0;i<table.count;++i) {
@@ -110,7 +110,7 @@ void A830Dcvs::run()
 {
     for(;;) {
         const uint64_t now=env_.nowNs(env_.context);
-        env_.wait(env_.context,serviceTick(now));
+        power_->waitService(serviceTick(now));
     }
 }
 
@@ -184,13 +184,13 @@ void A830Dcvs::noteSubmit()
     const bool burst=now-previous>=ms(config_.burstGapMs);
     if(burst)__atomic_fetch_add(&stats_.burstStarts,1u,__ATOMIC_RELAXED);
     else if(__atomic_load_n(&level_,__ATOMIC_ACQUIRE)<=1)__atomic_fetch_add(&stats_.lowSubmits,1u,__ATOMIC_RELAXED);
-    if(__atomic_load_n(&idle_,__ATOMIC_SEQ_CST))env_.wake(env_.context);
+    if(__atomic_load_n(&idle_,__ATOMIC_SEQ_CST))power_->wakeService();
 }
 
 void A830Dcvs::noteInput()
 {
     __atomic_fetch_add(&inputEvents_,1u,__ATOMIC_RELEASE);
-    env_.wake(env_.context);
+    power_->wakeService();
 }
 
 void A830Dcvs::noteFrame(uint64_t since,uint64_t done,uint64_t due,uint64_t period)
@@ -233,16 +233,16 @@ void A830Dcvs::requestBoost(uint32_t khz,uint32_t holdMs,uint32_t capKhz)
     __atomic_store_n(&boostKhz_,now>=end?khz:(khz>floor?khz:floor),__ATOMIC_RELEASE);
     if(until>end)__atomic_store_n(&boostUntilNs_,until,__ATOMIC_RELEASE);
     __atomic_fetch_add(&stats_.boostRequests,1u,__ATOMIC_RELAXED);
-    env_.wake(env_.context);
+    power_->wakeService();
 }
 
 void A830Dcvs::park()
 {
-    if(!__atomic_exchange_n(&parked_,1u,__ATOMIC_ACQ_REL))env_.wake(env_.context);
+    if(!__atomic_exchange_n(&parked_,1u,__ATOMIC_ACQ_REL))power_->wakeService();
 }
 
 void A830Dcvs::noteCeiling() {
-    env_.wake(env_.context);
+    power_->wakeService();
 }
 
 /* ---- service thread ------------------------------------------------------------------------------------------------ */

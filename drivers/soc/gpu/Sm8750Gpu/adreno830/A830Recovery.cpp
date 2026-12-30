@@ -39,7 +39,7 @@ uint16_t A830Recovery::reasonOf(uint8_t cause)
 IOReturn A830Recovery::init(const A830RecoveryConfig &config,const A830PowerIo &io,const A830PowerEnv &env,const A830PowerOps &ops,
                             const A830RecoveryOps &recoveryOps,A830PowerState *power)
 {
-    if(!power || !io.read32 || !io.write32 || !io.barrier || !env.nowNs || !env.sleepUs || !env.wake)return kIOReturnBadArgument;
+    if(!power || !io.read32 || !io.write32 || !io.barrier || !env.nowNs || !env.sleepUs)return kIOReturnBadArgument;
     if(!ops.gmuForceOff || !ops.gmuStart || !ops.cpStart || !ops.secureResume || !ops.lastSubmitted || !ops.retired)
         return kIOReturnBadArgument;
     if(!recoveryOps.gate || !recoveryOps.plan)return kIOReturnBadArgument;
@@ -75,7 +75,7 @@ void A830Recovery::report(uint8_t cause,uint64_t detail)
     }
     __atomic_store_n(&pendingDetail_,detail,__ATOMIC_RELAXED);
     __atomic_store_n(&pendingCause_,cause,__ATOMIC_RELEASE);
-    env_.wake(env_.context);
+    power_->wakeService();
 }
 
 IOReturn A830Recovery::runPending()

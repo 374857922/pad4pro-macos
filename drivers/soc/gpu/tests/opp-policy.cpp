@@ -397,6 +397,22 @@ static void testSubmitWakeAccounting()
     CHECK(ns[0]==slept+53*Ms && ns[1]==ran+5*Ms);
 }
 
+/* Input during a tick, after the tick looked at it: the wait that follows does not sleep through it. */
+static void testWakeDuringTick()
+{
+    GovernedDesk g;
+    g.dcvs.noteSubmit();
+    g.desk.run(nullptr,60);
+    const uint64_t next=g.dcvs.serviceTick(gEnv.now);
+    CHECK(next>gEnv.now);
+    g.dcvs.noteInput();
+    const uint64_t then=gEnv.now;
+    g.power.waitService(next);
+    CHECK(gEnv.now==then);
+    g.power.waitService(next);
+    CHECK(gEnv.now==next);
+}
+
 static void testInputPrewakeAndBoost()
 {
     constexpr uint64_t Ms=1000000ull;
@@ -475,6 +491,7 @@ int main()
     testDisplayedFrames();
     testIdleAndResume();
     testIdleRace();
+    testWakeDuringTick();
     testInputPrewakeAndBoost();
     std::printf("PASS: six fused tables to their tops (1100 MHz on bin 2), 342 MHz without ACD, no thermal decision of the DCVS's own, "
                 "refused and unanswered votes, suspend failures, slumber after a failure, displayed frames, idle and resume, "
