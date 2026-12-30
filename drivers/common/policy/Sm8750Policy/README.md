@@ -9,11 +9,11 @@ tests, then the objects); it is in configs/k27-native-kexts.txt.
 | File | What |
 |---|---|
 | `Sm8750Policy.cpp` | the IOService on IOPlatformExpertDevice: inputs, the thread, actions, platform functions, `machdep.sm8750_policy*` |
-| `Policy.h` | portable: the rules, the order of the root domain's notifications, the GPU ceiling: client 1 of Sm8750Gpu's slots, or the slot shared with Sm8750Thermal when Sm8750Gpu has none |
+| `Policy.h` | portable: the rules, the order of the root domain's notifications, the GPU ceiling (client 1 of Sm8750Gpu's slots) |
 | `tests/policy_host.cpp` | host tests (every cover x power x display x Low Power Mode x sleep combination, the sequences, the profile Sm8750Thermal is left with) |
 
 macOS Low Power Mode reaches it through `erhai-thermald` (`userland/thermald/`), which writes `machdep.sm8750_policy_lpm`.
 
 Status (2026-11-11): built, host-tested, linked into the KC (kernels 0059 and 0062); not run on the tablet. 2026-11-12: no timer in
 the normal case: NativeGopDisplay's display power is listened to (its `sm8750-display-power-messages`), the 5 s tick is only the
-fallback for a NativeGopDisplay without messages (logged once) and `sm8750-policy-display-tick=1`.
+fallback for a NativeGopDisplay without messages (logged once).
