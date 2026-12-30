@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// erhai-osk decides which on-screen keyboard there is, by the rules of OskPolicy.h: none beside the magnetic cover or an external
-// keyboard, else ErhaiTouchKeyboard, and the system's Accessibility Keyboard when that is not there or does not show.
+// erhai-osk decides which on-screen keyboard there is, by the rules of OskPolicy.h: ErhaiTouchKeyboard, and the system's
+// Accessibility Keyboard when that is not there or does not show. Beside the magnetic cover or an external keyboard it only comes
+// when it is asked for: on a desktop by its icon, at the login window and on the lock screen by a finger.
 //
 // Runs in both LoginWindow and Aqua sessions via org.erhai.osk.plist, beside ErhaiTouchKeyboard. Event-driven, with zero polling:
 //   - ErhaiKeyboard's "erhai-keyboard-in-use" property (kIOMessageServicePropertyChange)
 //   - IOHIDDevice arrival/termination: external keyboards (PrimaryUsage 0x01/0x06) and ErhaiTouchKeyboard's
-//   - ErhaiTouchKeyboard's word that its window shows
+//   - ErhaiTouchKeyboard's word how it is on a locked screen: down until a finger comes, up, or up without its window showing
 //   - Universal Access's Assistive Control settings change, also posted when the user closes the keyboard
 //   - The screen locking and unlocking
 //   - Power and the volume key beside it: at the login window and on the lock screen they ask for the system's keyboard, and once
-//     more for ErhaiTouchKeyboard, whatever the rules say
+//     more for ErhaiTouchKeyboard
 //
 // Diagnostics:
 //   erhai-osk --probe | --stderr
@@ -95,8 +96,8 @@ static unsigned gExternalCount = 0;
 static uint64_t gTouchDevice = 0;  // registry ID of ErhaiTouchKeyboard's HID device
 static int gModeToken = NOTIFY_TOKEN_INVALID, gSeenToken = NOTIFY_TOKEN_INVALID;
 static uint64_t gMode = 0, gSeen = 0;  // the states of the two
-static bool gWaiting = false, gSystemAsked = false;
-static bool gLocked = false;
+static bool gWaiting = false, gLockWord = false;
+static enum ErhaiOskAsked gAsked = ERHAI_OSK_NOTHING;
 
 static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void note(const char *fmt, ...) {
@@ -138,6 +139,11 @@ static bool loadUaBackend(void) {
 
 // launchd runs an agent of the login window as root and one of a desktop as its user.
 static bool atLoginWindow(void) { return geteuid() == 0; }
+
+static bool screenLocked(void) {
+    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    return erhai_osk_is_locked(gLockWord, [session[@"CGSSessionScreenIsLocked"] boolValue]);
+}
 
 static bool readBoolProperty(io_service_t service, CFStringRef key, bool *out) {
     if (!service) return false;
@@ -298,11 +304,11 @@ static ErhaiOskFacts facts(void) {
         .switchControl = gUa.switchControlEnabled && gUa.switchControlEnabled(),
         .keyboard = gCoverInUse || gExternalCount > 0,
         .coverUnknown = !gCoverKnown,
-        .loginOrLocked = gLocked || atLoginWindow(),
+        .loginOrLocked = atLoginWindow() || screenLocked(),
         .touchDevice = gTouchDevice != 0,
         .touchSeen = gMode && gSeen == gMode,
         .waiting = gWaiting,
-        .systemAsked = gSystemAsked,
+        .asked = gAsked,
     };
 }
 
@@ -311,7 +317,8 @@ static const char *stateName(enum ErhaiOskState state) {
 }
 
 static const char *modeName(enum ErhaiOskMode mode) {
-    return mode == ERHAI_OSK_ALWAYS ? "always" : mode == ERHAI_OSK_AUTO ? "auto" : "manual";
+    static const char *const names[] = {"away", "manual", "auto", "finger", "always"};
+    return names[mode];
 }
 
 static void reconcile(const char *trigger);
@@ -342,6 +349,7 @@ static void setMode(enum ErhaiOskMode mode) {
 }
 
 static void reconcile(const char *trigger) {
+    gAsked = erhai_osk_still_asked(facts());
     setMode(erhai_osk_target(facts()).touch);
     if (!gUa.ready) return;
     const ErhaiOskFacts now = facts();
@@ -406,14 +414,8 @@ static void lockCallback(CFNotificationCenterRef center, void *observer, CFNotif
     (void)observer;
     (void)object;
     (void)userInfo;
-    gLocked = CFEqual(name, SCREEN_LOCKED);
-    gSystemAsked = false;
-    reconcile(gLocked ? "locked" : "unlocked");
-}
-
-static void readLocked(void) {
-    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
-    gLocked = [session[@"CGSSessionScreenIsLocked"] boolValue];
+    gLockWord = CFEqual(name, SCREEN_LOCKED);
+    reconcile(gLockWord ? "locked" : "unlocked");
 }
 
 static void drainCoverIterator(io_iterator_t iterator, bool notifyReconcile) {
@@ -446,7 +448,7 @@ static void drainHidMatched(io_iterator_t iterator, bool notifyReconcile) {
         IOObjectRelease(s);
         if (isTouchKeyboard(&info)) {
             gTouchDevice = info.regId;
-            if (gWaiting) waitForAnswers();
+            gMode = 0;  // a new one is asked anew, also when it is there before the last one is gone
             changed = true;
         }
         if (isExternal && addExternalKeyboard(&info)) {
@@ -469,7 +471,6 @@ static void drainHidTerminated(io_iterator_t iterator, bool notifyReconcile) {
         if (regId == gTouchDevice) {
             gTouchDevice = 0;
             gWaiting = false;
-            gMode = 0;  // the next one is asked anew
             changed = true;
         }
         ExternalKeyboard removed;
@@ -496,7 +497,6 @@ static void probe(void) {
     gCoverKnown = true;
     notify_get_state(gModeToken, &gMode);
     notify_get_state(gSeenToken, &gSeen);
-    readLocked();
 
     io_service_t cover = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(COVER_SERVICE));
     bool coverFound = false;
@@ -566,6 +566,7 @@ int main(int argc, char **argv) {
         snprintf(name, sizeof(name), ERHAI_OSK_SEEN_FORMAT, getuid());
         notify_register_dispatch(name, &gSeenToken, dispatch_get_main_queue(), ^(int token) {
             notify_get_state(token, &gSeen);
+            gAsked = erhai_osk_heard(gAsked, gMode, gSeen);
             if (gRunning) reconcile("touch-keyboard-seen");
         });
 
@@ -603,21 +604,19 @@ int main(int argc, char **argv) {
 
         CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, uaChangedCallback, UA_CHANGED,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-        // The state after the observers, so that no change falls between the two.
         CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, lockCallback, SCREEN_LOCKED,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
         CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, lockCallback, SCREEN_UNLOCKED,
                                         NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-        readLocked();
 
         watchScreenshotKeys(^{
-            gSystemAsked = facts().loginOrLocked && !gSystemAsked;
+            gAsked = gAsked == ERHAI_OSK_SYSTEM ? ERHAI_OSK_UP : ERHAI_OSK_SYSTEM;  // on a desktop neither counts
             reconcile("screenshot-keys");
         });
 
         gRunning = true;
         note("started (session=%s cover=%s ext=%u touch-keyboard=%d locked=%d system-keyboard=%d)",
-             atLoginWindow() ? "loginwindow" : "aqua", !gCoverKnown ? "unknown" : gCoverInUse ? "in-use" : "away", gExternalCount, gTouchDevice != 0, gLocked, gUa.ready && gUa.isEnabled());
+             atLoginWindow() ? "loginwindow" : "aqua", !gCoverKnown ? "unknown" : gCoverInUse ? "in-use" : "away", gExternalCount, gTouchDevice != 0, screenLocked(), gUa.ready && gUa.isEnabled());
         waitForAnswers();
         reconcile("startup");
         // The distributed center delivers on the main run loop, which also drains the main queue.

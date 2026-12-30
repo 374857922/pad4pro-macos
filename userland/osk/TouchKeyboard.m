@@ -281,7 +281,7 @@ static Keyboard *keyboard;
     NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
     [workspace addObserver:self selector:@selector(letGo) name:NSWorkspaceWillSleepNotification object:nil];
     [workspace addObserver:self selector:@selector(letGo) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
-    [workspace addObserver:self selector:@selector(tellSeen) name:NSWorkspaceScreensDidWakeNotification object:nil];
+    [workspace addObserver:self selector:@selector(screenChanged) name:NSWorkspaceScreensDidWakeNotification object:nil];
     // AppKit holds these back from an application that is not active, and this one never is.
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(relabel)
                                                           name:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged object:nil
@@ -377,6 +377,7 @@ static Keyboard *keyboard;
             [self letGo];
         }
         [self settleAfter:0];
+        [self answer];
         return;
     }
     if (kTouchKeys[key].usage == kTouchCapsLock && held < kCapsLockHold)
@@ -444,6 +445,7 @@ static Keyboard *keyboard;
 - (void)touchedElsewhere {
     erhai_osk_pressed(&rise, false);
     if (rise.up != shown) [self settleAfter:0];
+    [self answer];
     if (rise.mode != ERHAI_OSK_AUTO) return;
     IMKInputController *controller = focus;
     const BOOL asks = !rise.up && rise.text;
@@ -498,29 +500,34 @@ static Keyboard *keyboard;
     uint64_t asked = 0;
     notify_get_state(modeToken, &asked);
     erhai_osk_set_mode(&rise, (enum ErhaiOskMode)(asked & ERHAI_OSK_MODE_BITS));
-    [self letGo];
-    [self settleAfter:0];
-    // The slide up, and the lock screen's own coming.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self tellSeen]; });
-}
-
-// To erhai-osk, which takes the system's keyboard for one that does not show: the window list is in order from the front.
-- (void)tellSeen {
-    uint64_t asked = 0;
-    notify_get_state(modeToken, &asked);
-    if (rise.mode != ERHAI_OSK_ALWAYS || rise.mode != (asked & ERHAI_OSK_MODE_BITS)) return;
-    for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
-        if ([window[(__bridge id)kCGWindowOwnerName] isEqual:@"loginwindow"]) return;
-        if ([window[(__bridge id)kCGWindowNumber] integerValue] != panels[0].windowNumber) continue;
-        notify_set_state(seenToken, asked);
-        notify_post([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String);
-        return;
-    }
+    [self screenChanged];
 }
 
 - (void)screenChanged {
     [self letGo];
     [self settleAfter:0];
+    // The slide up, and the lock screen's own coming.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self answer]; });
+}
+
+// The window list is in order from the front.
+- (BOOL)isBeforeLockScreen {
+    for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
+        if ([window[(__bridge id)kCGWindowOwnerName] isEqual:@"loginwindow"]) return NO;
+        if ([window[(__bridge id)kCGWindowNumber] integerValue] == panels[0].windowNumber) return YES;
+    }
+    return NO;
+}
+
+// To erhai-osk, which takes the system's keyboard for one that does not show.
+- (void)answer {
+    uint64_t asked = 0;
+    notify_get_state(modeToken, &asked);
+    const BOOL shows = erhai_osk_locked_mode(rise.mode) && shown && [self isBeforeLockScreen];
+    const uint64_t answer = erhai_osk_answer(&rise, asked, shows);
+    if (!answer) return;
+    notify_set_state(seenToken, answer);
+    notify_post([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String);
 }
 
 - (void)settleAfter:(NSTimeInterval)delay {
@@ -534,7 +541,7 @@ static Keyboard *keyboard;
         const BOOL halves = split && across > tall;
         place.size.height = touch_height((float)(halves ? tall : across), (float)tall);
         // Not over the password, which is in the lower half. A caret may have no width, and then intersects nothing.
-        atTop = rise.mode == ERHAI_OSK_ALWAYS ||
+        atTop = erhai_osk_locked_mode(rise.mode) ||
                 (!NSEqualRects(caret, NSZeroRect) && NSIntersectsRect(NSInsetRect(caret, -1, -1), place));
         if (atTop) place.origin.y = NSMaxY(screen.visibleFrame) - place.size.height;
         views[0].part = halves ? kTouchLeftHalf : kTouchWhole;

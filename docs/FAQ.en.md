@@ -215,7 +215,7 @@ If the request does not show up, or you clicked Cancel, take the cover off and a
 
 ## How do I type and take a screenshot without a keyboard
 
-Tap a text field and the on-screen keyboard rises; on the lock screen and at the login window it is always there, at the top of the screen. A click with a mouse does not raise it, and the keyboard icon in the menu bar opens or hides it at any time. In landscape, hold the hide key at the bottom right to split the keyboard into two halves, and hold it again to join them.
+Tap a text field and the on-screen keyboard rises; on the lock screen and at the login window it is always there, at the top of the screen, or comes at a touch of the screen when a keyboard is connected. A click with a mouse does not raise it, and the keyboard icon in the menu bar opens or hides it at any time. In landscape, hold the hide key at the bottom right to split the keyboard into two halves, and hold it again to join them.
 
 Press the power key and the volume key beside it together, briefly, for a picture of the whole screen, as ⇧⌘3 does.
 
