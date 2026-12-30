@@ -38,8 +38,6 @@ struct UfsSlotPool {
   uint32_t poolMask = 1;
   uint32_t freeMask = 1;
   uint32_t busy = 0;
-  uint32_t peak = 0;
-  uint64_t waits = 0;
 
   void init (unsigned slotCount)
   {
@@ -48,8 +46,6 @@ struct UfsSlotPool {
     poolMask = count > 1 ? ((1U << (count - 1)) - 1U) : 1U;
     freeMask = poolMask;
     busy = 0;
-    peak = 0;
-    waits = 0;
   }
 
   unsigned poolCount () const { return count > 1 ? count - 1 : 1; }
@@ -62,7 +58,7 @@ struct UfsSlotPool {
     if (held || !freeMask) return -1;
     const unsigned idx = static_cast<unsigned> (__builtin_ctz (freeMask));
     freeMask &= ~(1U << idx);
-    if (++busy > peak) peak = busy;
+    ++busy;
     return static_cast<int> (idx);
   }
 
@@ -76,7 +72,6 @@ struct UfsSlotPool {
       outSlots[i] = idx;
     }
     busy += wanted;
-    if (busy > peak) peak = busy;
     return true;
   }
 

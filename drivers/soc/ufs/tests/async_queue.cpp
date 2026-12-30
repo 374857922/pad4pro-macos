@@ -246,7 +246,7 @@ static void testSlotPoolAndRecoverySlot ()
   assert (!seen[31]);
   assert (pool.tryAlloc (false) == -1);
   assert (pool.freeCount () == 0);
-  assert (pool.busy == 31 && pool.peak == 31);
+  assert (pool.busy == 31);
   assert (!pool.isIdle ());
 
   // Freeing recovery slot 31 through normal pool must be refused.

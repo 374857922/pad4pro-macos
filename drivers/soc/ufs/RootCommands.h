@@ -78,7 +78,6 @@ static uint32_t loadBe32 (const uint8_t *at)
 struct UfsPrd { uint64_t addr; uint32_t bytes; };
 static constexpr unsigned kMaxPrds = (kUcdStride - kPrdtOffset) / 16;
 static constexpr uint32_t kXferMax = 1U << 20, kPrdMax = 256U << 10;
-static bool gZeroCopy = true;
 
 struct PartitionRange {
   uint64_t first, last;
@@ -472,13 +471,12 @@ static UfsSlot hostSlotTake (bool *pooled)
   if (got >= 0) {
     index = static_cast<unsigned> (got);
   } else {
-    ++gSlotPool.waits;
     UfsSlotWaiter waiter = { nullptr, -1 };
     if (gSlotWaitTail) gSlotWaitTail->next = &waiter; else gSlotWaitHead = &waiter;
     gSlotWaitTail = &waiter;
     while (waiter.slot < 0) IOLockSleep (gSlotLock, &waiter, THREAD_UNINT);
     index = static_cast<unsigned> (waiter.slot);
-    if (++gSlotPool.busy > gSlotPool.peak) gSlotPool.peak = gSlotPool.busy;
+    ++gSlotPool.busy;
   }
   IOLockUnlock (gSlotLock);
   *pooled = true;
@@ -543,7 +541,7 @@ static bool hostRetry (IOReturn status, uint32_t scsi, bool live, unsigned *erro
 // than kMaxPrds entries): the caller then uses the slot's data area.
 static unsigned hostBuildPrds (const void *buffer, uint64_t bytes, UfsPrd *prd)
 {
-  if (!gZeroCopy || (reinterpret_cast<uintptr_t> (buffer) & 4095) || !bytes || (bytes & 4095) || bytes > kXferMax) return 0;
+  if ((reinterpret_cast<uintptr_t> (buffer) & 4095) || !bytes || (bytes & 4095) || bytes > kXferMax) return 0;
   unsigned count = 0;
   for (uint64_t at = 0; at < bytes; at += 4096) {
     const uint64_t address = hostDmaAddress (static_cast<const uint8_t *> (buffer) + at);
@@ -608,12 +606,11 @@ static IOReturn hostRead4k (uint8_t lun, uint64_t lba, uint32_t blocks, void *ds
   return status;
 }
 
-// UniXNU-piano, native-ufs-direct=1: a window read DMAs straight into the client's pages. hostPrdsFromSegments builds the PRDT of
-// `bytes` at `offset` of a client buffer from its physical segments (segments(at, &length): the address of byte `at` and how many bytes
-// follow contiguously; 0: none). It qualifies only when every segment starts on a page and every piece is whole 4 KiB pages,
-// every address is below `limit` (the stream's reach) and the table fits kMaxPrds entries of at most kPrdMax; 0 otherwise
-// (the caller then reads through its bounce). Adjacent segments merge.
-// When `prd` is nullptr, validates without storing entries (zero stack usage).
+// A window's command DMAs straight from or into the client's pages. hostPrdsFromSegments builds the PRDT of `bytes` at `offset` of a
+// client buffer from its physical segments (segments(at, &length): the address of byte `at` and how many bytes follow contiguously; 0:
+// none). It qualifies only when every segment starts on a page and every piece is whole 4 KiB pages, every address is below `limit`
+// (the stream's reach) and the table fits kMaxPrds entries of at most kPrdMax; 0 otherwise (the caller then uses its bounce). Adjacent
+// segments merge.
 template <class Segments>
 static unsigned hostPrdsFromSegments (Segments &segments, uint64_t offset, uint64_t bytes, UfsPrd *prd, uint64_t limit)
 {
@@ -632,17 +629,15 @@ static unsigned hostPrdsFromSegments (Segments &segments, uint64_t offset, uint6
       if (count && prevAddr + prevBytes == address + done && prevBytes < kPrdMax) {
         const uint64_t room = kPrdMax - prevBytes, take = piece < room ? piece : room;
         prevBytes += static_cast<uint32_t> (take);
-        if (prd) prd[count - 1].bytes = prevBytes;
+        prd[count - 1].bytes = prevBytes;
         done += take;
       } else {
         if (count == kMaxPrds) return 0;
         const uint64_t take = piece < kPrdMax ? piece : kPrdMax;
         prevAddr = address + done;
         prevBytes = static_cast<uint32_t> (take);
-        if (prd) {
-          prd[count].addr = prevAddr;
-          prd[count].bytes = prevBytes;
-        }
+        prd[count].addr = prevAddr;
+        prd[count].bytes = prevBytes;
         ++count;
         done += take;
       }
@@ -650,39 +645,6 @@ static unsigned hostPrdsFromSegments (Segments &segments, uint64_t offset, uint6
     at += length;
   }
   return count;
-}
-
-// READ(10) of `blocks` 4096-byte blocks straight into physical segments described by `segments` at `baseOffset`.
-// Uses per-slot PRDT storage (zero stack array) and coherent DMA barriers.
-template <class Segments>
-static IOReturn hostReadSegments (uint8_t lun, uint64_t lba, uint32_t blocks, Segments &segments, uint64_t baseOffset,
-                                  uint64_t limit, bool *live = nullptr)
-{
-  if (live) *live = false;
-  if (!gHost.ready || !ufsRangeFitsRead10 (lba, blocks) || blocks > kXferMax / 4096)
-    return kIOReturnBadArgument;
-  bool pooled;
-  const UfsSlot slot = hostSlotTake (&pooled);
-  UfsPrd *prd = gSlotPrds[slot.index];
-  const unsigned prds = hostPrdsFromSegments (segments, baseOffset, uint64_t (blocks) * 4096, prd, limit);
-  if (!prds) {
-    hostSlotGive (slot, pooled);
-    return kIOReturnIOError;
-  }
-  gRootDiagnostic.lba = lba;
-  uint8_t cdb[10] = { 0x28, 0, uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
-                      0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
-  uint32_t scsi = 0;
-  IOReturn status;
-  bool cmdLive = false;
-  unsigned errors = 0;
-  for (const uint64_t t0 = mach_absolute_time ();;) {
-    status = hostScsiDir (slot, lun, cdb, 10, 2, blocks * 4096U, kUfsScsiTimeoutUs, &scsi, prd, prds, &cmdLive);
-    if (!hostRetry (status, scsi, cmdLive, &errors, t0)) break;
-  }
-  if (live) *live = cmdLive;
-  hostSlotGive (slot, pooled);
-  return status;
 }
 
 // ---- Persistent store and log windows ------------------------------------------------------------------------------

@@ -842,7 +842,6 @@ static uint64_t hostDmaAddress (const void *va)
   const uint64_t address = ml_vtophys (reinterpret_cast<vm_offset_t> (va));
   return address && address < gDmaLimit && gDmaLimit - address >= 4096 ? address : 0;
 }
-extern "C" void native_ufs_set_zero_copy (int on) { gZeroCopy = on != 0; }
 
 static void hostEnableInterrupt (void)
 {
@@ -1397,16 +1396,6 @@ extern "C" int native_ufs_store_unmap (uint64_t rel, uint64_t blocks)
   return 1;
 }
 
-// The boot logger can query this ABI, but it has no storage window.
-extern "C" int native_ufs_log_open (uint64_t *, uint64_t *, const char **why)
-{
-  if (why) *why = "disabled";
-  return 0;
-}
-extern "C" int native_ufs_log_write (uint64_t, uint32_t, const void *) { return 0; }
-extern "C" uint64_t native_ufs_export_blocks (void) { return 0; }
-extern "C" int native_ufs_export_write (uint64_t, uint32_t, const void *) { return 0; }
-
 // ---- UniPro attributes (read only) --------------------------------------------------------------------------------
 // DME_GET through the UIC command registers (UFSHCI 5.6): wait for HCS.UCRDY, write UCMDARG1..3 and UICCMD, poll IS.UCCS, read the
 // result code (UCMDARG2[7:0]) and the value (UCMDARG3). Interrupts stay masked, so completion is polled. Under the slot pool lock: one
@@ -1487,14 +1476,6 @@ extern "C" int native_ufs_part_read (uint32_t lun, uint64_t lba, uint32_t blocks
   }
   return 1;
 }
-
-// Command slots: in use, the most taken at once, takes that waited for a free slot (RootCommands.h), for the log.
-extern "C" void native_ufs_slot_stats (uint32_t *slots, uint32_t *peak, uint64_t *waits)
-{
-  *slots = gSlotPool.count; *peak = gSlotPool.peak; *waits = gSlotPool.waits;
-}
-
-extern "C" int native_ufs_log_sync (void) { return 0; }
 
 // The boot guard slots (boot/guard/boot_guard.h) in macos_nvram: 4096-byte LBAs on LUN 0, one per slot. Each returns 1 on success, 0
 // without the partition or on a transport error. A write stores the 64-byte record, then zeros, with forced unit access.
@@ -1586,9 +1567,9 @@ static void perfLinkLine (void)
   for (unsigned i = 0; i < sizeof (kAttr) / sizeof (kAttr[0]); ++i)
     if (!native_ufs_dme_get (kAttr[i], 0, &v[i])) v[i] = 0xffffffffU;
   IOLog ("NativeUfs: perf link: tx gear %u lanes %u of %u, rx gear %u lanes %u of %u, pwrmode %02x (rx<<4|tx: 1 fast, 2 slow, 4 fastauto,"
-         " 5 slowauto), hs series %u (1 A, 2 B), termination tx %u rx %u; ahit %08x; slots %u, list mode %u, zero copy %d, dma limit %llx\n",
+         " 5 slowauto), hs series %u (1 A, 2 B), termination tx %u rx %u; ahit %08x; slots %u, list mode %u, dma limit %llx\n",
          v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], read32 (gHost.hc, 0x18), native_ufs_slots, native_ufs_list_mode,
-         gZeroCopy ? 1 : 0, static_cast<unsigned long long> (gDmaLimit));
+         static_cast<unsigned long long> (gDmaLimit));
 }
 
 // ---- System sleep: the power tree (UniXNU-piano, native-ufs-suspend=1; RootPower.h has the sequence) ----------------------------
