@@ -9,10 +9,15 @@ attach or detach and polled four times a second. It now wakes when power
 starts to come in, or stops going out to a dock, and is read when the loop
 runs anyway to feed the watchdog, every 10 s.
 
+Power flows when a partner is attached, has passed the CC debounce and VBUS
+is up. None of the port's bits says so alone: with nothing plugged in the
+port searches for a partner in both roles, and its attached bit comes and
+goes with them.
+
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index 8dbce42..10d48b6 100644
+index 38c9050..24aac26 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -1511,7 +1511,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
@@ -24,7 +29,7 @@ index 8dbce42..10d48b6 100644
   *      sm8750-sleep-max seconds, or a peripheral interrupt;
   *   4. on wake: the power key's release, mach_absolute_time() moved back by the time asleep (it does not count sleep, as on a
   *      Mac; the calendar is advanced by clock_wakeup_calendar through sm8750_s2idle_take_wake_utc), the others released and
-@@ -2681,7 +2681,8 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
+@@ -2669,7 +2669,8 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
  	/* machine_routines.c: Gunyah WDT bark 30 s / bite 32 s -> 10 s idle feed cadence. */
  	uint64_t wdt_abs = 0;
  	nanoseconds_to_absolutetime(10u * NSEC_PER_SEC, &wdt_abs);
@@ -48,14 +53,15 @@ index d21df81..784d81a 100644
  #define SM8750_WAKE_TIMER        6   /* sm8750-sleep-max */
  #define SM8750_WAKE_IRQ          7   /* an interrupt other than the poll timer was pending */
 diff --git a/osfmk/arm64/sm8750_pm_policy.h b/osfmk/arm64/sm8750_pm_policy.h
-index 72f6039..8b27322 100644
+index 72f6039..28954aa 100644
 --- a/osfmk/arm64/sm8750_pm_policy.h
 +++ b/osfmk/arm64/sm8750_pm_policy.h
-@@ -117,17 +117,31 @@ sm8750_pm_llcc_island_ok(uint32_t reserved_ways, uint32_t bonus_ways)
+@@ -117,17 +117,33 @@ sm8750_pm_llcc_island_ok(uint32_t reserved_ways, uint32_t bonus_ways)
  #define SM8750_PON_KPDPWR        0x80    /* PMK8550 PON INT_RT_STS: the power key */
  #define SM8750_PON_RESIN         0x40    /* volume-down */
  #define SM8750_TLMM_RAW_STATUS   0x10    /* INTR_CFG: edges latched into INTR_STATUS */
 +#define SM8750_TYPEC_ATTACHED    0x01    /* the charger PMIC's TYPE_C_MISC_STATUS */
++#define SM8750_TYPEC_DEBOUNCED   0x08    /* TCCDEBOUNCE_DONE (Qualcomm's smb5-reg.h): the partner stayed */
 +#define SM8750_TYPEC_VBUS        0x20
 +#define SM8750_TYPEC_SOURCE      0x40    /* the port's role: it supplies the partner */
  
@@ -76,16 +82,17 @@ index 72f6039..8b27322 100644
 +static inline void
 +sm8750_pm_wake_usb(struct sm8750_pm_wake *b, uint8_t typec_misc)
 +{
-+	/* A port with nothing in it changes its role all the time: the other bits are of an attached partner. */
-+	const bool attached = (typec_misc & SM8750_TYPEC_ATTACHED) != 0, source = (typec_misc & SM8750_TYPEC_SOURCE) != 0;
-+	b->power_in = attached && !source && (typec_misc & SM8750_TYPEC_VBUS) != 0;
-+	b->power_out = attached && source;
++	/* A port with nothing in it looks for a partner by turns: its role and its attached bit come and go. */
++	const uint8_t partner = SM8750_TYPEC_ATTACHED | SM8750_TYPEC_DEBOUNCED | SM8750_TYPEC_VBUS;
++	const bool powered = (typec_misc & partner) == partner, source = (typec_misc & SM8750_TYPEC_SOURCE) != 0;
++	b->power_in = powered && !source;
++	b->power_out = powered && source;
 +}
 +
  static inline void
  sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present, bool pon_ok, uint8_t pon, bool hall_ok, uint32_t hall_io,
      bool kbd_ok, uint32_t kbd_cfg, bool usb_ok, uint8_t typec_misc)
-@@ -137,7 +151,7 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present,
+@@ -137,7 +153,7 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present,
  	b->pon_known = pon_ok;
  	b->power_down = pon_ok && (pon & SM8750_PON_KPDPWR) != 0;
  	b->volume_down = pon_ok && (pon & SM8750_PON_RESIN) != 0;
@@ -94,7 +101,7 @@ index 72f6039..8b27322 100644
  	if (!pon_present) {
  		b->src &= ~(uint32_t)(SM8750_SRC_POWER | SM8750_SRC_VOLUME_DOWN);
  	}
-@@ -192,8 +206,12 @@ sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_
+@@ -192,8 +208,12 @@ sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_
  	if ((b->src & SM8750_SRC_KEYBOARD) && (kbd_status & 1)) {
  		return SM8750_PM_WAKE_KEYBOARD;
  	}

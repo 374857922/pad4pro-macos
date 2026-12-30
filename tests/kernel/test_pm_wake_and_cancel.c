@@ -124,11 +124,11 @@ test_usb_power_wake(void)
 	sm8750_pm_wake_arm(&b, src, true, true, 0u, true, 1u, true, 0u, false, 0u);
 	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x29u) == 0);
 
-	/* A port with nothing in it goes from one role to the other: that is no power. */
-	static const uint8_t open_port[] = { 0x60u, 0x20u, 0x40u, 0x00u };
+	/* A port with nothing in it takes one role after the other, some with the attached bit for a moment: that is no power. */
+	static const uint8_t open_port[] = { 0x41u, 0x01u, 0x60u, 0x20u, 0x21u, 0x40u, 0x61u, 0x00u };
 	sm8750_pm_wake_arm(&b, src, true, true, 0u, true, 0u, false, 0u, true, open_port[0]);
-	for (unsigned i = 0; i < 8; i++) {
-		assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, open_port[i % 4]) == 0);
+	for (unsigned i = 0; i < 16; i++) {
+		assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, open_port[i % 8]) == 0);
 	}
 	assert(sm8750_pm_wake_check(&b, true, 0u, 0u, 0u, true, 0x29u) == SM8750_PM_WAKE_USB);
 }
