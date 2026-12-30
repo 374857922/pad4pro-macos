@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The power contract: what a driver does for system sleep and idle, and what the kernel offers it (osfmk/arm64/sm8750_pm.c: k27 0061
-// sm8750-cpuidle, 0062 sm8750-sleep = suspend-to-idle).
+// The power contract: what a driver does for system sleep and idle, and what the kernel offers it (osfmk/arm64/sm8750_pm.c:
+// sm8750-cpuidle, and sm8750-sleep = suspend-to-idle).
 //
 // The sequence a driver sees:
 //   1. IOPMrootDomain decides to sleep (idle, Apple menu, lid via ErhaiKeyboard, power key via ErhaiButtons).
@@ -32,8 +32,7 @@
 #include <pexpert/pexpert.h>
 
 extern "C" {
-// k27 0061/0062 (osfmk/arm64/sm8750_pm.c). The KC builder resolves these by name in the kernel: a kext that calls them links
-// only against a kernel with 0061 (the latency hold) or 0062 (the rest), which tooling/k27/build-native-image.sh pins.
+// osfmk/arm64/sm8750_pm.c. The KC builder resolves these by name in the kernel.
 
 // While held, no CPU idle state slower than MAX_EXIT_US to leave is entered. ErhaiTouch's DMA (GPI) SPI reads: hold 2000 for
 // the transfer (Linux holds the same around each GPI message: the CPU subsystem state's 4400 us exit stalls the DMA and

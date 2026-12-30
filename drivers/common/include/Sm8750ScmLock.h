@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The kernel-wide secure-call lock: one owner of the secure world's yielding SiP calls (SCM over SMC) at a time, across every native
 // kext that makes them (Sm8750Gpu: GPU_INIT_REGS, the SMMU aperture, PAS 13 for the ZAP shader, SET_REMOTE_STATE; Sm8750Power: PAS 36
-// and 1 for the DSP, PAS shutdown; Sm8750Video from its level 3: PAS 9 and MP_VIDEO_VAR). docs/scm-lock.md is the reference. Include
-// it as <Sm8750ScmLock.h> (tooling/k27/build-native-kext.py puts package/include on every kext's include path).
+// and 1 for the DSP, PAS shutdown; Sm8750Video from its level 3: PAS 9 and MP_VIDEO_VAR). docs/scm-lock.md is the reference.
 //
 // Why: each kext's Sm8750Scm serialises only its own calls (its ops->lock), so two kexts could be in the secure world at once, and
 // a PAS load is several calls that belong together (init_image -> mem_setup -> the segments -> auth_and_reset). Linux holds one

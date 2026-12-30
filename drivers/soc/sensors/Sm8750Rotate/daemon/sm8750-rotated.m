@@ -23,7 +23,6 @@
 // the exit status is the display result), --level N (instead of the boot argument),
 // --stderr (the log on stderr too).
 // Log: os_log subsystem org.erhai.sm8750-rotated (`log show --last 5m --predicate 'subsystem == "org.erhai.sm8750-rotated"'`).
-// Build: tooling/k27/build-sm8750-rotated.sh (the host tests, then arm64, ad-hoc signed by the linker).
 #import <Foundation/Foundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOKit/IOKitLib.h>

@@ -19,7 +19,7 @@
  *   4. kOn: the votes again if step 3 did not run or failed, the gate open and the GPU woken at once (its first
  *      frame then waits for nothing; the wake's time is reported against A830SuspendWakeBoundMs).
  * A failed slumber entry in 1 gives the GPU to the recovery (kOff waits for it to finish) and asks the kernel to cancel this sleep
- * (sm8750power::cancelSystemSleep, k27 0064): the GPU is up, so the system must not report itself asleep. The next sleep tries again.
+ * (sm8750power::cancelSystemSleep): the GPU is up, so the system must not report itself asleep. The next sleep tries again.
  * A failure in 2 puts back what went down; in 3 it is tried again in 4.
  * The votes stay ACTIVE-only: what persists through the sleep is these lowered values (no SLEEP/WAKE TCS is written here). */
 
@@ -47,7 +47,7 @@ struct A830SuspendMachine {
         if(outcome==A830SuspendOk) {phase=A830SuspendGpuDown;++suspends;return;}
         if(outcome!=A830SuspendOff)++refusals;
     }
-    /* A system sleep must not go on with the GPU up after a failed slumber entry (the cancel is k27 0064's). Lost or off: nothing of
+    /* A system sleep must not go on with the GPU up after a failed slumber entry. Lost or off: nothing of
      * the GPU is powered by this driver's votes beyond what the loss left; no cancel. */
     static bool cancelWanted(uint8_t outcome) {return outcome==A830SuspendFailed;}
     bool votesDownWanted() const {return phase==A830SuspendGpuDown;}

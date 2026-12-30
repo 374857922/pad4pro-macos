@@ -15,7 +15,7 @@
 //
 // Discovery: IOMobileFramebuffer.framework (iomfb_populate_all_display_infos) counts the DisplayPortCount of the AppleParavirtGPU
 // services when an /arm-io node is compatible "paravirtualizedgraphics,gpu", and waits for that many framebuffers. The native ADT has
-// such a node (tooling/adt/make-sm8750-adt.py, configs/k27-gop-display.toml) and this kext provides the nub, AppleParavirtGPU (end of
+// such a node (boot/adt/make-erhai-adt.py) and this kext provides the nub, AppleParavirtGPU (end of
 // this file), so no other display kext is linked natively. probe() takes the nub only on a node marked native-gop-display (that
 // opt-in ADT's own node), not with boot-arg native-gop-display=0, and not when an /arm-io/virtio-gpu exists (a virtual machine's
 // ADT, where another display driver owns the nub); the refusal strings below still name the VM-era display kext of that case.
@@ -92,11 +92,11 @@ static int displayTraceRead(struct sysctl_oid *, void *, int, struct sysctl_req 
 // A line longer than the console's 254 characters goes out in pieces (drivers/common/log/LogLine.h).
 #define GOPLOG(fmt, ...) erhai_log::logf("NativeGopDisplay: ", fmt, ##__VA_ARGS__)
 
-// NATIVE_GOP_IOMFB_ABI (tooling/k27/build-native-gop-display.sh, from the collection the kernel collection is built from):
+// NATIVE_GOP_IOMFB_ABI (from the collection the kernel collection is built from):
 // 1 (the default), macOS 27.0.1's vma2 collection, the offsets below; 2, macOS 27.3's mac17j collection (the 27.3 line,
 // docs/k273-line.md), whose IOMobileGraphicsFamily is built for a Mac: IOMobileFramebufferLegacy is 9120 bytes (7640 in vma2) and
 // IOMFBSwapIORequest 4056 (3400), same vtables. Its offsets follow the #else: each is the one the family's own functions use where
-// vma2's use the 27.0.1 offset, instruction for instruction (tooling/k273/diff-field-offsets.py over the 1105 functions of the same
+// vma2's use the 27.0.1 offset, instruction for instruction (over the 1105 functions of the same
 // length in both, every offset unambiguous); the 27.0.1 offsets read from AppleParavirtDisplay's code alone keep their value where
 // the family's code shows them unchanged (the swap's rectangles, dirty region, the notify request, the IOAVElement).
 #ifndef NATIVE_GOP_IOMFB_ABI
@@ -635,8 +635,7 @@ static bool externalWanted()
     return SM8750_DPU_EXTERNAL && sm8750DpMode() != kSm8750DpOff;
 }
 
-// Whether this display takes the nub: the ADT node's native-gop-display marker (configs/k27-gop-display.toml, only in the ADT made with
-// make-sm8750-adt.py --gop-display) says yes, boot-arg native-gop-display overrides it (0: leave the nub to another display driver,
+// Whether this display takes the nub: the ADT node's native-gop-display marker (boot/adt/make-erhai-adt.py) says yes, boot-arg native-gop-display overrides it (0: leave the nub to another display driver,
 // 1: take it), and never when an /arm-io/virtio-gpu exists.
 IOService *NativeGopDisplay::probe(IOService *provider, SInt32 *score)
 {

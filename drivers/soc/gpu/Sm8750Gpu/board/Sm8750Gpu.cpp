@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Sm8750Gpu's IOKit side (k27 native kext, tooling/k27/kext/Sm8750Gpu.json):
+// Sm8750Gpu's IOKit side:
 //  - Sm8750Gpu, matched on the platform expert like Sm8750Dwc3/Sm8750Power: probe() declines without sm8750-gpu=2, and then nothing is
 //    mapped, read or published. The staged bring-up S0..S10 (Adreno830Start.cpp) runs on a kernel thread of its own once the stock
 //    firmware was handed over, never in matching.
@@ -8,7 +8,7 @@
 //    TurnipMetal / MetalPluginClassName TurnipMetalDevice, the VM's plugin contract; opens go to
 //    core/GpuUserClient.cpp. Without a starter class or virtio-gpu paths (provenance:
 //    ../UPSTREAM).
-//  - The BootProgress hooks the driver calls (strong definitions; tooling/k27/coalesce-weak.py drops the driver's weak defaults):
+//  - The BootProgress hooks the driver calls (strong definitions; tools/build-support/coalesce-weak.py drops the driver's weak defaults):
 //    status rows and stage results, through a line ring that a logger thread prints (see the ring below).
 //  The GPU's events (recoveries and their snapshot, page faults) are printed as "Sm8750Gpu: gpu ..." through the same ring.
 //  2026-11-11 (docs/drivers/gpu.md "System suspend", "The LLCC island", "Ceiling slots"):
@@ -181,7 +181,7 @@ bool ringPop(char *out, uint32_t *drops)
   return any;
 }
 
-// The console mailbox canary (2026-11-11): k27 0055/0058 mirror the console into pstore-console=<addr> (cvp@9cb00000, outside XNU's
+// The console mailbox canary: the kernel mirrors the console into pstore-console=<addr> (cvp@9cb00000, outside XNU's
 // DRAM). Across a reset its DRAM decays (1 -> 0, worse when hot), which a dump shows as a damaged signature; during the run nothing
 // decays, so a signature word that changes while XNU runs is a real overwrite (by a device, a GPU stream reaching memory untranslated
 // above all: sm8750_a830_smmu_routes). The logger reads the word once a second through its own read-only uncached mapping.

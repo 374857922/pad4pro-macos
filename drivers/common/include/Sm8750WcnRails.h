@@ -2,8 +2,7 @@
 // The WCN7860 PMU's six rails, shared by the chip's two radios, and the lock that orders their power changes: one helper that both
 // Sm8750Wifi (WLAN_EN, PCIe0) and Sm8750Bluetooth (BT_EN, the UART) run, so that neither radio's driver withdraws a rail the other
 // still needs and a Bluetooth-only boot has rails at all. docs/drivers/bluetooth.md §7.1 is the reference (and §7.2 the change
-// Sm8750Wifi makes to use it); this header is its code side. Include it as <Sm8750WcnRails.h> (tooling/k27/build-native-kext.py puts
-// package/include on every kext's include path).
+// Sm8750Wifi makes to use it); this header is its code side.
 //
 // Why: the PMU is one power unit with two enables (the Ubuntu piano kernel's pwrseq-qcom-wcn.c, wcn7860 entry, behaviour only): the
 // six rails, then an enable pin high, then 50 ms before that radio answers; the two enable pins are independent. So the rails stay
@@ -11,7 +10,7 @@
 //
 // The words (32 bits each, defined by Sm8750Gpu in board/Sm8750Gpu.cpp next to sm8750_scm_owner, as it owns the DRV-2 and GCC vote
 // words: Sm8750Gpu links before both radios, whose descriptors name org.erhai.driver.Sm8750Gpu as a library, so the KC resolves
-// every import to that one copy; the KC linker merges weak definitions only inside one kext, tooling/k27/coalesce-weak.py, so a word
+// every import to that one copy; the KC linker merges weak definitions only inside one kext, so a word
 // each user defined for itself would split):
 //   sm8750_wcn_rails_state   bits 7:0 the owners (SM8750_WCN_WLAN, SM8750_WCN_BT); bits 15:8 the rails whose enable this helper added
 //                           (they read disabled before its vote; bit 8 + the rail's index); bit 31 the rails are up (voted and read

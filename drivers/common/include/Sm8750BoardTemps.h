@@ -4,7 +4,7 @@
 //
 // Two ways to ask:
 //   - linked: sm8750_thermal_board_temps(&t), with org.erhai.driver.Sm8750Thermal named as a library in the caller's
-//     tooling/k27/kext/<name>.json and Sm8750Thermal listed before the caller in configs/k27-native-kexts.txt;
+//     descriptor (<name>.json);
 //   - not linked: callPlatformFunction("sm8750-thermal-board-temps", false, &t, nullptr, nullptr, nullptr) on the registered
 //     Sm8750Thermal service (IOService::serviceMatching("Sm8750Thermal")): kIOReturnSuccess when filled, kIOReturnBadArgument for a
 //     null or wrong-version argument; no service = Sm8750Thermal not loaded (neither sm8750-thermal nor sm8750-thermal-adc set).

@@ -65,5 +65,4 @@ is described above and in `DpuCold.h`.
 | `tests/dpu_command_host.cpp` | host tests of the command-mode panel against a model of its link (autorefresh, TE, START, transfer time, done interrupt) |
 | `tests/dpu_model.h`, `tests/dpu_pcc_host.cpp` | a timed register model and the PCC's host tests |
 
-Build: `tooling/k27/build-native-sm8750-dpu.sh` (all host tests, the objects, the import check). Sm8750Dpu is in
-`configs/k27-native-kexts.txt` and inert without `sm8750-dpu`. Sources and licences: `UPSTREAM`, `LICENSE` (BSD-2-Clause-Patent).
+Inert without `sm8750-dpu`. Sources and licences: `UPSTREAM`, `LICENSE` (BSD-2-Clause-Patent).

@@ -35,7 +35,6 @@ change and the accelerometer at 10 Hz, each on a QMI client of its own and only 
 | `SensorsPolicy.c/.h` | new: piano's facts, the light curve with smoothing and hysteresis, panel edge and rotation with the cover lock |
 | `tests/` | `run-host-tests.py`: PaganiSensors' wire/fixed/orient/rpc tests, `bringup.c` (the file service's first messages), `erhai_board.c` (guard, policy, cross-checks against libqmi, libssc, Linux fastrpc.c and qualcomm/fastrpc), `streams.c` (the streams against a simulated hub sending the service's message shapes), `load.c` (the pack on the ESP) |
 
-Build: `tooling/k27/build-native-sm8750-sensors.sh` (host tests, copy checks, objects, import check). Tests alone:
-`python3 package/Sm8750Sensors/tests/run-host-tests.py` (ASan/UBSan, synthetic inputs only; the loader test needs mtools). The pack holds a unit's calibration:
+Tests: `python3 drivers/soc/sensors/Sm8750Sensors/tests/run-host-tests.py` (ASan/UBSan, synthetic inputs only; the loader test needs mtools). The pack holds a unit's calibration:
 build it only from the owner's own tablet, outside the checkout; it is never committed. Sources and licences: `UPSTREAM`, `LICENSE`
 (BSD-2-Clause-Patent).
