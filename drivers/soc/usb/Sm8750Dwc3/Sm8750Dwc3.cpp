@@ -116,7 +116,7 @@ struct Args {
   uint32_t smmu;      // sm8750-usb-smmu: 1 (default) stream 0x40 through a VA64 bypass bank, 0 leave the SMMU alone
   uint32_t utmi;      // sm8750-usb-utmi: 1 (default) the UTMI clock as PIPE clock (high-speed-only operation)
   uint32_t delay;     // sm8750-usb-delay=<s> before the takeover
-  uint32_t shell;     // sm8750-usb-shell=1: /dev/sm8750usb on port 1
+  uint32_t shell;     // sm8750-usb-shell=1, for development: /dev/sm8750usb on port 1; the monitor reads memory and panics
   uint32_t poke;      // sm8750-usb-poke=1: the monitor may write physical addresses
   uint32_t replay;    // sm8750-usb-replay: 1 (default) the first open replays the retained log, a later one resumes where the last
                       // session stopped; 2 every open replays it; 0 every session starts from now
@@ -657,13 +657,14 @@ void execute(const char *line)
             "  usb cold [sim M]  a cold start of the controller now (sm8750-usb-cold), after the test hook M (sm8750-usb-cold-sim)\n"
             "  spmi           the SPMI lock every kext shares: its owner now, every kext's counts, this kext's\n"
             "  ioreg [depth]  the IOService plane (default and limit: depth 32); Ctrl-C stops it\n"
-            "  peek PA [n]    n 32-bit words at physical address PA (uncached mapping)\n"
-            "  poke PA V      write V at PA (needs sm8750-usb-poke=1)\n"
             "  args           kernel boot arguments\n"
             "  uptime         time since boot\n"
             "  reset          restart through PSCI (with erhai-reset-to, back to ABL fastboot)\n"
-            "  reset fastboot restart into ABL fastboot (sets the PMIC restart reason first)\n"
-            "  panic          panic on purpose\n");
+            "  reset fastboot restart into ABL fastboot (sets the PMIC restart reason first)\n");
+    if (gArgs.shell)
+      cprintf("  peek PA [n]    n 32-bit words at physical address PA (uncached mapping)\n"
+              "  poke PA V      write V at PA (needs sm8750-usb-poke=1)\n"
+              "  panic          panic on purpose\n");
   } else if (word(s, "log")) {
     gRewindRequest = 1;
     gLive = true;
@@ -696,7 +697,7 @@ void execute(const char *line)
   } else if (word(s, "ioreg")) {
     if (!parseNumber(s, &a) || a > 32) a = 32;
     dumpEntry(IORegistryEntry::getRegistryRoot(), 0, unsigned(a));
-  } else if (word(s, "peek")) {
+  } else if (gArgs.shell && word(s, "peek")) {
     if (!parseNumber(s, &a)) { cprintf("peek PA [count]\n"); return; }
     if (!parseNumber(s, &b)) b = 4;
     peek(a, b);
@@ -741,7 +742,7 @@ void execute(const char *line)
     const int rc = PEHaltRestart(kPERestartCPU);
     IOLog("Sm8750Dwc3: reset: PEHaltRestart returned %d after %llu ms: the shutdown notifications are done and the platform did "
           "not restart\n", rc, (unsigned long long)((nowNs() - began) / 1000000ull));
-  } else if (word(s, "panic")) {
+  } else if (gArgs.shell && word(s, "panic")) {
     panic("Sm8750Dwc3: panic requested on the USB console");
   } else if (*s) {
     cprintf("unknown command: %s (help lists them)\n", s);
