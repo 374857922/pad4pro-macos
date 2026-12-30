@@ -301,8 +301,9 @@ UEFI firmware build inputs
 
 Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
 BSD-2-Clause-Patent
-  firmware/ufs-loader/PianoUfsDmaLayout.c, PianoUfsDmaLayout.h, PianoGpt.c
-  and PianoGpt.h are uefi/core/storage files at that revision, unchanged.
+  firmware/ufs-loader/UfsDmaLayout.c, UfsDmaLayout.h, UfsGpt.c and UfsGpt.h
+  are the uefi/core/storage files PianoUfsDmaLayout and PianoGpt at that
+  revision, renamed, without the commands the loader does not send.
   The local reader
   supplies the Erhai DMA mapping, read-only ESP window and Darwin bundle handoff.
 
