@@ -4,8 +4,8 @@
 // the references and the lock, and calls these pieces (docs/drivers/native-gop-display.md §5a).
 //
 //   - Geometry: rectangles, clipping at the panel's edges, the damage of a cursor change (its old and new rectangles).
-//   - Pixels: the base formats ('BGRA', 'RGhA' half float, 'b3a8' extended range) into the panel's 0xAARRGGBB, premultiplied 'BGRA'
-//     over an opaque pixel, one composed row (the base, black where it has no pixel, the overlay blended over it).
+//   - Pixels: the base formats (baseFormat) into the panel's 0xAARRGGBB, premultiplied 'BGRA' over an opaque pixel, one composed row
+//     (the base, black where it has no pixel, the overlay blended over it).
 //   - Layers: what a swap does to each of the family's four layers (bit set with a surface: shown; bit set without: off; bit clear:
 //     unchanged) and which surfaces it takes off the screen.
 //   - The pipeline: the copy thread's one waiting job (newest state wins, a refresh never displaces a swap's job), the job the copy
@@ -33,6 +33,12 @@ constexpr uint32_t fourcc(char a, char b, char c, char d)
 static constexpr uint32_t kFormatBGRA = fourcc('B', 'G', 'R', 'A');
 static constexpr uint32_t kFormatRGhA = fourcc('R', 'G', 'h', 'A');
 static constexpr uint32_t kFormatB3A8 = fourcc('b', '3', 'a', '8');
+// What an application's full-screen layer may hold besides, which macOS 27.3's WindowServer hands on without asking the display
+// (AppleDisplay::detachable_layer_impl): BGR10A2, BGR10_XR, BGRA10_XR and B5G6R5.
+static constexpr uint32_t kFormatL10R = fourcc('l', '1', '0', 'r');
+static constexpr uint32_t kFormatW30R = fourcc('w', '3', '0', 'r');
+static constexpr uint32_t kFormatW40A = fourcc('w', '4', '0', 'a');
+static constexpr uint32_t kFormatL565 = fourcc('L', '5', '6', '5');
 // '&BGA': Apple's lossless-compressed spelling of BGRA, one plane. macOS 27.3's WindowServer takes it for its framebuffers on the
 // Mac17,11 identity (2026-11-13, ram-k273-desk-dev-s1b: "a frame surface 3200x2136 format 0x26424741 row 3200 ... is not read").
 // SurfacePixels.h says what plane 0 holds: UBWC tiles, which the DPU shows and nothing here reads, or plain BGRA rows.
@@ -150,7 +156,7 @@ inline uint8_t halfToByte(uint16_t half)
 struct Tables {
   uint8_t half[16384];   // 'RGhA': indexed by a half float >> 2 (8 bits of mantissa left, finer than a byte's step in [0, 1]);
                          // +infinity shares its index with NaNs and reads 0 (Core Animation's frames hold none)
-  uint8_t xr10[1024];    // 'b3a8': a 10-bit extended-range channel (384 is 0.0, 894 is 1.0)
+  uint8_t xr10[1024];    // 'b3a8', 'w30r', 'w40a': a 10-bit extended-range channel (384 is 0.0, 894 is 1.0)
   void init()
   {
     for (uint32_t index = 0; index < 16384; index++) half[index] = halfToByte(static_cast<uint16_t>(index << 2 | 2));
@@ -165,11 +171,21 @@ inline uint32_t plainFormat(uint32_t format)
   case kFormatBGRALossless: return kFormatBGRA;
   case fourcc('&', 'R', 'h', 'A'): return kFormatRGhA;
   case fourcc('&', 'b', '3', '8'): return kFormatB3A8;
+  case fourcc('&', 'l', '1', 'r'): return kFormatL10R;
+  case fourcc('&', 'w', '3', 'r'): return kFormatW30R;
+  case fourcc('&', 'w', '4', 'a'): return kFormatW40A;
   default: return format;
   }
 }
-inline bool baseFormat(uint32_t format) {return format == kFormatBGRA || format == kFormatRGhA || format == kFormatB3A8;}
-inline unsigned bytesPerPixel(uint32_t format) {return format == kFormatRGhA ? 8 : 4;}
+inline bool baseFormat(uint32_t format)
+{
+  return format == kFormatBGRA || format == kFormatRGhA || format == kFormatB3A8 || format == kFormatL10R || format == kFormatW30R ||
+         format == kFormatW40A || format == kFormatL565;
+}
+inline unsigned bytesPerPixel(uint32_t format)
+{
+  return format == kFormatRGhA || format == kFormatW40A ? 8 : format == kFormatL565 ? 2 : 4;
+}
 
 // Only visible bytes of the final row need to be mapped.
 inline bool surfaceRowsFit(uint64_t length, uint64_t offset, uint64_t stride, uint64_t rowBytes, uint64_t height)
@@ -178,26 +194,37 @@ inline bool surfaceRowsFit(uint64_t length, uint64_t offset, uint64_t stride, ui
   return height == 1 || stride <= (length - offset - rowBytes) / (height - 1);
 }
 
-// count pixels as read from a base surface into out (0xAARRGGBB). 'BGRA' and 'b3a8' may convert in place (src == out).
+template <typename Pixel, typename Convert>
+void convertPixels(const void *src, uint32_t *out, uint32_t count, Convert convert)
+{
+  for (uint32_t x = 0; x < count; x++) {
+    Pixel p;
+    memcpy(&p, static_cast<const uint8_t *>(src) + size_t(x) * sizeof p, sizeof p);
+    out[x] = convert(p);
+  }
+}
+constexpr uint32_t opaque(uint32_t r, uint32_t g, uint32_t b) {return kBlack | r << 16 | g << 8 | b;}
+// count pixels as read from a base surface into out (0xAARRGGBB), in place (src == out) if a pixel has 4 bytes. No alpha is shown.
 inline void convertSpan(uint32_t format, const void *src, uint32_t *out, uint32_t count, const Tables &t)
 {
-  if (format == kFormatBGRA) {
+  switch (format) {
+  case kFormatBGRA:
     if (src != out) memmove(out, src, size_t(count) * 4);
     return;
-  }
-  if (format == kFormatB3A8) {   // blue in the low bits, as BGR10A2; alpha (the second plane) is not shown
-    const uint8_t *p = static_cast<const uint8_t *>(src);
-    for (uint32_t x = 0; x < count; x++) {
-      uint32_t bgr;
-      memcpy(&bgr, p + size_t(x) * sizeof(bgr), sizeof(bgr));
-      out[x] = kBlack | uint32_t(t.xr10[bgr >> 20 & 1023]) << 16 | uint32_t(t.xr10[bgr >> 10 & 1023]) << 8 | t.xr10[bgr & 1023];
-    }
-    return;
-  }
-  uint64_t rgba;   // 'RGhA': red in the low half
-  for (uint32_t x = 0; x < count; x++) {
-    memcpy(&rgba, static_cast<const uint8_t *>(src) + size_t(x) * 8, 8);
-    out[x] = kBlack | uint32_t(t.half[rgba >> 2 & 0x3fff]) << 16 | uint32_t(t.half[rgba >> 18 & 0x3fff]) << 8 | t.half[rgba >> 34 & 0x3fff];
+  case kFormatB3A8:   // blue in the low bits of all but 'RGhA'
+  case kFormatW30R:
+    return convertPixels<uint32_t>(src, out, count, [&t](uint32_t p) {return opaque(t.xr10[p >> 20 & 1023], t.xr10[p >> 10 & 1023], t.xr10[p & 1023]);});
+  case kFormatL10R:
+    return convertPixels<uint32_t>(src, out, count, [](uint32_t p) {return opaque(p >> 22 & 255, p >> 12 & 255, p >> 2 & 255);});
+  case kFormatW40A:   // ten bits at the top of each 16
+    return convertPixels<uint64_t>(src, out, count, [&t](uint64_t p) {return opaque(t.xr10[p >> 38 & 1023], t.xr10[p >> 22 & 1023], t.xr10[p >> 6 & 1023]);});
+  case kFormatL565:
+    return convertPixels<uint16_t>(src, out, count, [](uint32_t p) {
+      const uint32_t r = p >> 11, g = p >> 5 & 63, b = p & 31;
+      return opaque(r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2);
+    });
+  case kFormatRGhA:
+    return convertPixels<uint64_t>(src, out, count, [&t](uint64_t p) {return opaque(t.half[p >> 2 & 0x3fff], t.half[p >> 18 & 0x3fff], t.half[p >> 34 & 0x3fff]);});
   }
 }
 
@@ -261,7 +288,7 @@ inline Span overlaySpan(const Overlay &o, const Rect &onPanel, int32_t y, int32_
 
 // One row y of a panel rectangle [x0, x1), in three steps the kernel times apart. line is indexed by panel x (the panel's width);
 // scratch holds (x1 - x0) * 8 bytes. Uncached memory is read once per row, in one run (single uncached loads are the copy's cost).
-// 1. The base's part of the row: into line for 4-byte formats, into scratch for 'RGhA'. Returns its pixels from x0 (0: none there).
+// 1. The base's part of the row: into line for 4-byte formats, into scratch for the others. Returns its pixels from x0 (0: none there).
 inline uint32_t readBaseSpan(uint32_t *line, void *scratch, int32_t y, int32_t x0, int32_t x1, const RowSource *base)
 {
   if (!base || !base->bytes || !baseFormat(base->format) || y < 0 || uint32_t(y) >= base->height || x0 < 0 || x1 <= x0 ||
@@ -270,14 +297,14 @@ inline uint32_t readBaseSpan(uint32_t *line, void *scratch, int32_t y, int32_t x
   const uint32_t count = uint32_t(min64(x1, base->width) - x0);
   const unsigned pixelBytes = bytesPerPixel(base->format);
   const uint8_t *src = base->bytes + uint64_t(y) * base->rowBytes + uint64_t(x0) * pixelBytes;
-  memcpy(base->format == kFormatRGhA ? scratch : static_cast<void *>(line + x0), src, size_t(count) * pixelBytes);
+  memcpy(pixelBytes != 4 ? scratch : static_cast<void *>(line + x0), src, size_t(count) * pixelBytes);
   return count;
 }
 // 2. Converted in place; black where the base has no pixel.
 inline void convertBaseSpan(uint32_t *line, const void *scratch, int32_t x0, int32_t x1, uint32_t count, const RowSource *base,
                             const Tables &t)
 {
-  if (count) convertSpan(base->format, base->format == kFormatRGhA ? scratch : line + x0, line + x0, count, t);
+  if (count) convertSpan(base->format, bytesPerPixel(base->format) != 4 ? scratch : line + x0, line + x0, count, t);
   for (int64_t x = int64_t(x0) + count; x < x1; x++) line[x] = kBlack;
 }
 // 3. The overlay over it: its part of the row read in one run into scratch (4 bytes a pixel), blended. Returns the pixels blended.

@@ -3,7 +3,8 @@
 #include <SurfacePixels.h>
 class IOBufferMemoryDescriptor;
 
-// The GPU draws a frame at the size of the display's mode, for the pipes that have no scaler (DMA0 and 1, the external display's).
+// The GPU draws a frame at the size of the display's mode, for the pipes that have no scaler (DMA0 and 1, the external display's), and one
+// of a format the pipes do not read at any size.
 // Sm8750Gpu's service answers callPlatformFunction(kGpuScaleFunction, false, GpuScale *) with kIOReturnSuccess once the picture is in the
 // target; the frame itself needs no wait, as the GPU takes the two in order. kIOReturnBadArgument: such a frame it cannot draw. With any
 // other answer there is no picture yet.
@@ -20,16 +21,18 @@ struct GpuScale {
     }
   };
   const void *surface;                 // the IOSurface, which the caller holds
-  SurfacePixels pixels;                // compressed, or plain rows of 'BGRA'
+  SurfacePixels pixels;
   uint32_t width, height;
   Box source;                          // what is shown of it; may reach a column past an odd width, which is the last one again
   IOBufferMemoryDescriptor *target;    // of the kernel's, gpuScaleBytes() long; held until two others were used, or the null request
   uint32_t targetWidth, targetHeight;
   Box destination;                     // black around it
   uint64_t wanted, period;             // as in GpuFrame
+  uint32_t format;                     // of plain rows: 'BGRA', 'l10r', 'w30r', 'w40a', 'L565' or 'RGhA'
 };
 
-// The picture lies in the target as the compositor's own frames do: compressed, ten bits a colour.
+// The picture lies in the target as the compositor's own frames do: compressed, ten bits a colour. Of 'w30r' and 'w40a' it has the codes of
+// 'w30r', of the others 0 to 1023 for 0 to 1.
 constexpr SurfacePixels gpuScalePixels(uint32_t width, uint32_t height)
 {
   return surfacePixels({0, width, height, 0, 4, 1, SurfaceCompressionAgx, 1, UINT64_MAX});

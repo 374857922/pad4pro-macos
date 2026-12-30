@@ -7,9 +7,25 @@
 #include "Sm8750GpuScale.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 
-/* What Turnip's vkCmdBlitImage with a linear filter gives the 2D engine (tu_clear_blit.cc: r2d_setup_common, r2d_src, r2d_dst, r2d_run), for
- * the pixels of SurfacePixels.h: ten bits a colour where they are compressed, else 'BGRA'. The filter works on the encoded values, as the
- * scaler of the panel's pipes does: formats of ten bits have no sRGB curve for the engine to undo. Returns the number of words. */
+/* The source's part of A8XX_TPL1_A2D_SRC_TEXTURE_INFO, 0 for a format that is not drawn. Compressed pixels are SurfacePixels.h's; of plain
+ * rows only half floats have red first. Of 'w40a' the ten bits are the top ones of sixteen, which the engine reads as their share of 65535:
+ * from the code 512 on that is one below. */
+inline uint32_t adreno830ScaleSource(const GpuScale &r)
+{
+    if(r.pixels.flagsBytesPerRow)return A8XX_FMT6_10_10_10_2_UNORM|A8XX_A2D_BUFFER_UBWC;
+    switch(r.format) {
+    case 0x42475241:return A8XX_FMT6_8_8_8_8_UNORM|A8XX_A2D_BUFFER_BGRA;       /* 'BGRA' */
+    case 0x6c313072:                                                           /* 'l10r' */
+    case 0x77333072:return A8XX_FMT6_10_10_10_2_UNORM|A8XX_A2D_BUFFER_BGRA;    /* 'w30r' */
+    case 0x77343061:return A8XX_FMT6_16_16_16_16_UNORM|A8XX_A2D_BUFFER_BGRA;   /* 'w40a' */
+    case 0x4c353635:return A8XX_FMT6_5_6_5_UNORM|A8XX_A2D_BUFFER_BGRA;         /* 'L565' */
+    case 0x52476841:return A8XX_FMT6_16_16_16_16_FLOAT;                        /* 'RGhA' */
+    default:return 0;
+    }
+}
+/* What Turnip's vkCmdBlitImage with a linear filter gives the 2D engine (tu_clear_blit.cc: r2d_setup_common, r2d_src, r2d_dst, r2d_run). The
+ * filter works on the encoded values, as the scaler of the panel's pipes does: the engine is told of no sRGB curve to undo. Returns the
+ * number of words. */
 enum : size_t {Adreno830ScaleWords=128};               /* room for all of it */
 inline size_t adreno830ScaleWords(const GpuScale &r,uint64_t from,uint64_t to,uint32_t *out)
 {
@@ -51,8 +67,7 @@ inline size_t adreno830ScaleWords(const GpuScale &r,uint64_t from,uint64_t to,ui
         reg(A8XX_RB_A2D_CLEAR_COLOR_DW0,0,0,0,0);
         draw(control,{0,0,int32_t(r.targetWidth),int32_t(r.targetHeight)});
     }
-    reg(A8XX_TPL1_A2D_SRC_TEXTURE_INFO,A8XX_A2D_SRC_LINEAR|(in.flagsBytes?A8XX_FMT6_10_10_10_2_UNORM|A8XX_A2D_BUFFER_UBWC
-        :A8XX_FMT6_8_8_8_8_UNORM|A8XX_A2D_BUFFER_BGRA),r.width|r.height<<15,source,source>>32,in.bytesPerRow<<3);
+    reg(A8XX_TPL1_A2D_SRC_TEXTURE_INFO,A8XX_A2D_SRC_LINEAR|adreno830ScaleSource(r),r.width|r.height<<15,source,source>>32,in.bytesPerRow<<3);
     flags(A8XX_TPL1_A2D_SRC_FLAG_BASE,from,in);
     const GpuScale::Box &s=r.source;
     reg(A8XX_GRAS_A2D_SRC_XMIN,s.x<<8,(s.x+s.w-1)<<8,s.y<<8,(s.y+s.h-1)<<8);
@@ -118,7 +133,7 @@ public:
         if(status)return status;
         uint64_t target=0,value=0;
         /* Past the edge the sampler clamps, as every linear filter at a picture's border relies on. */
-        status=r.source.in(r.width+(r.width&1),r.height) && r.destination.in(r.targetWidth,r.targetHeight) && gpuScaleBytes(r.pixels,r.height)<=bytes?
+        status=adreno830ScaleSource(r) && r.source.in(r.width+(r.width&1),r.height) && r.destination.in(r.targetWidth,r.targetHeight) && gpuScaleBytes(r.pixels,r.height)<=bytes?
             reach(r.target,gpuScaleBytes(gpuScalePixels(r.targetWidth,r.targetHeight),r.targetHeight),&target):kIOReturnBadArgument;
         if(!status) {
             const size_t words=adreno830ScaleWords(r,source.iova,target,reinterpret_cast<uint32_t *>(words_.cpu));

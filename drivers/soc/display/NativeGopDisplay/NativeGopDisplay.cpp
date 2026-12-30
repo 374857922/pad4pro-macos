@@ -184,14 +184,16 @@ SurfacePixels planePixels(const IOSurface *surface, uint32_t plane)
                           ioSurfacePlaneElementWidth(surface, plane) * ioSurfacePlaneElementHeight(surface, plane),
                           ioSurfaceCompressionTypeOfPlane(surface, plane), ioSurfacePlaneCount(surface), ioSurfaceAllocSize(surface)});
 }
-// Laid out as SurfacePixels.h says.
+// One of Apple's compressed formats in one plane: laid out as SurfacePixels.h says.
 bool ownLayout(const IOSurface *surface)
 {
-    return ioSurfacePixelFormat(surface) == gopcompose::kFormatBGRALossless && ioSurfacePlaneCount(surface) == 1;
+    const uint32_t format = ioSurfacePixelFormat(surface);
+    return gopcompose::plainFormat(format) != format && ioSurfacePlaneCount(surface) == 1;
 }
 SurfacePixels framePixels(const IOSurface *surface)
 {
-    return ownLayout(surface) ? planePixels(surface, 0) : SurfacePixels{ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), 4, 0, 0};
+    return ownLayout(surface) ? planePixels(surface, 0) : SurfacePixels{ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface),
+                                                                           gopcompose::bytesPerPixel(ioSurfacePixelFormat(surface)), 0, 0};
 }
 // Only the GPU and the DPU read such a frame: compose() cannot.
 bool compressed(const IOSurface *surface) { return ownLayout(surface) && planePixels(surface, 0).flagsBytesPerRow; }
@@ -359,8 +361,8 @@ private:
     void holdFrame(bool hold);
     static int shotSysctl(struct sysctl_oid *, void *, int, struct sysctl_req *);
     static int shotRead(void *, const OSObject *, IOMemoryMap *, uint64_t, uint32_t, uint32_t, uint32_t, uint64_t);
-    gopcompose::Tables *fTables;   // the 'RGhA' and 'b3a8' conversions, made with the row buffers
-    uint8_t *fRow;            // one source row ('RGhA': 8 bytes a pixel)
+    gopcompose::Tables *fTables;   // of the conversions, made with the row buffers
+    uint8_t *fRow;            // one source row (at most 8 bytes a pixel)
     uint32_t *fLine;          // one composed row, written to the scanout at once (it is write-combined)
     uint64_t fRowBytes;
     IOTimerEventSource *fVBL;
@@ -1916,7 +1918,7 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         if (!dpu)
             return false;
         fDpu = dpu;
-        GOPLOG("flips through %s: a 'BGRA' swap is shown by the DPU itself, the others are copied\n", dpu->getName());
+        GOPLOG("flips through %s: it shows the frames of 'BGRA', 'l10r' and 'w30r' itself, the others are drawn again\n", dpu->getName());
     }
     *request = {};
     request->size = sizeof(*request);
@@ -1935,7 +1937,7 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         lies(gpuScalePixels(size.width, size.height));
         request->width = size.width;
         request->height = size.height;
-        request->format = gopcompose::kFormatBGRA;
+        request->format = gopexternal::pictureFormat(gopcompose::plainFormat(ioSurfacePixelFormat(surface)));
         request->planes = 1;
     } else if (!keepBase && surface) {
         const uint32_t format = ioSurfacePixelFormat(surface), planes = ioSurfacePlaneCount(surface);
@@ -1958,7 +1960,7 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
             request->sourceWidth = geometry->source.w;
             request->sourceHeight = geometry->source.h;
         }
-        request->format = own ? gopcompose::kFormatBGRA : format;
+        request->format = gopcompose::plainFormat(format);
         request->planes = planes;
     }
     if (!keepBase && !surface) {
@@ -2377,7 +2379,7 @@ void NativeGopDisplay::flipExternal(const Job &job, bool finished, bool covered,
         __atomic_store_n(&fUnfinished, !*settled, __ATOMIC_RELEASE);
 }
 
-// Whether the GPU has to draw the job's frame at the size of the mode, and how.
+// Whether the GPU has to draw the job's frame for the external pipes, and how.
 bool NativeGopDisplay::scaleRequest(const Job &job, GpuScale *request) const
 {
     if (!isExternal() || !job.base || job.kind == Job::kCursor)
@@ -2386,21 +2388,17 @@ bool NativeGopDisplay::scaleRequest(const Job &job, GpuScale *request) const
     const uint32_t width = uint32_t(ioSurfaceWidth(base)), height = uint32_t(ioSurfaceHeight(base));
     const gopexternal::Size mode = modeSize();
     const auto g = gopscale::wholePixels(gopscale::resolve(job.geometry, width, height, mode.width, mode.height));
-    if (gopscale::identity(g, width, height, mode.width, mode.height))
+    const uint32_t format = gopcompose::plainFormat(ioSurfacePixelFormat(base));
+    if (!gopexternal::needsPicture(gopscale::identity(g, width, height, mode.width, mode.height), format))
         return false;
     *request = {base, framePixels(base), width, height, {g.source.x, g.source.y, g.source.w, g.source.h}, nullptr, mode.width, mode.height,
-                {g.destination.x, g.destination.y, g.destination.w, g.destination.h}, 0, 0};
+                {g.destination.x, g.destination.y, g.destination.w, g.destination.h}, 0, 0, format};
     return true;
 }
 
 // The copy thread: the frame at the size of the mode.
 IOReturn NativeGopDisplay::scaleFrame(GpuScale &request)
 {
-    const auto *base = static_cast<const IOSurface *>(request.surface);
-    if (ioSurfacePixelFormat(base) != gopcompose::kFormatBGRA && !ownLayout(base)) {
-        fPicture = gopexternal::Picture::Never;
-        return kIOReturnBadArgument;
-    }
     request.target = fPictures.take({request.targetWidth, request.targetHeight}, [&request](gopexternal::Size size) {
         GOPLOG("external display: the GPU draws the frames of %ux%u at %ux%u\n", request.width, request.height, size.width, size.height);
         // Write-combined, as WindowServer's frames are: the CPU has nothing of it in its caches.
@@ -2412,7 +2410,7 @@ IOReturn NativeGopDisplay::scaleFrame(GpuScale &request)
                : status == kIOReturnBadArgument ? gopexternal::Picture::Never
                                                 : gopexternal::Picture::Later;
     if (status != kIOReturnSuccess && fRefusals++ < 8)
-        GOPLOG("external display: a frame of %ux%u was not scaled (%#x)\n", request.width, request.height, status);
+        GOPLOG("external display: a frame of %ux%u, format %#x, was not drawn (%#x)\n", request.width, request.height, request.format, status);
     return status;
 }
 

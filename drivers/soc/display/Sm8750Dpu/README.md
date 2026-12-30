@@ -58,6 +58,7 @@ is described above and in `DpuCold.h`.
 | `DpuBacklight.cpp` | the board's backlight service for a panel whose brightness is a DCS command |
 | `DpuPcc.h` | portable: the PCC's conversion and stores |
 | `DpuUcsc.h`, `DpuNightShift.h` | portable: True Tone's and Night Shift's matrix in linear light in the UCSC of the panel's pipes, the brightness correction in the PCC |
+| `DpuExtended.h` | portable: the extended range of BGR10_XR brought to the display's, in the panel pipes' CSC and the external pipes' UCSC |
 | `DpuPanel.h` | portable: DCS packets through the DSI command FIFO |
 | `DpuSlices.cpp` | the slices in the kernel: arguments, the worker thread, page maps, the platform functions NativeGopDisplay calls; the sleep actions and the cold path's maps, RPMh votes and log lines |
 | `DpuCold.h` | portable: the cold path's capture, power-off and rebuild, its store list (host tests: `../tests/cold-path.cpp`) |

@@ -1643,14 +1643,16 @@ A830_STATIC_ASSERT(PKX110_PANEL_FRAME_BYTES == 0xC3F000u && PKX110_SCANOUT_BUF(2
 #define A8XX_TPL1_A2D_SRC_FLAG_BASE     0x0B2CAu       /* reg64, then the pitch, as the destination's */
 #define A8XX_TPL1_A2D_BLT_CNTL          0x0B2D2u       /* RAW_COPY [0]、TYPE [31:29] */
 #define A8XX_FMT6_32_UINT               0x4Bu          /* a6xx_enums.xml */
+#define A8XX_FMT6_5_6_5_UNORM           0x0Eu
 #define A8XX_FMT6_8_8_8_8_UNORM         0x30u
 #define A8XX_FMT6_10_10_10_2_UNORM      0x36u          /* as a texture; as a destination: _DEST */
 #define A8XX_FMT6_10_10_10_2_UNORM_DEST 0x37u
+#define A8XX_FMT6_16_16_16_16_UNORM     0x60u
 #define A8XX_FMT6_16_16_16_16_FLOAT     0x62u
 #define A8XX_R2D_FLOAT16                3u
 #define A8XX_OUTPUT_IFMT_2D_FLOAT       0u
 #define A8XX_A2D_BUFFER_UBWC            (3u << 8 | 1u << 12)   /* TILE_MODE TILE6_3, FLAGS */
-#define A8XX_A2D_BUFFER_BGRA            (1u << 10)     /* COLOR_SWAP WXYZ: blue in the lowest byte */
+#define A8XX_A2D_BUFFER_BGRA            (1u << 10)     /* COLOR_SWAP WXYZ: blue lowest, red above green */
 #define A8XX_A2D_SRC_LINEAR             (1u << 16 | 1u << 20 | 1u << 22)   /* FILTER; the other two Turnip always sets (r2d_src) */
 #define A8XX_A2D_BLT_CNTL_SOLID         (1u << 7)
 #define A8XX_R2D_INT32                  7u

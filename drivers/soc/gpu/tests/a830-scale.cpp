@@ -30,17 +30,22 @@ static void instructions()
 {
     constexpr uint64_t from=UINT64_C(0x123450000),to=UINT64_C(0x298760000);
     constexpr struct {uint32_t w,h,tw,th;} sizes[]={{4800,2700,3840,2160},{5120,2880,2560,1440},{6400,3600,3840,2160},{1920,1080,2560,1440}};
-    for(const auto &s:sizes)for(const bool compressed:{true,false}) {
-        const SurfacePixels in=compressed?gpuScalePixels(s.w,s.h):SurfacePixels{128,s.w*4+64,4,0,0},made=gpuScalePixels(s.tw,s.th);
-        GpuScale r{nullptr,in,s.w,s.h,{0,0,int(s.w),int(s.h)},nullptr,s.tw,s.th,{0,0,int(s.tw),int(s.th)},0,0};
+    /* The source's texture word, with Mesa's a6xx_format in the low byte and bit 10 where blue comes first: '&BGA', compressed, has ten bits a
+     * colour (0x36, as a destination 0x37 through half floats), then come the formats WindowServer hands on: 'BGRA', 'l10r', 'w30r', 'w40a',
+     * 'L565' and 'RGhA'. */
+    constexpr struct {uint32_t format,bytes,info;} kinds[]={{0x26424741,0,0x511336},{0x42475241,4,0x510430},{0x6c313072,4,0x510436},
+        {0x77333072,4,0x510436},{0x77343061,8,0x510460},{0x4c353635,2,0x51040e},{0x52476841,8,0x510062}};
+    for(const auto &s:sizes)for(const auto &kind:kinds) {
+        const bool compressed=!kind.bytes;
+        const SurfacePixels in=compressed?gpuScalePixels(s.w,s.h):SurfacePixels{128,s.w*kind.bytes+64,kind.bytes,0,0},made=gpuScalePixels(s.tw,s.th);
+        GpuScale r{nullptr,in,s.w,s.h,{0,0,int(s.w),int(s.h)},nullptr,s.tw,s.th,{0,0,int(s.tw),int(s.th)},0,0,kind.format};
         uint32_t words[Adreno830ScaleWords];
         size_t count=adreno830ScaleWords(r,from,to,words);
         CHECK(count<=Adreno830ScaleWords);
         const auto whole=decode(words,count);
         CHECK(whole.size()==1);
         const Blit &b=whole[0];
-        /* Mesa's a6xx_format: compressed pixels have ten bits a colour (0x36, as a destination 0x37 through half floats), plain ones are 'BGRA'. */
-        CHECK(b.regs.at(0xb2c0)==(compressed?0x511336u:0x510430u) && b.regs.at(0xb2c1)==(s.w|s.h<<15));
+        CHECK(b.regs.at(0xb2c0)==kind.info && b.regs.at(0xb2c1)==(s.w|s.h<<15));
         CHECK(pair(b,0xb2c2)==from+in.offset && b.regs.at(0xb2c4)==in.bytesPerRow*8);
         CHECK(pair(b,0xb2ca)==(compressed?from+in.offset-in.flagsBytes:0));
         CHECK(b.regs.at(0xb2cc)==(compressed?in.flagsBytesPerRow/64|uint32_t(in.flagsBytes/512)<<11:0));
@@ -66,7 +71,7 @@ static void instructions()
     /* A column past an odd width: the filter's coordinates reach it, the texture ends before it. */
     {
         const SurfacePixels in=gpuScalePixels(5119,2880);
-        const GpuScale r{nullptr,in,5119,2880,{0,0,5120,2880},nullptr,2560,1440,{0,0,2560,1440},0,0};
+        const GpuScale r{nullptr,in,5119,2880,{0,0,5120,2880},nullptr,2560,1440,{0,0,2560,1440},0,0,0};
         uint32_t words[Adreno830ScaleWords];
         const auto blits=decode(words,adreno830ScaleWords(r,from,to,words));
         CHECK(blits.size()==1 && blits[0].regs.at(0xb2c1)==(5119|2880<<15) && blits[0].regs.at(0x8502)==5119<<8);
@@ -94,7 +99,7 @@ struct Scale {
         const SurfacePixels p=gpuScalePixels(640,360);
         frame=Rig::surface(1,gpuScaleBytes(p,360),{&compositor.task,&app.task});
         CHECK(!scaler.start(&rig.device,std::exchange(opener.c,nullptr)) && scaler.ready());
-        request={static_cast<OSObject *>(frame),p,640,360,{0,0,640,360},target(),320,180,{0,0,320,180},0,0};
+        request={static_cast<OSObject *>(frame),p,640,360,{0,0,640,360},target(),320,180,{0,0,320,180},0,0,0};
         AdrenoPM4Type7(A8XX_PM4_CP_THREAD_CONTROL,1,&begins);
     }
     ~Scale()

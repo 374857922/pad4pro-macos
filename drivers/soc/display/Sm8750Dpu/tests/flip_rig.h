@@ -3,6 +3,7 @@
 // rig of them (dpu_flip_host.cpp describes the models).
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <functional>
@@ -202,6 +203,41 @@ static void bootState(DpuModel &d, int variant = 0)
     set(b + kIntfCountEn, 3);
   }
   for (unsigned i = 0; i < kPipeCount; ++i) d.latchPipe(i);
+}
+
+// An IOSurface pixel format.
+constexpr uint32_t code(const char (&name)[5])
+{
+  return uint32_t(name[0]) << 24 | uint32_t(name[1]) << 16 | uint32_t(name[2]) << 8 | uint32_t(name[3]);
+}
+// What a pipe makes of a ten-bit code of channel c by the words in its registers, 1 the brightest: a VIG pipe's CSC, a DMA pipe's UCSC.
+inline double shade(DpuModel &d, unsigned pipe, unsigned c, uint32_t code)
+{
+  if (kPipes[pipe].vig) {
+    const auto word = [&](unsigned i) { return d.rd(kMdp + kPipes[pipe].base + 0x1a00 + 4 * i); };
+    const auto clamp = [](int v, uint32_t limits) { return std::clamp(v, int(limits >> 16), int(limits & 0xffffu)); };
+    if (!(word(0) & 1u)) return code / 1023.0;
+    const int gain = int(word(1 + 2 * c) & 0x1fffu), in = clamp(int(code), word(6 + c)) + int16_t(word(12 + c));
+    return clamp((in * gain >> 9) + int16_t(word(15 + c)), word(9 + c)) / 1023.0;
+  }
+  const auto half = [&](unsigned i) {
+    const uint32_t v = d.rd(slices::ucscReg(pipe, 0, 1 + i / 2)) >> (i & 1u ? 16 : 0) & 0xffffu;
+    const double value = std::ldexp(v >> 10 & 31u ? 1024.0 + (v & 1023u) : 2.0 * (v & 1023u), int(v >> 10 & 31u) - 25);
+    return v & 0x8000u ? -value : value;
+  };
+  if ((d.rd(slices::ucscReg(pipe, 0, 0)) & 0x300004u) != 0x300004u) return code / 1023.0;
+  return std::clamp(code / 1023.0 * half(5 * c) + half(4 * c + 3), half(12 + 2 * c), half(13 + 2 * c));
+}
+// Whether every pipe shows the codes of 'w30r' as they are meant, or every code as it is.
+inline bool shades(DpuModel &d, std::initializer_list<unsigned> pipes, bool extended)
+{
+  for (const unsigned pipe : pipes)
+    for (unsigned c = 0; c < 3; ++c)
+      for (uint32_t code = 0; code < 1024; ++code) {
+        const double want = extended ? std::clamp((int(code) - 384) / 510.0, 0.0, 1.0) : code / 1023.0, got = shade(d, pipe, c, code);
+        if (std::fabs(got - want) > (want == 0 || want == 1 ? 0.1 : 1.1) / 1023) return false;
+      }
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------- the Hw model

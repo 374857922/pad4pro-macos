@@ -18,8 +18,8 @@ constexpr uint32_t kQseed4Version = 0x3004;
 constexpr uint32_t kHalfSupportH = 5;
 constexpr uint32_t kHalfSupportV = 1;
 constexpr int64_t kInitPhaseRound = 0x4000;
-// RGB8, separable filter from the coefficient LUT, blend, scaler enabled; base is opaque.
-constexpr uint32_t kOpModeSeparableOpaque = (1u << 31) | (2u << 16) | (1u << 14) | 1u;
+// Separable filter from the coefficient LUT, blend, scaler enabled; base is opaque. Eight bits a colour: not MSM_FORMAT_IS_DX.
+constexpr uint32_t kOpModeSeparableOpaque = (1u << 31) | (2u << 16) | 1u, kOpModeEightBit = 1u << 14;
 constexpr uint32_t kPixelExtension = 1u << 31;   // SRC_OP_MODE: the explicit pixel-extension region
 constexpr uint32_t kLutY = 0x100, kLutCtrl = 0xa4c, kLutSwap = 1u;
 
@@ -132,7 +132,7 @@ inline bool supported(const Saved &s, uint32_t sw, uint32_t sh, uint32_t pw, uin
 // Returns the coefficient table written, kSepLuts if nothing was.
 template <class Hw>
 unsigned program(Hw &hw, uint64_t b, const Saved &s, uint32_t sw, uint32_t sh,
-                 uint32_t pw, uint32_t ph, uint32_t sx, uint32_t sy)
+                 uint32_t pw, uint32_t ph, uint32_t sx, uint32_t sy, bool tenBit)
 {
   Axis x, y;
   if (!axis(sw, pw, s.x, s.w, kHalfSupportH, x) || !axis(sh, ph, s.y, s.h, kHalfSupportV, y))
@@ -169,7 +169,7 @@ unsigned program(Hw &hw, uint64_t b, const Saved &s, uint32_t sw, uint32_t sh,
   for (unsigned i = 0; i < kSepLutWords; ++i)
     hw.wr(b + 0xa00 + kLutY + 4 * i, lut[i]);
   hw.wr(b + kLutCtrl, kLutSwap);
-  hw.wr(b + 0xa04, kOpModeSeparableOpaque);
+  hw.wr(b + 0xa04, kOpModeSeparableOpaque | (tenBit ? 0 : kOpModeEightBit));
   return row;
 }
 

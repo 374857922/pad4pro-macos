@@ -3,6 +3,7 @@
 #pragma once
 #include <Sm8750DpClient.h>
 #include "../Sm8750Dpu/Sm8750DpuFlipClient.h"
+#include "GopCompose.h"
 
 namespace gopexternal {
 
@@ -66,8 +67,13 @@ constexpr Size sourceLimit(const Sm8750DpDisplay &d)
     return limit;
 }
 
-// A frame of another size than the mode's is flipped only as the picture the GPU drew of it: in its own size the pipes would show
-// something else.
+// A frame of another size than the mode's, or of a format the pipes do not read, is flipped only as the picture the GPU drew of it.
+constexpr bool needsPicture(bool sameSize, uint32_t plainFormat) { return !sameSize || !sm8750DpuReads(plainFormat); }
+// What the picture is to the DPU, whose codes it has.
+constexpr uint32_t pictureFormat(uint32_t plainFormat)
+{
+    return plainFormat == gopcompose::kFormatW30R || plainFormat == gopcompose::kFormatW40A ? gopcompose::kFormatW30R : gopcompose::kFormatBGRA;
+}
 enum class Picture : uint8_t { NotNeeded, Drawn, Later, Never };
 // What becomes of a job. One not settled is brought again at the next tick (Pipeline::retryJob), and the frame before stays.
 struct Fate {

@@ -959,6 +959,64 @@ static void testCompressed()
   CHECK(split.f.request(q) == kSm8750DpuFlipFormat);
 }
 
+// Ten bits a colour, plain and compressed, in the usual range and the extended one, each after another kind.
+static void testTenBits()
+{
+  Rig r(3);
+  CHECK(r.ready());
+  const std::map<uint64_t, uint32_t> boot = r.dpu.regs;
+  FakeSurface rows(0x900000000ull, 2400ull * 13568), tiles(0x910000000ull, 33128448);
+  const auto show = [&](uint32_t format, bool compressed) {
+    Sm8750DpuFlipRequest q = req(compressed ? &tiles : &rows);
+    q.format = format;
+    if (compressed) q.flagsBytes = 0x26000, q.flagsRowBytes = 256;
+    return r.f.request(q);
+  };
+  const auto pipes = [&](uint32_t format, uint32_t unpack, bool extended) {
+    bool same = true;
+    for (unsigned i = 0; i < 4; ++i) {
+      const uint64_t b = kMdp + kPipes[i].base;
+      same &= r.dpu.rd(b + kSrcFormat) == format && r.dpu.rd(b + kUnpack) == unpack;
+    }
+    return same && shades(r.dpu, {0, 1, 2, 3}, extended);
+  };
+  constexpr uint32_t kPlain = 0x03020001, kTiles = 0x03010002;
+  for (unsigned round = 0; round < 2; ++round) {
+    CHECK(show(code("l10r"), false) == kSm8750DpuFlipShown && pipes(0x000276ff, kPlain, false));
+    CHECK(show(code("w30r"), false) == kSm8750DpuFlipShown && pipes(0x000276ff, kPlain, true));
+    CHECK(show(code("BGRA"), true) == kSm8750DpuFlipShown && pipes(0x800276ff, kTiles, false));
+    CHECK(show(code("w30r"), true) == kSm8750DpuFlipShown && pipes(0x800276ff, kTiles, true));
+    CHECK(show(code("BGRA"), false) == kSm8750DpuFlipShown && pipes(0x000236ff, kPlain, false));
+    CHECK(show(code("w30r"), false) == kSm8750DpuFlipShown);
+    Sm8750DpuFlipRequest q = req(nullptr);
+    CHECK(r.f.request(q) == kSm8750DpuFlipShown && pipes(0x000237ff, kPlain, false));
+    // A sleep that lost every word, with the extended range on.
+    CHECK(show(code("w30r"), false) == kSm8750DpuFlipShown);
+    r.dpu.regs = boot;
+    r.f.invalidateCleanEpochs();
+    CHECK(show(code("w30r"), false) == kSm8750DpuFlipShown && pipes(0x000276ff, kPlain, true));
+  }
+  // The scaler is told the depth, also where only that changes.
+  FakeSurface small(0x920000000ull, 1600ull * 9088);
+  for (const uint32_t format : {code("BGRA"), code("l10r"), code("BGRA"), code("w30r")}) {
+    Sm8750DpuFlipRequest q = req(&small, 9088);
+    q.width = q.sourceWidth = 2262;
+    q.height = q.sourceHeight = 1600;
+    q.format = format;
+    CHECK(r.f.request(q) == kSm8750DpuFlipShown && r.dpu.rd(kMdp + kPipes[3].base + 0xa04) == (format == code("BGRA") ? 0x80024001u : 0x80020001u));
+  }
+  CHECK(show(code("RGhA"), false) == kSm8750DpuFlipFormat && show(code("w40a"), false) == kSm8750DpuFlipFormat);
+  // A DMA pipe has no CSC.
+  Rig dma(2);
+  CHECK(dma.ready());
+  Sm8750DpuFlipRequest q = req(&rows);
+  q.format = code("w30r");
+  CHECK(dma.f.request(q) == kSm8750DpuFlipFormat);
+  q.format = code("l10r");
+  CHECK(dma.f.request(q) == kSm8750DpuFlipShown);
+  CHECK(dma.dpu.rd(kMdp + kPipes[4].base + kSrcFormat) == 0x000276ff && dma.dpu.rd(kMdp + kPipes[4].base + kSrcFormatRec1) == 0x000276ff);
+}
+
 static void testHiDPIValidation()
 {
   Rig r;
@@ -1393,6 +1451,7 @@ int main(int argc, char **argv)
   testCheckSurface();
   testHiDPIValidation();
   testCompressed();
+  testTenBits();
   testCompressedOddCursor();
   testVblankOffDelay();
   testCursorPlane();

@@ -73,11 +73,12 @@ int main()
                         h.r[b + r] = 0;
             }
             const auto original = h.r;
+            const bool tenBit = sx != 0;
             for (unsigned p = 0; p < 4; ++p) {
                 const unsigned long long b = 0x1000ull + p * 0x2000ull;
                 assert(capture(h, b, s[p], 3392, 2400));
                 assert(supported(s[p], m.sw, m.sh, 3392, 2400));
-                assert(program(h, b, s[p], m.sw, m.sh, 3392, 2400, sx, sy) == m.lut);
+                assert(program(h, b, s[p], m.sw, m.sh, 3392, 2400, sx, sy, tenBit) == m.lut);
             }
 
             std::pair<int64_t, int64_t> spanX[4];
@@ -111,7 +112,7 @@ int main()
                 assert(h.rd(b + 0xa94) == m.phaseY && h.rd(b + 0xa9c) == m.phaseY);
                 const uint32_t wantPreload = (m.preloadY << 24) | (m.preloadX[p] << 16) | (m.preloadY << 8) | m.preloadX[p];
                 assert(h.rd(b + 0xa20) == wantPreload);
-                assert(h.rd(b + 0xa04) == kOpModeSeparableOpaque && h.rd(b + 0xa4c) == kLutSwap);
+                assert(h.rd(b + 0xa04) == (tenBit ? 0x80020001u : 0x80024001u) && h.rd(b + 0xa4c) == kLutSwap);
                 for (unsigned i = 0; i < kSepLutWords; ++i)
                     assert(h.rd(b + 0xb00 + 4 * i) == kSepLut[m.lut][i]);
 
@@ -179,7 +180,7 @@ int main()
                     h.r[b + r] = 0;
             assert(capture(h, b, s[p], 3392, 2400));
             assert(supported(s[p], 3392, 2400, 3392, 2400));
-            assert(program(h, b, s[p], 3392, 2400, 3392, 2400, 32, 16) == 0);
+            assert(program(h, b, s[p], 3392, 2400, 3392, 2400, 32, 16, false) == 0);
             assert(h.rd(b + 0xa10) == kUnitStep && h.rd(b + 0xa14) == kUnitStep);
             assert(h.rd(b + 0xa90) == uint32_t(kInitPhaseRound) && h.rd(b + 0xa94) == uint32_t(kInitPhaseRound));
             const uint32_t xy = h.rd(b + 0x008), sz = h.rd(b + 0x000), lr = h.rd(b + 0x100), tb = h.rd(b + 0x104);
@@ -223,7 +224,7 @@ int main()
         h.writes = 0;
         for (auto bad : {std::pair<uint32_t, uint32_t>{0, 2400}, {3, 2400}, {8193, 2400}, {4522, 0}}) {
             assert(!supported(s, bad.first, bad.second, 3392, 2400));
-            assert(program(h, b, s, bad.first, bad.second, 3392, 2400, 0, 0) == kSepLuts);
+            assert(program(h, b, s, bad.first, bad.second, 3392, 2400, 0, 0, false) == kSepLuts);
         }
         assert(h.writes == 0);
 

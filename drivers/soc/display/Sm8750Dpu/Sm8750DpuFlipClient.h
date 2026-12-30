@@ -84,7 +84,7 @@ constexpr uintptr_t kSm8750DpuFlipProducerComplete = 1;
 enum Sm8750DpuFlipResult : uint32_t {
   kSm8750DpuFlipShown = 0,     // latched: on the panel
   kSm8750DpuFlipOff,           // not serving: sm8750-dpu-flip below 4, not ready yet, or its bring-up failed
-  kSm8750DpuFlipFormat,        // not 'BGRA' (8-bit): 'RGhA' half float, 'b3a8' and the rest are copied
+  kSm8750DpuFlipFormat,        // the pipes do not read it (sm8750DpuReads)
   kSm8750DpuFlipPlanes,        // a planar surface
   kSm8750DpuFlipSize,          // source ROI or backing does not fit the guarded SMMU window
   kSm8750DpuFlipStride,        // row bytes above 0xffff, below the surface's pixel width, or not a multiple of 64
@@ -97,6 +97,9 @@ enum Sm8750DpuFlipResult : uint32_t {
   kSm8750DpuFlipPaused,        // panel asleep or unsafe, no external display: keep the request and retry after wake
   kSm8750DpuFlipResults
 };
+
+// The plain rows the pipes read, 'BGRA', 'l10r' and 'w30r', and the names compressed pixels go by.
+constexpr bool sm8750DpuReads(uint32_t format) { return format == 0x42475241u || format == 0x6c313072u || format == 0x77333072u; }
 
 // Whether a refused frame can be shown later as it is. A sleeping panel's waits for the wake, as nobody sends it again; the external
 // display is brought the frame of the moment when it starts.
@@ -138,7 +141,7 @@ struct Sm8750DpuFlipRequest {
   uint64_t rowBytes, width, height;
   uint64_t flagsBytes;        // of a compressed surface (SurfacePixels.h): its flags, right before the pixels
   uint32_t flagsRowBytes;     // 0: plain rows
-  uint32_t format;            // the IOSurface pixel format, e.g. 'BGRA'
+  uint32_t format;            // one of sm8750DpuReads. Compressed pixels have ten bits under each name
   uint32_t planes;            // its plane count (0 or 1 for 'BGRA')
   // Full-panel source ROI; zero width/height keeps the legacy native request.
   uint32_t sourceX, sourceY, sourceWidth, sourceHeight;
