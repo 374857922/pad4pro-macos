@@ -28,6 +28,8 @@
 #include <Sm8750PowerContract.h>
 #include <Sm8750ScmLock.h>
 #include <Sm8750SmmuLock.h>
+#include "BootArg.h"
+#include "Sm8750RpmhVote.h"
 extern "C" {
 #include "Sm8750Scm.h"
 // The shared multimedia votes (Sm8750MmVotes.h): MXC, MMCX and MM1 reference-counted with Sm8750Camera; the words are
@@ -63,12 +65,6 @@ namespace {
 extern "C" int sm8750_video_vt_attach(void);
 extern "C" void sm8750_video_vt_release_surface_root(void);
 
-uint32_t bootArg(const char *name, uint32_t fallback)
-{
-  uint32_t v = fallback;
-  if (!PE_parse_boot_argn(name, &v, sizeof v)) v = fallback;
-  return v;
-}
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void vnote(const char *fmt, va_list ap)
 {

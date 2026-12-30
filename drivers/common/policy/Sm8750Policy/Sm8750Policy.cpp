@@ -58,6 +58,7 @@
 #include <sys/sysctl.h>
 #include <sys/errno.h>
 #include <stdarg.h>
+#include "BootArg.h"
 #include "Policy.h"
 
 using namespace sm8750policy;
@@ -80,13 +81,6 @@ struct Args {
 };
 Args gArgs;
 
-uint32_t bootArg(const char *name, uint32_t fallback, bool *given = nullptr)
-{
-  uint32_t v = fallback;
-  const bool found = PE_parse_boot_argn(name, &v, sizeof v);
-  if (given) *given = found;
-  return found ? v : fallback;
-}
 uint32_t clampArg(uint32_t v, uint32_t lo, uint32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 void readArgs()

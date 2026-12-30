@@ -37,11 +37,11 @@
 #include <libkern/libkern.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
-#include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <Sm8750AdspContract.h>
 #include <Sm8750PowerContract.h>
 #include <Sm8750SensorsContract.h>
+#include "BootArg.h"
 #include "SensorsWatch.h"
 #include "SensorsColour.h"
 extern "C" {
@@ -104,12 +104,6 @@ namespace {
 
 // ------------------------------------------------------------------------------------------------------------ arguments, time
 uint32_t gRotateAgent;   // sm8750-rotate: sm8750-rotated exits at 0
-
-uint32_t bootArg(const char *name)
-{
-  uint32_t v = 0;
-  return PE_parse_boot_argn(name, &v, sizeof v) ? v : 0;
-}
 
 uint64_t nowMs()
 {

@@ -14,6 +14,7 @@
 #include <pexpert/pexpert.h>
 #include <mach/vm_param.h>   // max_mem
 #include <string.h>
+#include "BootArg.h"
 #include "Adreno830Board.h"
 #include "Sm8750SocInfo.h"
 #include "ErhaiGpuInputs.h"
@@ -38,12 +39,6 @@ const Adreno830Level *const binLevels[Adreno830BinCount] = {bin0, bin1, bin2, bi
 const uint8_t binCounts[Adreno830BinCount] = {SM8750_GPU_BIN0_COUNT, SM8750_GPU_BIN1_COUNT, SM8750_GPU_BIN2_COUNT,
                                               SM8750_GPU_BIN3_COUNT, SM8750_GPU_BIN4_COUNT, SM8750_GPU_BIN5_COUNT};
 const uint32_t socIds[] = SM8750_GPU_SOC_IDS;
-
-uint32_t argument(const char *name, uint32_t fallback)
-{
-  uint32_t value;
-  return PE_parse_boot_argn(name, &value, sizeof value) ? value : fallback;
-}
 
 void fillBoard(Adreno830Board *b)
 {
@@ -88,9 +83,9 @@ void fillBoard(Adreno830Board *b)
   b->cb_gpu = 0;
   b->cb_gmu = 2;
   b->smmu_actlr = SM8750_GPU_SMMU_ACTLR_DT;
-  b->memory_mib = argument("sm8750-gpu-mem-cap-mib", 0);
+  b->memory_mib = bootArg("sm8750-gpu-mem-cap-mib", 0);
   if (!b->memory_mib) b->memory_mib = sm8750_a830_memory_default(max_mem);
-  b->render_reserve_mib = argument("sm8750-gpu-mem-ws-reserve-mib", 0);
+  b->render_reserve_mib = bootArg("sm8750-gpu-mem-ws-reserve-mib", 0);
   b->qfprom_speedbin_offset = SM8750_GPU_QFPROM_SPEEDBIN_OFFSET;
   b->speedbin_bits = SM8750_GPU_SPEEDBIN_BITS;
   const uint32_t speed[] = SM8750_GPU_BIN_SPEED, skuCount[] = SM8750_GPU_BIN_SKU_COUNT, sku[][Adreno830BinSkus] = SM8750_GPU_BIN_SKU,

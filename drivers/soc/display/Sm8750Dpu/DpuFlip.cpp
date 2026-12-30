@@ -25,6 +25,7 @@
 #include <sys/kauth.h>
 #include <sys/sysctl.h>
 #include <vm/memory_types.h>
+#include "BootArg.h"
 #include "DpuFlip.h"
 #include "DpuFlipKernel.h"
 #if !SM8750_DPU_COMMAND_PANEL
@@ -1112,7 +1113,6 @@ void registerMisrSysctl()
 
 void flipRun(IOService *owner, const Survey &s, const SmmuSurvey &m)
 {
-  using sm8750irq::bootArg;
   gOwner = owner;
   flip::Config &cfg = gFlipper.cfg;
   cfg.level = bootArg("sm8750-dpu-flip", 1);

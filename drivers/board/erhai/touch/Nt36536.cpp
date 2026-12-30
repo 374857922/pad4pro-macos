@@ -13,6 +13,7 @@
 // Shared IRQ dispatcher: lenzhang/UniXNU-xiaomipad8pro@3365412ecd7bfe63fd7a7c83e309a25c8bec6119.
 // IRQ and recovery facts: linux-sm8750@91cf63eb6f80c6dec942f7bdc95cb6b031677387,
 // arch/arm64/boot/dts/qcom/sm8750-erhai.dts and drivers/input/touchscreen/nt36536.
+#include "BootArg.h"
 #include "../../../common/tlmm/Sm8750TlmmIrq.h"
 #include "../../../common/privilege/CallerPrivilege.h"
 #include <Sm8750BoardServices.h>
@@ -75,11 +76,6 @@ uint64_t nowMs() {
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     return ns / 1000000;
-}
-
-uint32_t bootArgU32(const char *name, uint32_t fallback) {
-    uint32_t value = fallback;
-    return PE_parse_boot_argn(name, &value, sizeof(value)) ? value : fallback;
 }
 
 IOBufferMemoryDescriptor *loadImage() {
@@ -984,7 +980,7 @@ void ErhaiTouchHID::releaseBus() {
 }
 
 bool ErhaiTouchHID::start(IOService *provider) {
-    injectEnabled = bootArgU32("erhai-touch-inject", 0) != 0;
+    injectEnabled = bootArg("erhai-touch-inject", 0) != 0;
     spi.setRate(spiMaxHz);
 
     char why[160]{};

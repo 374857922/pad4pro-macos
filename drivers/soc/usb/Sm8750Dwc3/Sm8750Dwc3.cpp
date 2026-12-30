@@ -57,6 +57,7 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <stdarg.h>
 #include <LogLine.h>
+#include "BootArg.h"
 #include "Sm8750UsbHw.h"
 #include "Dwc3Gadget.h"
 #include "Sm8750SmmuStream.h"
@@ -116,13 +117,6 @@ struct Args {
 Args gArgs;
 constexpr uint32_t kTraceEvents = 400;    // events logged one by one after each bus reset
 constexpr uint32_t kHidHoldMs = 3000;     // keys and buttons still down this long after the last command are released
-
-uint32_t bootArg(const char *name, uint32_t fallback)
-{
-  uint32_t v = fallback;
-  if (!PE_parse_boot_argn(name, &v, sizeof v)) v = fallback;
-  return v;
-}
 
 void readArgs()
 {

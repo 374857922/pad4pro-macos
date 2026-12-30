@@ -32,6 +32,7 @@
 #include <sys/errno.h>
 #include <sys/kern_control.h>
 #include <sys/kpi_mbuf.h>
+#include "BootArg.h"
 #include "Sm8750WifiNet.h"
 #include "Sm8750WifiRadio.h"
 #include "Sm8750SmmuStream.h"
@@ -89,13 +90,6 @@ Args gArgs;
 // The country every pass of the ladder puts the radio in: sm8750-wifi-country's, then the last one a SET 51 of the
 // front end had the firmware confirm (a restart's pass asks for it again). Only the radio's thread writes it.
 char gCountryWanted[3];
-
-uint32_t bootArg(const char *name, uint32_t fallback)
-{
-  uint32_t v = fallback;
-  if (!PE_parse_boot_argn(name, &v, sizeof v)) v = fallback;
-  return v;
-}
 
 void readArgs()
 {

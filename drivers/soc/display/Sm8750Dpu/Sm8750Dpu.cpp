@@ -28,8 +28,8 @@
 #include <libkern/libkern.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
-#include <pexpert/pexpert.h>
 #include <stdarg.h>
+#include "BootArg.h"
 #include "DpuSurvey.h"
 #include "DpuAhbVote.h"
 #include "DpuFlipKernel.h"
@@ -101,13 +101,6 @@ struct Args {
   uint32_t level, ahbVote;
 };
 Args gArgs;
-
-uint32_t bootArg(const char *name, uint32_t fallback)
-{
-  uint32_t v = fallback;
-  if (!PE_parse_boot_argn(name, &v, sizeof v)) v = fallback;
-  return v;
-}
 
 void readArgs()
 {

@@ -39,6 +39,7 @@ extern "C" uint32_t erhai_gpu_max_mhz(void);
 extern "C" uint32_t erhai_gpu_irq_control(int);
 extern "C" uint32_t erhai_gpu_irq_active(void);
 extern "C" uint64_t erhai_gpu_irq_diagnostic(unsigned);
+#include "BootArg.h"
 #include "Sm8750Gpu.h"
 #include "VendorFirmware.h"
 #include "Sm8750GpuRows.h"
@@ -81,13 +82,6 @@ extern "C" int vsnprintf(char *, size_t, const char *, va_list) __attribute__((f
 
 namespace {
 char gRows[Adreno830StatusRows][Adreno830StatusRowBytes];
-
-uint32_t bootArg(const char *name, uint32_t fallback)
-{
-  uint32_t value = fallback;
-  if (!PE_parse_boot_argn(name, &value, sizeof value)) value = fallback;
-  return value;
-}
 
 const char *stageName(unsigned stage)
 {
