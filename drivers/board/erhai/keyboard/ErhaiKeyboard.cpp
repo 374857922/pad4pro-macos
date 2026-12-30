@@ -35,20 +35,7 @@ using erhaiwire::little16;
 struct Pending {
     uint8_t command,sub,payload[255]; unsigned length; uint16_t crc;
     bool echo,reply;
-    uint8_t wire[32],failure[32];
-    unsigned size,matched,longest;
-    void observe(uint8_t byte) {
-        if(!size)return;
-        while(matched && wire[matched]!=byte)matched=failure[matched-1];
-        if(wire[matched]==byte)++matched;
-        if(matched>longest)longest=matched;
-        if(matched==size)matched=failure[matched-1];
-    }
-};
-struct ControlReceipt {
-    unsigned powerCycle, powerMs, txId, txMs;
-    unsigned command, length, lastCommand, waiting, matched;
-    int sub, state, result;
+    uint8_t wire[32];
 };
 struct CapsTransfer {
     unsigned tx;
@@ -80,10 +67,6 @@ struct Session {
     uint64_t waited;   // how long the worker last slept, in ms
     uint8_t rejectedTouch[255]; unsigned rejectedTouchLength;
     unsigned hostFrames,unmatchedHost,passthroughFrames,versionFrames,generalFrames,awakeFrames,otherFrames,txAttempts,txCompleted;
-    ControlReceipt control[6];
-    unsigned receipts, publishedReceipts, lastCommand;
-    uint64_t powerOn, txStarted;
-    bool traceTransfers,versionObserved,ledObserved;
     bool knownVersion,knownAwake,businessEcho;
     unsigned controlTxFailures,controlEchoTimeouts,controlReplyTimeouts;
     erhaicharger::State charger;
@@ -557,15 +540,6 @@ void counts() {
     const auto irq=erhaiuart::rxIrqs();
     count("RxIRQStatusBits",irq.statusBits);count("RxIRQErrorBits",irq.errorBits);
     count("RxIRQErrorReads",irq.errorReads);count("RxFIFOOverrunReads",irq.overrunReads);
-    while(session.publishedReceipts<session.receipts) {
-        const auto &r=session.control[session.publishedReceipts++];
-        char key[32], line[224];
-        snprintf(key,sizeof(key),"ControlRX%u",session.publishedReceipts);
-        snprintf(line,sizeof(line),"power=%u +%ums cmd=%#x sub=%d len=%u state=%d result=%d last-tx=%u/%#x +%ums pending=%#x matched=%u",
-                 r.powerCycle,r.powerMs,r.command,r.sub,r.length,r.state,r.result,
-                 r.txId,r.lastCommand,r.txMs,r.waiting,r.matched);
-        session.owner->setProperty(key,line);
-    }
 }
 bool deliverKey(const uint8_t *data,unsigned length) {
     // Letting go of a key changes nothing on screen, but for a modifier: Cmd-Tab switches when Cmd comes up.
@@ -820,19 +794,7 @@ void frame(const uint8_t *f) {
             if(v>=0){++session.touchpadReports;session.touchpadPolicy.onUserToggle(v);touchpad(v);}
             if(erhaiwire::CoverBattery b;erhaiwire::batteryStatus(d,n,b))publishBattery(b);
         }
-        const bool lcdState=cmd==0x3b && n==4 && d[0]==2 && d[1]==2;
-        if(lcdState && d[2]==0 && d[3]==1)++session.awakeFrames;
-        // Record only the control header and the documented LCD result.
-        // The worker publishes the snapshots after releasing the serial bus.
-        if(session.traceTransfers && session.receipts<sizeof(session.control)/sizeof(session.control[0])) {
-            auto &r=session.control[session.receipts++];
-            r.powerCycle=session.powerCycles;r.powerMs=unsigned(session.lastRx-session.powerOn);
-            r.command=cmd;r.sub=n?int(d[0]):-1;r.length=n;
-            r.state=lcdState?int(d[2]):-1;r.result=lcdState?int(d[3]):-1;
-            r.lastCommand=session.lastCommand;r.txId=r.lastCommand?session.txAttempts:0;
-            r.txMs=r.lastCommand?unsigned(session.lastRx-session.txStarted):0;
-            r.waiting=p.command;r.matched=matches;
-        }
+        if(cmd==0x3b && n==4 && d[0]==2 && d[1]==2 && d[2]==0 && d[3]==1)++session.awakeFrames;
     } else if(cmd!=0x2f && cmd!=1 && cmd!=2 && cmd!=3)++session.otherFrames;
     if(matches){
         if(!p.reply)++session.replies;
@@ -869,9 +831,6 @@ void frame(const uint8_t *f) {
     const bool early=!session.keyGate.open(session.lastRx);
     if((cmd==1 || cmd==2) && n>=4) {
         session.earlyKeys+=early;
-        if(session.traceTransfers && session.lastRx-session.powerOn<2000)
-            IOLog("ErhaiKeyboard: +%llums cmd %u %08x %s\n",(unsigned long long)(session.lastRx-session.powerOn),cmd,
-                  d[0]<<24|d[1]<<16|d[2]<<8|d[3],early?"ignored":"taken");
     }
     if(cmd==1 && n>=8) {
         if (!session.keys.applyKeyboard(d, session.hallClosed || early)) return;
@@ -908,7 +867,6 @@ void drain() {
     while((n=erhaiuart::read(scratch,sizeof(scratch)))!=0){
         session.rxBytes+=n;
         for(unsigned i=0;i<n;++i) {
-            if(session.traceTransfers && session.pending.command)session.pending.observe(scratch[i]);
             const unsigned errBefore = session.parser.crcErrors + session.parser.badTail;
             if(session.parser.push(scratch[i]))frame(session.parser.frame);
             else if(session.parser.crcErrors + session.parser.badTail != errBefore &&
@@ -930,93 +888,21 @@ Result transfer(uint8_t cmd,const uint8_t *data,unsigned n,bool reply,const Caps
     Pending &p=session.pending;
     p={};p.command=cmd;p.sub=data[0];
     const unsigned bytes=erhaiwire::emit(p.wire,cmd,data,n,p.crc);
-    const bool firstVersion=session.traceTransfers && cmd==0x38 && !session.versionObserved;
     const bool led=cmd==0x20 && data[0]==0x0d;
-    const bool sampleLed=session.traceTransfers && led && !session.ledObserved;
-    const bool observe=firstVersion || sampleLed;
-    if(observe) {
-        if(firstVersion)session.versionObserved=true;
-        p.size=bytes;
-        for(unsigned i=1, prefix=0;i<bytes;++i) {
-            while(prefix && p.wire[i]!=p.wire[prefix])prefix=p.failure[prefix-1];
-            if(p.wire[i]==p.wire[prefix])++prefix;
-            p.failure[i]=uint8_t(prefix);
-        }
-    }
-    const unsigned before=session.rxBytes;
-    erhaiuart::TxObservation snapshot={};
-    const auto rxIrqBefore=observe?erhaiuart::rxIrqs():erhaiuart::RxIrqObservation{};
-    session.lastCommand=cmd;session.txStarted=erhaiuart::milliseconds();
-    if(cmd==0x38 && !session.owner->getProperty("FirstControlUptimeMS"))count("FirstControlUptimeMS",session.txStarted);
+    if(cmd==0x38 && !session.owner->getProperty("FirstControlUptimeMS"))count("FirstControlUptimeMS",erhaiuart::milliseconds());
     ++session.txAttempts;
-    const uint64_t request=session.traceTransfers?capsRequest():0;
-    const unsigned startHeartbeat=session.heartbeats;
-    const int startBit=session.heartbeat?int(session.capsSeen):-1;
-    bool txDone=bytes && erhaiuart::send(p.wire,bytes,drain,observe?&snapshot:nullptr);
+    bool txDone=bytes && erhaiuart::send(p.wire,bytes,drain);
     if(txDone)++session.txCompleted;
     if(led && txDone && !session.restarted) {
         session.awaitHeartbeat=true;
         session.awaitChange=session.sent.previous>=0 && session.sent.previous!=int(session.sent.target);
     }
-    const unsigned during=session.rxBytes-before;
     auto finish=[&](Result result) {
         p.command=0;
         if(!led) {
             if(result==Result::tx)++session.controlTxFailures;
             if(result==Result::echo)++session.controlEchoTimeouts;
             if(result==Result::reply)++session.controlReplyTimeouts;
-        }
-        if(!session.traceTransfers)return result;
-        char line[256],key[48];
-        if(session.txAttempts<=8) {
-            snprintf(key,sizeof(key),"CoverTX%u",session.txAttempts);
-            snprintf(line,sizeof(line),"power=%u +%ums cmd=%#x sub=%#x rc=%u rx=%u echo=%u reply=%u led-gen=%llu target=%u source=%s heartbeat=%u/%d",
-                     session.powerCycles,unsigned(session.txStarted-session.powerOn),cmd,data[0],unsigned(result),
-                     session.rxBytes-before,p.echo,p.reply,(unsigned long long)(led?session.sent.generation:request>>1),
-                     led?unsigned(session.sent.target):unsigned(request&1),led?(session.sent.output?"HID":"heartbeat"):"none",
-                     startHeartbeat,startBit);
-            session.owner->setProperty(key,line);
-        }
-        if(firstVersion || (sampleLed && result==Result::okay)) {
-            if(sampleLed)session.ledObserved=true;
-            auto store=[&](const char *field){
-                snprintf(key,sizeof(key),"%s%s",firstVersion?"FirstVersion":"FirstLedEcho",field);
-                session.owner->setProperty(key,line);
-            };
-            snprintf(line,sizeof(line),"rc=%u requested=%u wrote=%u done=%u us=%u irq-before=%#x irq-done=%#x status=%#x cmd=%#x gp=%u fifo=%#x ios=%#x",
-                     unsigned(result),bytes,snapshot.bytes,snapshot.done,snapshot.elapsedUs,snapshot.irqAfterClear,snapshot.irqAtEnd,
-                     snapshot.geniStatus,snapshot.command,snapshot.gpLength,snapshot.fifo,snapshot.ios);
-            store("TX");
-            snprintf(line,sizeof(line),"TX2=%#x RX3=%#x DIR83=%#x SUP85=%#x dir-io=%x/%x/%x macro=%#x out=%#x cfg=%#x word=%u pack=%#x/%#x",
-                     snapshot.txCtl,snapshot.rxCtl,snapshot.directionCtl,snapshot.supplyCtl,snapshot.directionBefore,
-                     snapshot.directionHigh,snapshot.directionLow,snapshot.ioMacro,snapshot.outputControl,snapshot.txCfg,
-                     snapshot.wordLength,snapshot.pack0,snapshot.pack1);
-            store("Pins");
-            snprintf(line,sizeof(line),"dma-status=%#x dma-done=%u len-in=%u line-done=%u gp=%u",snapshot.dmaStatus,
-                     snapshot.dmaDone,snapshot.dmaLenIn,snapshot.done,snapshot.gpLength);
-            store("DMA");
-            snprintf(line,sizeof(line),"high-to-cmd=%u high-to-dma=%u done-to-low=%u first=%u last=%u max-gap=%u us TX2-low/high/edges=%u/%u/%u RX3-low/high/edges=%u/%u/%u",
-                     snapshot.highToCmdUs,snapshot.highToDmaUs,snapshot.doneToLowUs,snapshot.padFirstUs,
-                     snapshot.padLastUs,snapshot.padMaxGapUs,snapshot.txPad.low,snapshot.txPad.high,
-                     snapshot.txPad.changes,snapshot.rxPad.low,snapshot.rxPad.high,snapshot.rxPad.changes);
-            store("PadActivity");
-            snprintf(line,sizeof(line),"DIR83-input-low/high/edges=%u/%u/%u output-latch-low=%u ctl-first/last/changes=%#x/%#x/%u",
-                     snapshot.directionPad.low,snapshot.directionPad.high,snapshot.directionPad.changes,
-                     snapshot.directionLatchLow,snapshot.dirConfigs.first,snapshot.dirConfigs.last,snapshot.dirConfigs.changes);
-            store("Direction");
-            snprintf(line,sizeof(line),"SUP85-input-low/high/edges=%u/%u/%u output-latch-low=%u ctl-first/last/changes=%#x/%#x/%u",
-                     snapshot.supplyPad.low,snapshot.supplyPad.high,snapshot.supplyPad.changes,
-                     snapshot.supplyLatchLow,snapshot.supplyConfigs.first,snapshot.supplyConfigs.last,snapshot.supplyConfigs.changes);
-            store("Supply");
-            const auto irq=erhaiuart::rxIrqs();
-            snprintf(line,sizeof(line),"force-default=%#x clk-ctrl-ro=%#x cgc=%#x loopback=%#x manual-rfr=%#x s-irq-en=%#x errors-before/after=%#x/%#x new-error-reads=%u new-overrun-reads=%u",
-                     snapshot.forceDefault,snapshot.clkCtrlRo,snapshot.cgc,snapshot.loopback,snapshot.manualRfr,
-                     snapshot.sIrqEnable,rxIrqBefore.errorBits,irq.errorBits,irq.errorReads-rxIrqBefore.errorReads,
-                     irq.overrunReads-rxIrqBefore.overrunReads);
-            store("Engine");
-            snprintf(line,sizeof(line),"rx-during-tx=%u rx-through-completion=%u expected-wire-prefix=%u/%u echo=%u reply=%u",
-                     during,session.rxBytes-before,p.longest,bytes,p.echo,p.reply);
-            store("RX");
         }
         return result;
     };
@@ -1181,7 +1067,6 @@ void worker(void *,wait_result_t) {
     auto receiving=[&](){
         session.parser.reset();session.restarted=false;
         session.pending={};session.lastRx=poweredAt=erhaiuart::milliseconds();rxBefore=session.rxBytes;
-        session.powerOn=poweredAt;session.lastCommand=0;
         session.lastTouchRx=0;session.touchRxErr=false;
         handshakeAttempted=false;powered=true;
     };
@@ -1361,8 +1246,7 @@ public:
             setProperty("CoverPhase","connector registers or IRQ unavailable");
             return false;
         }
-        uint32_t trace=0, sim=0;
-        coverSession().traceTransfers=PE_parse_boot_argn("erhai-keyboard-trace",&trace,sizeof(trace)) && trace==1;
+        uint32_t sim=0;
         if(PE_parse_boot_argn("erhai-keyboard-sim",&sim,sizeof(sim)) && sim==1) registerAttachSimSysctl();
         coverSession().owner=this;thread_t t=THREAD_NULL;
         if(kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS){coverSession().owner=nullptr;return false;}
