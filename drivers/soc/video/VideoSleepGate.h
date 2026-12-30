@@ -20,5 +20,16 @@ struct SleepGate {
   {
     while (asleep) IOLockSleep(lock, &asleep, THREAD_UNINT);
   }
+  // The lock, taken for a session's call.
+  struct Hold {
+    IOLock *const lock;
+    Hold(IOLock *core, SleepGate &gate) : lock(core)
+    {
+      IOLockLock(lock);
+      gate.wait(lock);
+    }
+    ~Hold() { IOLockUnlock(lock); }
+    Hold(const Hold &) = delete;
+  };
 };
 }

@@ -62,7 +62,7 @@ inline void IOLockUnlock(IOLock *l) { l->mtx.unlock(); }
 inline void IOLockSleep(IOLock *l, void *, int)
 {
   std::unique_lock<std::mutex> ul(l->mtx, std::adopt_lock);
-  l->cv.wait_for(ul, std::chrono::milliseconds(5));
+  l->cv.wait(ul);
   ul.release();
 }
 inline void IOLockWakeup(IOLock *l, void *, bool) { l->cv.notify_all(); }

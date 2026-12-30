@@ -1011,13 +1011,8 @@ NativeEncOwner *encoder(uint32_t sid)
   const int i = gSessions.index(sid);
   return i < 0 ? nullptr : gEncoders[i];
 }
-struct CoreHold {
-  CoreHold()
-  {
-    IOLockLock(gCoreLock);
-    gSleep.wait(gCoreLock);
-  }
-  ~CoreHold() { IOLockUnlock(gCoreLock); }
+struct CoreHold : SleepGate::Hold {
+  CoreHold() : Hold(gCoreLock, gSleep) {}
 };
 // Runs work on a kernel thread of its own and returns its result. A cold start reads the firmware from a file, and with the file system
 // below it that does not fit into the 16 KiB stack of the system call that opens a session.

@@ -22,15 +22,13 @@ struct Core {
   // What each of the driver's session calls does.
   int call(uint32_t sid)
   {
-    IOLockLock(lock);
-    gate.wait(lock);
+    const SleepGate::Hold hold(lock, gate);
     Owner *o;
     const int rc = sessions.take(owners, sid, o);
     if (!rc) {
       assert(powered && o == &owner);
       ++used;
     }
-    IOLockUnlock(lock);
     return rc;
   }
   void sleep()
