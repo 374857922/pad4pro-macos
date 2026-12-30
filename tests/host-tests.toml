@@ -240,7 +240,7 @@ paths = ["drivers/soc/bluetooth/", "drivers/common/geni/", "boards/erhai/board.t
 run = '''
 python3 drivers/soc/wifi/board-header.py boards/erhai/board.toml "$OUT/ErhaiWifiBoard.h"
 c++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$OUT" -Idrivers/soc/bluetooth -Idrivers/soc/bluetooth/tests \
+  -I"$OUT" -Idrivers/soc/bluetooth -Idrivers/soc/bluetooth/tests -Idrivers/common/include \
   drivers/soc/bluetooth/tests/sleep_resume_host.cpp -o "$OUT/sleep_resume_host"
 "$OUT/sleep_resume_host"
 '''
