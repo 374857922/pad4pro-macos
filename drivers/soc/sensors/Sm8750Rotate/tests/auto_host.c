@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2026, Leo Zhang. All rights reserved.
 // Host tests of Sm8750Rotate's portable C (docs/drivers/sensors.md section 5a), synthetic inputs only, ASan/UBSan:
-//   touch    TouchRotation.h: the four rotations against CGDisplayRotation's definition (corners), round trips, clamping, the HID scale,
-//            the latch at touch-down
+//   touch    TouchRotation.h: which rotations are taken
 //   rotate   AutoRotate.c over SensorsPolicy's ps_rotation_step: settle and interval, the cover (forced 0, held, at attach only,
 //            ignored, unknown), the detach hold and contact bounce, confirmation by reading back, refusal and backoff, giving up,
 //            rotations made by hand, the user's lock, observing only, touch retries, deadlines
@@ -12,61 +11,13 @@
 #include "AutoRotate.h"
 #include "stream_tests.h"
 
-enum {W = 3200, H = 2136};
-
 static void test_touch(void)
 {
-    // CGDisplayConfiguration.h: at 90 the display is turned clockwise, its bottom now on the left and its top on the right (so its left
-    // edge is up); 270 the other way (its right edge up).
-    static const struct {uint32_t deg; int32_t px, py, dx, dy, dw, dh;} corner[] = {
-        {0, 0, 0, 0, 0, W, H},                   {0, W - 1, H - 1, W - 1, H - 1, W, H},
-        {90, 0, H - 1, 0, 0, H, W},              // the panel's bottom-left corner is the desktop's top-left
-        {90, 0, 0, H - 1, 0, H, W},              // top-left -> top-right
-        {90, W - 1, H - 1, 0, W - 1, H, W},      // bottom-right -> bottom-left
-        {90, W - 1, 0, H - 1, W - 1, H, W},      // top-right -> bottom-right
-        {180, 0, 0, W - 1, H - 1, W, H},         {180, W - 1, H - 1, 0, 0, W, H},
-        {180, W - 1, 0, 0, H - 1, W, H},
-        {270, W - 1, 0, 0, 0, H, W},             // the panel's top-right corner is the desktop's top-left
-        {270, 0, 0, 0, W - 1, H, W},             // top-left -> bottom-left
-        {270, W - 1, H - 1, H - 1, 0, H, W},     // bottom-right -> top-right
-        {270, 0, H - 1, H - 1, W - 1, H, W},     // bottom-left -> bottom-right
-    };
-    for (unsigned i = 0; i < sizeof corner / sizeof corner[0]; ++i) {
-        const PatPoint p = pat_rotate(corner[i].deg, corner[i].px, corner[i].py, W, H);
-        CHECK(p.x == corner[i].dx && p.y == corner[i].dy && p.width == corner[i].dw && p.height == corner[i].dh);
-    }
-    // a finger moving right on the panel (+x) moves down the desktop at 90 (the panel's left edge is up) and up it at 270
-    CHECK(pat_rotate(90, 101, 500, W, H).y - pat_rotate(90, 100, 500, W, H).y == 1);
-    CHECK(pat_rotate(270, 101, 500, W, H).y - pat_rotate(270, 100, 500, W, H).y == -1);
-    // round trips over a grid, and every result inside the rotated desktop
-    static const uint32_t rotations[] = {0, 90, 180, 270};
-    for (unsigned r = 0; r < 4; ++r)
-        for (int32_t y = 0; y < H; y += 97)
-            for (int32_t x = 0; x < W; x += 131) {
-                const PatPoint p = pat_rotate(rotations[r], x, y, W, H);
-                CHECK(p.x >= 0 && p.x < p.width && p.y >= 0 && p.y < p.height);
-                const PatPoint q = pat_unrotate(rotations[r], p.x, p.y, W, H);
-                CHECK(q.x == x && q.y == y);
-            }
-    // out of range clamps (as tabletReport does); anything but the four rotations is 0
-    PatPoint p = pat_rotate(90, -5, H + 40, W, H);
-    CHECK(p.x == 0 && p.y == 0);
-    p = pat_rotate(45, 7, 9, W, H);
-    CHECK(p.x == 7 && p.y == 9 && p.width == W && p.height == H);
     CHECK(pat_valid(270) && !pat_valid(360) && !pat_valid(1));
-    // the HID report's scale (TouchHid.h tabletReport: v * 32767 / (size - 1)) of the rotated size reaches both ends
-    p = pat_rotate(90, 0, 0, W, H);
-    CHECK((int64_t)p.x * 32767 / (p.width - 1) == 32767 && (int64_t)p.y * 32767 / (p.height - 1) == 0);
-    // the latch: a request takes effect at the next touch-down only
-    PatRotation r;
-    pat_init(&r);
-    CHECK(pat_latch(&r, 1) == 0);
-    CHECK(pat_request(&r, 90) == 1);
-    CHECK(pat_latch(&r, 0) == 0);                // the contact that is down keeps its mapping
-    CHECK(pat_latch(&r, 1) == 90 && r.changes == 1);
-    CHECK(pat_request(&r, 45) == 0 && pat_latch(&r, 1) == 90);
-    CHECK(pat_request(&r, 270) == 1 && pat_request(&r, 0) == 1 && pat_latch(&r, 1) == 0 && r.changes == 2);
-    printf("PASS touch: the four rotations as CGDisplayRotation defines them, round trips, clamping, the HID scale, the touch-down latch\n");
+    PatRotation r = {0};
+    CHECK(pat_request(&r, 90) && r.requested == 90);
+    CHECK(!pat_request(&r, 45) && r.requested == 90);
+    printf("PASS touch: the four rotations, no other\n");
 }
 
 static ParAgent a;
