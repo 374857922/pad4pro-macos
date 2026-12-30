@@ -574,12 +574,6 @@ struct KernelHw {
     const auto *o = static_cast<const ArenaOwner *>(a.owner);
     return o ? o->arenaMem : nullptr;
   }
-  void hashActive(const volatile uint8_t *base, char text[65])
-  {
-    SHA256_CTX ctx; SHA256_Init(&ctx);
-    session::activeRows(base, [&](const uint8_t *p, unsigned n) { SHA256_Update(&ctx, p, n); });
-    uint8_t hash[32]; SHA256_Final(hash, &ctx); session::hexDigest(hash, text);
-  }
   void dmaFree(Dma &d)
   {
     if (ucMem) { if (ucPrepared) ucMem->complete(); ucMem->release(); }
@@ -753,7 +747,7 @@ void irisIrqDisable(const Bringup<KernelHw> &core)
 // the core, the HFI queues and every session's state; a session's frames are read by its worker outside it.
 struct NativeOwner {
   Lease lease;
-  session::SelfTest<Bringup<KernelHw>> tx;
+  session::DecSession<Bringup<KernelHw>> tx;
   IOMemoryDescriptor *loans[stream::Raws] = {};
   bool loanActive[stream::Raws] = {};
   codec::Config config;
@@ -812,7 +806,7 @@ void nativeSnapshot(NativeOwner &owner, bool sampleMmio)
   const bool exported=gVideoService&&gVideoService->setProperty("sm8750-video-first-error",s.text);
   ::note("V6f snapshot exported IORegistry %u bytes %u truncated %u",unsigned(exported),s.used,unsigned(s.truncated));
 }
-void nativeTimeoutSnapshot(void *context,const session::SelfTest<Bringup<KernelHw>> &)
+void nativeTimeoutSnapshot(void *context,const session::DecSession<Bringup<KernelHw>> &)
 {
   nativeSnapshot(*static_cast<NativeOwner *>(context),true);
 }
@@ -948,10 +942,9 @@ static int prepareDecoder(uint32_t sid, const codec::Config *format)
   owner->openedUs = nowUs();
   owner->config = *format;
   owner->tx.timeoutObserver=nativeTimeoutSnapshot;owner->tx.observerContext=owner;
-  owner->tx.history=&owner->history;owner->tx.streaming=true;
-  owner->tx.sessionId=sid;owner->tx.checkGolden=false;
+  owner->tx.history=&owner->history;
+  owner->tx.sessionId=sid;
   owner->tx.initialRawCount=0;
-  owner->tx.accessUnit=nullptr;owner->tx.accessUnitBytes=0;
   const uint32_t align = format->codecAlign();
   const uint32_t codedWidth = caps::codedAlignUp(format->s.codedWidth, align);
   const uint32_t codedHeight = caps::codedAlignUp(format->s.codedHeight, align);
@@ -1059,7 +1052,7 @@ extern "C" int sm8750_video_native_poll(uint32_t sid,native::Frame *frame)
     if (gBringup.mem.ld(h + hfi::kQRead) != gBringup.mem.ld(h + hfi::kQWrite)) irisWake();
   }
   if(frame->hasFrame())return 1;
-  session::SelfTest<Bringup<KernelHw>>::OutputFrame f;
+  session::DecSession<Bringup<KernelHw>>::OutputFrame f;
   if(!o.tx.popOutput(f))return 1;
   if (f.index == ~0u) {
     // EBD+HFI_PROP_NO_OUTPUT without an output RAW loan: record has no image buffer.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
 // Copyright (c) 2026 Leo Zhang. Own encode of constant Y/Cb/Cr 64/96/160, no external media.
-// Reproduce and verify: tests/fixture_host.py. Annex-B SPS/PPS/one Baseline IDR, SEI removed.
+// Annex-B SPS/PPS/one Baseline IDR, SEI removed.
 #pragma once
 #include <stdint.h>
 namespace sm8750video { namespace session {
@@ -25,6 +25,4 @@ constexpr uint8_t kAccessUnit[] = {
   0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d,
   0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x75, 0xe0,
 };
-constexpr char kAuSha[] = "ed63e8ee3deeb819b059f5c8346f66da0592b1922eec0198a47a6efa33f96923";
-constexpr char kGolden[] = "bd230ec4a9cd22c274831d1b526c43d3ceb39a089257c3cb4114fbea0a8102dc";
 }}

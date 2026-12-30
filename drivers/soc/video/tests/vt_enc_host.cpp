@@ -20,6 +20,7 @@
 #include "vt/Sm8750VideoCodec.h"
 #include "vt/Sm8750VideoVTContract.h"
 #include "HEVCFixture.h"
+#include "VideoFixture.h"
 
 using namespace vtwire;
 using namespace sm8750video;

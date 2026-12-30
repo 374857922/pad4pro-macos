@@ -5,7 +5,6 @@
 #pragma once
 #include "Sm8750VideoVTWire.h"
 #include "Sm8750VideoNative.h"
-#include "../VideoFixture.h"
 #include "../VideoZeroCopy.h"
 #include "Sm8750VideoCodec.h"
 namespace sm8750video { namespace vtcontract {

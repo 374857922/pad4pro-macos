@@ -1451,40 +1451,13 @@ run = '''
 # The VT hosts reach a client's IOSurface only through IOSurfaceRoot::lookupSurface with the client's task.
 ! grep -nE 'newUserClient|callExternalMethod|IOSurfaceRoot.*0x|vt-borrow' drivers/soc/video/vt/*.cpp drivers/soc/video/vt/*.h || exit 1
 python3 drivers/soc/video/video-pin.py boards/erhai/board.toml pins/vendor-firmware.lock.toml "$OUT/ErhaiVideoBoard.h"
-mkdir -p "$OUT/host/CommonCrypto"
-cat > "$OUT/host/CommonCrypto/CommonDigest.h" << 'EOF'
-#pragma once
-#include <openssl/evp.h>
-#define CC_SHA256_DIGEST_LENGTH 32
-typedef unsigned CC_LONG;
-typedef struct { EVP_MD_CTX *ctx; } CC_SHA256_CTX;
-static inline int CC_SHA256_Init(CC_SHA256_CTX *c) {
-  c->ctx = EVP_MD_CTX_new();
-  return c->ctx && EVP_DigestInit_ex(c->ctx, EVP_sha256(), nullptr) == 1;
-}
-static inline int CC_SHA256_Update(CC_SHA256_CTX *c, const void *data, CC_LONG len) {
-  return EVP_DigestUpdate(c->ctx, data, len) == 1;
-}
-static inline int CC_SHA256_Final(unsigned char *md, CC_SHA256_CTX *c) {
-  unsigned int out = 0;
-  int ok = EVP_DigestFinal_ex(c->ctx, md, &out) == 1;
-  EVP_MD_CTX_free(c->ctx);
-  c->ctx = nullptr;
-  return ok;
-}
-static inline unsigned char *CC_SHA256(const void *data, CC_LONG len, unsigned char *md) {
-  unsigned int out = 0;
-  EVP_Digest(data, len, md, &out, EVP_sha256(), nullptr);
-  return md;
-}
-EOF
 mkdir -p "$OUT/enc_stubs/IOKit" "$OUT/enc_stubs/kern" "$OUT/enc_stubs/libkern/c++" "$OUT/enc_stubs/pexpert" "$OUT/enc_stubs/sys"
 for h in IOKit/IOLib.h IOKit/IOService.h IOKit/IOUserClient.h IOKit/IOMemoryDescriptor.h IOKit/IOBufferMemoryDescriptor.h \
   IOKit/IOSharedDataQueue.h kern/task.h kern/thread.h kern/clock.h libkern/c++/OSMetaClass.h pexpert/pexpert.h sys/proc.h sys/sysctl.h; do
   echo '#include "EncHostFixture.h"' > "$OUT/enc_stubs/$h"
 done
 c++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$OUT/enc_stubs" -Idrivers/soc/video/tests -I"$OUT/host" -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt \
+  -I"$OUT/enc_stubs" -Idrivers/soc/video/tests -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt \
   drivers/soc/video/tests/vt_surface_host.cpp -o "$OUT/vt_surface_host"
 "$OUT/vt_surface_host"
 c++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -1500,14 +1473,10 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
   drivers/soc/video/tests/sleep_gate_host.cpp -lpthread -o "$OUT/sleep_gate_host"
 "$OUT/sleep_gate_host"
 for t in direct_host vt_contract_host vt_sync_host geometry_host session_host hevc_host stream_host vt_host load_host; do
-  extra=""
-  case "$t" in
-    session_host|stream_host) extra="-lcrypto" ;;
-  esac
   c++ -std=c++17 -O1 -Wall -Wextra \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I"$OUT/host" -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/mdt -Idrivers/common/scm -Idrivers/common/include -Idrivers/common/rpmh \
-    "drivers/soc/video/tests/$t.cpp" $extra -o "$OUT/$t"
+    -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/mdt -Idrivers/common/scm -Idrivers/common/include -Idrivers/common/rpmh \
+    "drivers/soc/video/tests/$t.cpp" -o "$OUT/$t"
   "$OUT/$t"
 done
 '''
@@ -1523,46 +1492,20 @@ paths = [
 ]
 run = '''
 python3 drivers/soc/video/video-pin.py boards/erhai/board.toml pins/vendor-firmware.lock.toml "$OUT/ErhaiVideoBoard.h"
-mkdir -p "$OUT/host/CommonCrypto" "$OUT/enc_stubs/IOKit" "$OUT/enc_stubs/kern" "$OUT/enc_stubs/pexpert"
-cat > "$OUT/host/CommonCrypto/CommonDigest.h" << 'EOF'
-#pragma once
-#include <openssl/evp.h>
-#define CC_SHA256_DIGEST_LENGTH 32
-typedef unsigned CC_LONG;
-typedef struct { EVP_MD_CTX *ctx; } CC_SHA256_CTX;
-static inline int CC_SHA256_Init(CC_SHA256_CTX *c) {
-  c->ctx = EVP_MD_CTX_new();
-  return c->ctx && EVP_DigestInit_ex(c->ctx, EVP_sha256(), nullptr) == 1;
-}
-static inline int CC_SHA256_Update(CC_SHA256_CTX *c, const void *data, CC_LONG len) {
-  return EVP_DigestUpdate(c->ctx, data, len) == 1;
-}
-static inline int CC_SHA256_Final(unsigned char *md, CC_SHA256_CTX *c) {
-  unsigned int out = 0;
-  int ok = EVP_DigestFinal_ex(c->ctx, md, &out) == 1;
-  EVP_MD_CTX_free(c->ctx);
-  c->ctx = nullptr;
-  return ok;
-}
-static inline unsigned char *CC_SHA256(const void *data, CC_LONG len, unsigned char *md) {
-  unsigned int out = 0;
-  EVP_Digest(data, len, md, &out, EVP_sha256(), nullptr);
-  return md;
-}
-EOF
+mkdir -p "$OUT/enc_stubs/IOKit" "$OUT/enc_stubs/kern" "$OUT/enc_stubs/pexpert"
 for h in IOKit/IOLib.h IOKit/IOService.h IOKit/IOUserClient.h IOKit/IOMemoryDescriptor.h kern/task.h kern/thread.h kern/clock.h pexpert/pexpert.h; do
   echo '#include "EncHostFixture.h"' > "$OUT/enc_stubs/$h"
 done
 for t in enc_host vt_enc_host; do
   c++ -std=c++17 -O1 -Wall -Wextra \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I"$OUT/host" -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/mdt -Idrivers/common/scm -Idrivers/common/include \
+    -I"$OUT" -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/mdt -Idrivers/common/scm -Idrivers/common/include \
     "drivers/soc/video/tests/$t.cpp" -o "$OUT/$t"
   "$OUT/$t"
 done
 c++ -std=c++17 -O1 -Wall -Wextra \
   -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$OUT/enc_stubs" -Idrivers/soc/video/tests -I"$OUT/host" -I"$OUT" \
+  -I"$OUT/enc_stubs" -Idrivers/soc/video/tests -I"$OUT" \
   -Idrivers/soc/video -Idrivers/soc/video/vt -Idrivers/common/log -Idrivers/soc/gpu \
   drivers/soc/video/tests/vt_enc_host_session.cpp drivers/soc/video/vt/Sm8750VideoVTEncHost.cpp \
   -lpthread -o "$OUT/vt_enc_host_session"

@@ -11,13 +11,14 @@
 #include <array>
 #include <algorithm>
 #include <string>
-#include <CommonCrypto/CommonDigest.h>
 #include "VideoSession.h"
 #include "VideoLoad.h"
 #include "ZeroPages.h"
+#include "VideoFixture.h"
 using namespace sm8750video;
 using namespace sm8750video::session;
 static unsigned failures;
+constexpr uint32_t kRawBytes=147456,kUvOffset=98304; // a 320x240 8-bit AVC picture
 #define CHECK(x) do { if (!(x)) {std::printf("FAIL line %u: %s\n",__LINE__,#x);++failures;} } while(0)
 struct Hardware {
   uint64_t clock=0;
@@ -31,11 +32,6 @@ struct Hardware {
   void note(const char *fmt,...) {
     char line[1024];va_list ap;va_start(ap,fmt);vsnprintf(line,sizeof line,fmt,ap);va_end(ap);
     log+=line;log+='\n';if(std::getenv("VIDEO_STREAM_ECHO"))std::puts(line);
-  }
-  void hashActive(const volatile uint8_t *base,char text[65]) {
-    CC_SHA256_CTX ctx;CC_SHA256_Init(&ctx);
-    activeRows(base,[&](const uint8_t *p,unsigned n){CC_SHA256_Update(&ctx,p,n);});
-    uint8_t digest[32];CC_SHA256_Final(digest,&ctx);hexDigest(digest,text);
   }
 };
 struct Registers {
@@ -149,19 +145,19 @@ struct Peer {
   }
 };
 struct Fixture {
-  Peer peer;Layout layout;SelfTest<Peer> tx;
+  Peer peer;Layout layout;DecSession<Peer> tx;
   uint32_t sid=0x56361234;
-  Fixture():tx(peer,layout) {CHECK(layout.init());layout.cpu=peer.arena.data();tx.streaming=true;tx.checkGolden=false;tx.expectedPoc=0;tx.expectedProfile=2;tx.expectedLevel=4;tx.psc.poc=0;tx.psc.profile=2;tx.psc.level=4;}
+  Fixture():tx(peer,layout) {CHECK(layout.initCodec(caps::CodecId::Avc,320,240,8));layout.cpu=peer.arena.data();tx.expectedPoc=0;tx.expectedProfile=2;tx.expectedLevel=4;tx.psc.poc=0;tx.psc.profile=2;tx.psc.level=4;}
   void start(uint64_t token=0x100000001ull) {CHECK(tx.nativeInput(sid,kAccessUnit,sizeof kAccessUnit,token));CHECK(tx.transaction()==0);CHECK(tx.r.psc==1&&peer.opens==1&&peer.decodeOrderProperties==1);}
   void pump() {CHECK(tx.pump()==0);}
-  void releaseAll() {SelfTest<Peer>::OutputFrame f;while(tx.popOutput(f))CHECK(tx.releaseOutput(f.index,f.token)==0);}
+  void releaseAll() {DecSession<Peer>::OutputFrame f;while(tx.popOutput(f))CHECK(tx.releaseOutput(f.index,f.token)==0);}
   void close() {CHECK(tx.shutdown()==0);CHECK(peer.stops==2&&peer.closes==1&&tx.r.closed);}
 };
 static void preparedInputTests() {
   // Session creation may finish well before its first compressed sample. It
-  // must not decode the default fixture, start output, or acquire a credit.
+  // must not start output, or acquire a credit.
   for(unsigned disposition=0;disposition<4;++disposition) {
-    Fixture f;f.tx.sessionId=f.sid;f.tx.accessUnit=nullptr;f.tx.accessUnitBytes=0;
+    Fixture f;f.tx.sessionId=f.sid;
     CHECK(f.tx.prepareInput()==0 && f.tx.r.stage==Input);
     CHECK(f.peer.opens==1 && f.tx.openSent && f.tx.inputStarted && !f.tx.rawStarted);
     CHECK(!f.peer.etbs && !f.peer.ftbs && !f.peer.dpbs && !f.tx.ledger.pending);
@@ -191,10 +187,9 @@ static void preparedInputTests() {
   }
 }
 static void productionWorkTests() {
-  // General native buffers are firmware outputs, not CPU sentinel fixtures.
-  // Poison their backing independently of the decoder and inspect every slot
+  // The buffers are the firmware's to write, not the CPU's. Poison their backing independently of the decoder and inspect every slot
   // before any modeled FBD; this catches hidden writes as well as wrong extents.
-  Fixture f;CHECK(f.layout.initCodec(caps::CodecId::Avc,320,240,8) && f.layout.general);
+  Fixture f;
   std::fill(f.peer.arena.begin(),f.peer.arena.end(),0x3c);
   diagnostic::History history;f.tx.history=&history;
   f.start();
@@ -215,14 +210,13 @@ static void productionWorkTests() {
       if(p[1]==0x03000184&&property<0)property=int(i);
       if(p[1]==Start&&p[4]==2&&property>=0&&start<0)start=int(i);
     }
-    CHECK(property>=0);   // was: the log holds "V4 TX stage 5"
-    CHECK(start>property);   // was: the log holds "V4 TX stage 6"
+    CHECK(property>=0&&start>property);
   }
-  CHECK(f.peer.hw.log.find("V4 property ")==std::string::npos);
+  CHECK(f.peer.hw.log.empty());
   // FBD ownership, retained TX/RX evidence, publication loan and STOP/CLOSE
   // must remain real after removing the unrelated diagnostic writes/text.
   f.peer.output(0x100000001ull);f.pump();
-  SelfTest<Peer>::OutputFrame frame;CHECK(f.tx.popOutput(frame));
+  DecSession<Peer>::OutputFrame frame;CHECK(f.tx.popOutput(frame));
   CHECK(frame.token==0x100000001ull && f.peer.arena[f.layout.find(Raw,frame.index)->off]==1);
   CHECK(history.messages.total && f.tx.releaseOutput(frame.index,frame.token)==0);
   f.close();
@@ -350,10 +344,10 @@ static void persistentTests() {
   CHECK(f.tx.streamSubmit(au,sizeof au,0x100000004ull)==1&&f.tx.r.etb==etbs&&f.tx.ledger.pending==3);
   f.peer.output(0x100000003ull,4);f.peer.output(0x100000002ull,2);f.peer.output(0x100000001ull,1);f.pump();
   CHECK(f.tx.r.decoded==3&&f.tx.outputCount==3&&f.tx.r.ebd==1);
-  SelfTest<Peer>::OutputFrame a,b,c;
+  DecSession<Peer>::OutputFrame a,b,c;
   CHECK(f.tx.popOutput(a)&&f.tx.popOutput(b)&&f.tx.popOutput(c)&&!f.tx.popOutput(c));
   CHECK(a.token==0x100000003ull&&b.token==0x100000002ull&&c.token==0x100000001ull);
-  char before[65],after[65];auto *held=f.layout.find(Raw,a.index);f.peer.hw.hashActive(f.peer.dma.arena+held->off,before);
+  const auto held=f.peer.arena.begin()+f.layout.find(Raw,a.index)->off;const std::vector<uint8_t> before(held,held+kRawBytes);
   CHECK(f.tx.releaseOutput(b.index,b.token)==0&&f.tx.releaseOutput(c.index,c.token)==0);
   // FBD never frees an input slot. Both DMA slots stay read-only to the host
   // until their independent, timestamp-free EBDs are parsed.
@@ -361,7 +355,7 @@ static void persistentTests() {
   f.peer.ebd(1);f.pump();CHECK(f.tx.r.ebd==2&&f.tx.ledger.inputOwned[0]&&!f.tx.ledger.inputOwned[1]);
   CHECK(f.tx.streamSubmit(au,sizeof au,0x100000004ull)==0);f.peer.output(0x100000004ull,2);f.pump();
   CHECK(f.tx.ledger.rawHeld[a.index]&&f.tx.ledger.pending==2);
-  f.peer.hw.hashActive(f.peer.dma.arena+held->off,after);CHECK(!std::strcmp(before,after));
+  CHECK(std::equal(before.begin(),before.end(),held));
   f.releaseAll();CHECK(f.tx.releaseOutput(a.index,a.token)==0);
   f.peer.ebd(0);f.peer.ebd(1);f.pump();CHECK(f.tx.r.ebd==4&&f.tx.r.decoded==4);
   CHECK(f.tx.streamSubmit(au,sizeof au,0x100000005ull)==0);
@@ -372,13 +366,14 @@ static void persistentTests() {
   for(unsigned i=0;i<f.peer.headers.size();++i){CHECK(f.peer.headers[i]==i&&f.peer.packets[i]==i);}
 }
 static void firstPscTests() {
-  for(unsigned n:{1u,9u,64u}){
+  const unsigned most=Fixture().layout.maxN();
+  for(unsigned n:{1u,9u,most}){
     Fixture f;f.peer.n=n;f.start(77);f.peer.output(77,1);f.pump();f.releaseAll();f.close();
     CHECK(f.tx.psc.n==n&&f.peer.dpbs==n&&f.peer.comvCounts==std::vector<uint32_t>({4,n}));
   }
   for(unsigned kind=0;kind<6;++kind){
     Fixture f;
-    switch(kind){case 0:f.peer.n=0;break;case 1:f.peer.n=65;break;case 2:f.peer.pscResolution=0x01400100;break;
+    switch(kind){case 0:f.peer.n=0;break;case 1:f.peer.n=most+1;break;case 2:f.peer.pscResolution=0x01400100;break;
       case 3:f.peer.pscDepth=0x000a000a;break;case 4:f.peer.pscCoded=0;break;case 5:f.peer.pscCrop1=1;break;}
     CHECK(f.tx.nativeInput(f.sid,kAccessUnit,sizeof kAccessUnit,78));CHECK(f.tx.transaction()!=0&&f.tx.r.error);
     CHECK(!f.tx.rawStarted&&f.peer.dpbs==0&&f.peer.ftbs==0);
@@ -418,11 +413,10 @@ static void ancillaryPictureTests() {
   // The pinned gen2 and sheng references test known bits, not a closed enum.
   for(uint32_t picture:{0x81u,0x82u,0x84u,0x88u}){
     Fixture f;f.peer.n=9;f.start(4);f.pump();
-    CHECK(f.layout.find(Raw,0)->iova()==0x8252c000);
     f.peer.output(4,picture);const int rc=f.tx.pump();
     CHECK(rc==0&&f.tx.r.error==0&&f.tx.r.decoded==1&&f.tx.outputCount==1);
     if(rc){f.tx.shutdown();continue;}
-    SelfTest<Peer>::OutputFrame out;CHECK(f.tx.popOutput(out)&&out.token==4&&out.index==0&&out.bytes==147456);
+    DecSession<Peer>::OutputFrame out;CHECK(f.tx.popOutput(out)&&out.token==4&&out.index==0&&out.bytes==147456);
     CHECK(f.tx.releaseOutput(out.index,out.token)==0&&f.tx.ledger.pending==0);
     f.close();
   }
@@ -454,7 +448,7 @@ static void finishDispositionTests() {
 }
 static void delayedGuestTests() {
   Fixture f;f.start(101);f.peer.output(101,2);f.pump();
-  SelfTest<Peer>::OutputFrame held;CHECK(f.tx.popOutput(held));
+  DecSession<Peer>::OutputFrame held;CHECK(f.tx.popOutput(held));
   stream::Guest guest;CHECK(guest.begin(100,0x44627566,0));
   const uint8_t au[]={0,0,0,1,0x41,0x9a,0x22};
   for(unsigned i=102;i<108;++i){CHECK(f.tx.streamSubmit(au,sizeof au,i)==0);if(i<105)f.peer.output(i,4);f.pump();}
@@ -471,7 +465,7 @@ static void delayedGuestTests() {
 static void corruptPictureTests() {
   for(uint32_t info:{0x06000002u,0x06000004u}) {
     Fixture f;f.start(91);f.peer.output(91,2);f.pump();f.releaseAll();
-    const uint8_t au[]={0,0,0,1,0x41,0x9a,0x22};SelfTest<Peer>::OutputFrame out;
+    const uint8_t au[]={0,0,0,1,0x41,0x9a,0x22};DecSession<Peer>::OutputFrame out;
     CHECK(f.tx.streamSubmit(au,sizeof au,92)==0&&f.tx.streamSubmit(au,sizeof au,93)==0);f.pump();
     f.peer.output(92,2,0,64,false,info);f.pump();
     CHECK(f.tx.popOutput(out)&&out.token==92&&out.index!=~0u&&!out.bytes&&f.tx.releaseOutput(out.index,out.token)==0);
@@ -516,7 +510,7 @@ static void negativeTests(unsigned kind) {
   f.tx.shutdown();CHECK(f.peer.stops==2&&f.peer.closes==1);
 }
 static void staleRetiredTests() {
-  Fixture f;f.start(73);f.peer.output(73,2);f.pump();SelfTest<Peer>::OutputFrame out;CHECK(f.tx.popOutput(out));
+  Fixture f;f.start(73);f.peer.output(73,2);f.pump();DecSession<Peer>::OutputFrame out;CHECK(f.tx.popOutput(out));
   CHECK(f.tx.releaseOutput(out.index,out.token)==0&&f.tx.ledger.pending==0);
   // A requeued RAW index does not make a late token from its old generation
   // valid; the frame ledger, not RAW FIFO order, controls identity.
@@ -528,7 +522,7 @@ static void timeoutTests() {
   CHECK(f.peer.dma.arena==f.peer.arena.data());f.tx.shutdown();
 }
 static void cancelTests() {
-  Fixture f;f.start(51);f.peer.output(51,2);f.pump();SelfTest<Peer>::OutputFrame out;
+  Fixture f;f.start(51);f.peer.output(51,2);f.pump();DecSession<Peer>::OutputFrame out;
   CHECK(f.tx.popOutput(out));const auto count=f.tx.r.decoded;
   // Entering shutdown is the engine's cancellation fence. Pending RAW/DPB and
   // loan metadata cannot authorize another success after that fence.
@@ -566,7 +560,7 @@ struct StalledPeer : Peer {
 struct TimeoutWitness {
   unsigned calls=0;
   session::Observation saved;
-  static void capture(void *context,const SelfTest<StalledPeer> &t) {
+  static void capture(void *context,const DecSession<StalledPeer> &t) {
     auto &s=*static_cast<TimeoutWitness *>(context);++s.calls;s.saved=t.observation();
     CHECK(!t.cleanup&&!t.closeSent&&t.o.stops==0&&t.o.closes==0);
     CHECK(t.o.hw.clock==1000000&&t.r.error==kErrHfiTimeout);
@@ -579,11 +573,11 @@ struct TimeoutWitness {
 static void firstTimeoutObservationTests() {
   std::vector<uint32_t> referenceUc;
   for(bool hooked:{false,true}) {
-    StalledPeer p;Layout l;CHECK(l.init());p.autoEbd=false;
+    StalledPeer p;Layout l;CHECK(l.initCodec(caps::CodecId::Avc,320,240,8));p.autoEbd=false;
     p.ids.header=3;p.ids.packet=10;
     p.mem.st(hfi::qhdr(0)+hfi::kQRead,113);p.mem.st(hfi::qhdr(0)+hfi::kQWrite,113);
-    l.cpu=p.arena.data();SelfTest<StalledPeer> t(p,l);TimeoutWitness witness;diagnostic::History history;
-    t.streaming=true;t.checkGolden=false;t.expectedPoc=t.psc.poc=0;t.expectedProfile=t.psc.profile=2;t.expectedLevel=t.psc.level=4;
+    l.cpu=p.arena.data();DecSession<StalledPeer> t(p,l);TimeoutWitness witness;diagnostic::History history;
+    t.expectedPoc=t.psc.poc=0;t.expectedProfile=t.psc.profile=2;t.expectedLevel=t.psc.level=4;
     if(hooked){t.timeoutObserver=TimeoutWitness::capture;t.observerContext=&witness;t.history=&history;}
     CHECK(t.nativeInput(0x56360002,kAccessUnit,sizeof kAccessUnit,1));
     CHECK(t.transaction()==kErrHfiTimeout&&t.r.failedStage==Output&&p.hw.clock==1000000);
