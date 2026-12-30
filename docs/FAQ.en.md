@@ -128,6 +128,8 @@ Not available:
 - over-the-air system updates;
 - FileVault disk encryption;
 - x86 apps;
+- third-party kernel extensions, such as Tuxera NTFS, some virtual network adapters and some security software: a Mac needs its security lowered in recovery mode to install them, and this tablet's way of starting has no such step. Use an alternative without a kernel extension;
+- apps that use Apple's virtualization interfaces (Hypervisor, Virtualization), such as MuMu and other Android emulators, and Parallels Desktop;
 - App Store apps designed for iPhone and iPad; for the reason see [above](#can-i-use-the-app-store-and-icloud).
 
 Known limitations:
@@ -148,7 +150,7 @@ To bring pairing codes back, run this in Terminal and restart. Devices on the sa
 sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true
 ```
 
-Handoff, Universal Clipboard and iMessage still do not work: they accept only devices in the account's list, and no setting on the tablet changes that.
+Handoff, Universal Clipboard and iMessage still do not work: they accept only devices in the account's list, and no setting on the tablet changes that. While signed in, the Home app shows only its background, without homes or accessories: it needs the tablet in the same list.
 
 ## Can I run PyTorch and language models on the GPU?
 

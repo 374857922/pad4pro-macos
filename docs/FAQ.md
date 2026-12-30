@@ -128,6 +128,8 @@ fastboot reboot
 - 系统在线更新；
 - FileVault 磁盘加密；
 - x86 应用；
+- 第三方内核扩展，例如 Tuxera NTFS、部分虚拟网卡和安全软件：它们要在 Mac 的恢复模式里降低安全级别才能装，这台平板的启动方式没有这一步。请改用不装内核扩展的方案；
+- 用 Apple 虚拟化接口（Hypervisor、Virtualization）的应用，例如 MuMu 等安卓模拟器和 Parallels Desktop；
 - App Store 里为 iPhone 和 iPad 设计的应用，原因见[上文](#能用-app-store-和-icloud-吗)。
 
 已知限制：
@@ -148,7 +150,7 @@ fastboot reboot
 sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true
 ```
 
-“接力”、通用剪贴板和 iMessage 仍然不能用：它们只认账户设备列表里的设备，本机的设置改变不了。
+“接力”、通用剪贴板和 iMessage 仍然不能用：它们只认账户设备列表里的设备，本机的设置改变不了。登录账户后打开“家庭”，只有背景，看不到家庭和配件：它同样要把平板登记进这份列表。
 
 ## 能用 GPU 跑 PyTorch 和大模型吗
 

@@ -41,7 +41,7 @@ This release improves reliability and everyday use. The desktop, the lock screen
 - **All eight CPU cores**: sometimes one core stopped working after a start, until the next restart. This no longer happens.
 - **XProtect and endpoint security** run again.
 - **Text recognition**: search in Photos and Live Text work again.
-- **"Hey Siri"** is in System Settings → Siri and is off by default. While it is on, the microphone listens all the time and the menu bar shows no recording indicator. By @wuyi-levard.
+- **"Hey Siri"** is in System Settings → Siri and is off by default. While it is on, the microphone listens all the time and the menu bar shows no recording indicator. By @wuyi-levard. Correction: 1.1.0 packs the plug-in in the wrong directory and the system does not load it, so it does not work in this version yet (#671).
 - **A program whose signed pointer fails its check** is ended by itself; the system no longer restarts.
 - Each tablet shows its own model name. After an abnormal restart, the cause recorded by the power chip can be read.
 
