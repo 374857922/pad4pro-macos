@@ -312,12 +312,6 @@ struct ErhaiBtUartIrq {
         [&] { clear_wait(current_thread(), THREAD_AWAKENED); },
         [&] { mask(false); });
   }
-
-  void publish(IOService *svc) const
-  {
-    svc->setProperty("sm8750-bt-irq-active", attached);
-    svc->setProperty("sm8750-bt-irq-count", __atomic_load_n(&irqCount, __ATOMIC_RELAXED), 64);
-  }
 };
 #endif
 

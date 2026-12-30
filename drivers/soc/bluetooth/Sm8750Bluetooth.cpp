@@ -854,6 +854,7 @@ class Sm8750Bluetooth : public IOService {
   void transportResult();
   void pump();
   void linkEvent(const uint8_t *event, size_t bytes);
+  void noteTraffic();
   static void transportWake(void *);
   static int transportPower(void *, bool);
   static void thread(void *self, wait_result_t);
@@ -863,7 +864,6 @@ class Sm8750Bluetooth : public IOService {
   bool fTransport = false, fPowerRequest = false;
   int fBootError = EAGAIN;
   IOService *fRadio = nullptr;
-  uint64_t fNextStats = 0;
   uint64_t fTxPackets = 0, fRxPackets = 0, fCompletions = 0, fLeReports = 0, fShimRxDelivered = 0;
   uint32_t fScanRefusals = 0;
   // The LE link's events (bt-lemask1): connections (LE [Enhanced] Connection Complete), Data Length Change, PHY Update Complete,
@@ -879,6 +879,8 @@ class Sm8750Bluetooth : public IOService {
   IOService *probe(IOService *provider, SInt32 *score) override;
   bool start(IOService *provider) override;
   void stop(IOService *provider) override;
+  void free() override;
+  bool serializeProperties(OSSerialize *s) const override;
   IOReturn setPowerState(unsigned long state, IOService *device) override;
   void systemWillShutdown(IOOptionBits specifier) override;
   void quiesce(const char *why);
@@ -942,12 +944,17 @@ void Sm8750Bluetooth::stop(IOService *provider)
 {
   fUartIrq.destroy();
   if (fTransport) qbt_transport_unregister_sysctls();
+  IOService::stop(provider);
+}
+
+void Sm8750Bluetooth::free()
+{
   if (fShim) {
     fShim->~ErhaiBtHciShim();
     IOFreeData(fShim, sizeof(ErhaiBtHciShim));
     fShim = nullptr;
   }
-  IOService::stop(provider);
+  IOService::free();
 }
 
 void Sm8750Bluetooth::thread(void *self, wait_result_t)
@@ -1126,6 +1133,7 @@ void Sm8750Bluetooth::pump()
       fObserved = p.rawHave;
       if (failed || fRxDecoder.lost()) {
         note("bt-path1: the controller %s; the radio goes down", failed ? "says that it failed" : "sent what is no packet");
+        noteTraffic();
         tearDownRadio(EIO);
         return false;
       }
@@ -1172,6 +1180,7 @@ void Sm8750Bluetooth::pump()
       if (rc == kBtCancelled) break;                   // the frame goes after the sleep
       if (rc) {
         note("bt-path1: H4 TX failed (%d); endpoint unavailable", rc);
+        noteTraffic();
         tearDownRadio(EIO);
         return;
       }
@@ -1187,34 +1196,53 @@ void Sm8750Bluetooth::pump()
       if (wireIdle) (void)qbt_transport_wire_idle();
     }
   }
-  if (nowUs() >= fNextStats) {
-    fNextStats = nowUs() + 5000000;
-    setProperty("sm8750-bt-h4-rx-bytes", p.rxBytes, 64);
-    setProperty("sm8750-bt-h4-tx-bytes", p.txBytes, 64);
-    setProperty("sm8750-bt-h4-completions", fCompletions, 64);
-    setProperty("sm8750-bt-h4-le-reports", fLeReports, 64);
-    setProperty("sm8750-bt-h4-le-connections", fLeConnections, 64);
-    setProperty("sm8750-bt-h4-le-length-changes", fLeLengthChanges, 64);
-    setProperty("sm8750-bt-h4-le-phy-updates", fLePhyUpdates, 64);
-    setProperty("sm8750-bt-h4-disconnections", fDisconnections, 64);
-    setProperty("sm8750-bt-h4-le-masks", fShim->leMaskCount, 64);
-    setProperty("sm8750-bt-h4-le-masks-patched", fShim->leMaskPatched, 64);
-    setProperty("sm8750-bt-h4-le-mask-from", fShim->lastLeMaskFrom, 64);
-    setProperty("sm8750-bt-h4-le-mask-to", fShim->lastLeMaskTo, 64);
-    setProperty("sm8750-bt-h4-le-ready-synth", fShim->leReadySynth, 64);
-    setProperty("sm8750-bt-vsc-count", fShim->vscCount, 64);
-    setProperty("sm8750-bt-h4-le-pb-fixed", fShim->leAclPbFixed, 64);
-    setProperty("sm8750-bt-h4-adv-rand-replayed", fShim->advRandReplayed, 64);
-    fUartIrq.publish(this);
-    setProperty("sm8750-bt-h4-backpressure", p.backpressurePolls, 64);
+}
+
+// The counters are written when somebody reads the registry entry, and to the log when the link is given up.
+bool Sm8750Bluetooth::serializeProperties(OSSerialize *s) const
+{
+  auto *self = const_cast<Sm8750Bluetooth *>(this);
+  if (fShim) {
     const auto &framing = fRxDecoder.stats();
-    setProperty("sm8750-bt-h4-resyncs", framing.resyncs, 64);
-    setProperty("sm8750-bt-h4-oversized", framing.oversized, 64);
-    setProperty("sm8750-bt-h4-ibs", framing.ibs, 64);
-    note("bt-path1: H4 stats rx=%llu tx=%llu packets=%llu/%llu completions=%llu LE-reports=%llu retained=%lu backpressure=%llu TX-timeouts=%u resyncs=%llu oversized=%llu IBS=%llu",
-         p.rxBytes, p.txBytes, fRxPackets, fTxPackets, fCompletions, fLeReports, (unsigned long)p.rawHave, p.backpressurePolls, p.txTimeouts,
-         framing.resyncs, framing.oversized, framing.ibs);
+    const struct {
+      const char *key;
+      uint64_t value;
+    } counters[] = {
+        {"sm8750-bt-h4-rx-bytes", gB.port.rxBytes},
+        {"sm8750-bt-h4-tx-bytes", gB.port.txBytes},
+        {"sm8750-bt-h4-completions", fCompletions},
+        {"sm8750-bt-h4-le-reports", fLeReports},
+        {"sm8750-bt-h4-le-connections", fLeConnections},
+        {"sm8750-bt-h4-le-length-changes", fLeLengthChanges},
+        {"sm8750-bt-h4-le-phy-updates", fLePhyUpdates},
+        {"sm8750-bt-h4-disconnections", fDisconnections},
+        {"sm8750-bt-h4-le-masks", fShim->leMaskCount},
+        {"sm8750-bt-h4-le-masks-patched", fShim->leMaskPatched},
+        {"sm8750-bt-h4-le-mask-from", fShim->lastLeMaskFrom},
+        {"sm8750-bt-h4-le-mask-to", fShim->lastLeMaskTo},
+        {"sm8750-bt-h4-le-ready-synth", fShim->leReadySynth},
+        {"sm8750-bt-vsc-count", fShim->vscCount},
+        {"sm8750-bt-h4-le-pb-fixed", fShim->leAclPbFixed},
+        {"sm8750-bt-h4-adv-rand-replayed", fShim->advRandReplayed},
+        {"sm8750-bt-irq-count", __atomic_load_n(&fUartIrq.irqCount, __ATOMIC_RELAXED)},
+        {"sm8750-bt-h4-backpressure", gB.port.backpressurePolls},
+        {"sm8750-bt-h4-resyncs", framing.resyncs},
+        {"sm8750-bt-h4-oversized", framing.oversized},
+        {"sm8750-bt-h4-ibs", framing.ibs},
+    };
+    for (const auto &c : counters) self->setProperty(c.key, c.value, 64);
   }
+  return IOService::serializeProperties(s);
+}
+
+void Sm8750Bluetooth::noteTraffic()
+{
+  const Port &p = gB.port;
+  const auto &framing = fRxDecoder.stats();
+  note("bt-path1: H4 stats rx=%llu tx=%llu packets=%llu/%llu completions=%llu LE-reports=%llu retained=%lu backpressure=%llu "
+       "TX-timeouts=%u resyncs=%llu oversized=%llu IBS=%llu",
+       p.rxBytes, p.txBytes, fRxPackets, fTxPackets, fCompletions, fLeReports, (unsigned long)p.rawHave, p.backpressurePolls,
+       p.txTimeouts, framing.resyncs, framing.oversized, framing.ibs);
 }
 
 void Sm8750Bluetooth::survey()
