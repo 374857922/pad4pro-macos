@@ -30,6 +30,11 @@ static NSString *const kBattery = @"org.erhai.cover";
 // "OnePlus Pad 2 Pro Keyboard"; the same tablet is also sold as an OPPO.
 static bool isCover(NSString *name) { return [name containsString:@" Pad "] && [name hasSuffix:@"Keyboard"]; }
 
+// The cover's own numbers (ErhaiKeyboard.json), which it keeps when the user renames it.
+static bool isCoverHardware(NSDictionary *details) {
+    return [details[@kIOPSVendorIDKey] isEqual:@0x22d9] && [details[@kIOPSProductIDKey] isEqual:@0x3869];
+}
+
 // Connected over Bluetooth, the cover has its battery in the system's list already.
 static bool listedOverBluetooth(void) {
     CFTypeRef info = IOPSCopyPowerSourcesByType(kIOPSSourceForAccessories);
@@ -37,7 +42,8 @@ static bool listedOverBluetooth(void) {
     bool listed = false;
     for (id source in CFBridgingRelease(IOPSCopyPowerSourcesList(info))) {
         NSDictionary *details = (__bridge NSDictionary *)IOPSGetPowerSourceDescription(info, (__bridge CFTypeRef)source);
-        listed |= isCover(details[@kIOPSNameKey]) && ![details[@kIOPSAccessoryIdentifierKey] isEqual:kBattery];
+        listed |= (isCoverHardware(details) || isCover(details[@kIOPSNameKey])) &&
+                  ![details[@kIOPSAccessoryIdentifierKey] isEqual:kBattery];
     }
     CFRelease(info);
     return listed;
@@ -115,7 +121,7 @@ static void message(void *cover, io_service_t service, natural_t type, void *arg
             @kIOPSCurrentCapacityKey : percent,
             @kIOPSMaxCapacityKey : @100,
             @kIOPSPowerSourceStateKey : @kIOPSACPowerValue,
-            @kIOPSIsChargingKey : @([self property:CFSTR("CoverBatteryCharge")].intValue == 1),
+            @kIOPSIsChargingKey : @([self property:CFSTR("CoverBatteryCharging")].boolValue),
         });
     if (status != kIOReturnSuccess) NSLog(@"the cover's battery is not listed: %#x", status);
 }

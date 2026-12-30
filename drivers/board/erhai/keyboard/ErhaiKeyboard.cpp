@@ -458,10 +458,10 @@ void publishBattery(erhaiwire::CoverBattery battery) {
     session.battery=battery;
     if (battery.percent < 0) {
         session.owner->removeProperty("CoverBatteryPercent");
-        session.owner->removeProperty("CoverBatteryCharge");
+        session.owner->removeProperty("CoverBatteryCharging");
     } else {
         session.owner->setProperty("CoverBatteryPercent",uint64_t(battery.percent),32);
-        session.owner->setProperty("CoverBatteryCharge",uint64_t(battery.charge),32);
+        session.owner->setProperty("CoverBatteryCharging",battery.charging?kOSBooleanTrue:kOSBooleanFalse);
     }
     session.owner->messageClients(kIOMessageServicePropertyChange,const_cast<char *>("CoverBatteryPercent"));
 }
