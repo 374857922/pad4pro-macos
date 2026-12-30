@@ -222,8 +222,6 @@ void ErhaiPenService::post(const erhaitouch::stylus::PenEvent &pen) {
 class ErhaiTouchHID : public IOService {
     OSDeclareDefaultStructors(ErhaiTouchHID)
     SpiBus spi{};
-    // From the trim reads, for the log of a failed one.
-    touch_spi_levels busLevels{};
     Pin interrupt{};
     sm8750tlmm::Pin irqPin{};
     IOBufferMemoryDescriptor *firmware = nullptr;
@@ -680,18 +678,17 @@ bool ErhaiTouchHID::download(const uint8_t *image) {
     IOSleep(NT36536_SETTLE_MS);
     const uint64_t dlStartMs = nowMs();
     if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || shouldSleep()) return false;
-    nt36536_trim trim;
-    const bool known = nt36536_read_trim(&spi, &trim, &busLevels);
-    const uint8_t *id = trim.id;
+    nt36536_start start{};
+    while (start.step != NT36536_STARTED)
+        if (const unsigned ms = nt36536_start_step(&spi, image, &start)) IOSleep(ms);
+    const nt36536_trim &trim = start.trim;
+    const uint8_t *id = trim.id, *info = start.reply.bytes;
     IOLog("ErhaiTouch: trim %02x %02x %02x %02x %02x %02x\n", id[0],id[1],id[2],id[3],id[4],id[5]);
-    if (!known) {
+    if (start.failed) {
         IOLog("ErhaiTouch: trim prefix RX %02x %02x; GPIO48..51 high mask=%x low mask=%x output mismatch=%x\n",
-              trim.address_rx, trim.dummy_rx, busLevels.high, busLevels.low, busLevels.mismatched);
-        return false;
+              trim.address_rx, trim.dummy_rx, start.levels.high, start.levels.low, start.levels.mismatched);
+        return readFailed(start.failed, info, start.reply.length);
     }
-    nt36536_reply reply;
-    if (const char *failed = nt36536_load(&spi, image, &reply)) return readFailed(failed, reply.bytes, reply.length);
-    const uint8_t *info = reply.bytes;
     bootFwVer = info[0];
     wide = nt36536_wide_contacts(info);
     IOLog("ErhaiTouch: firmware %02x, %u-bit coordinates (%llu ms)\n",
