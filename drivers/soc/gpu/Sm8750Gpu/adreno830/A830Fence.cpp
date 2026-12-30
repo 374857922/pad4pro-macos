@@ -50,14 +50,6 @@ IOReturn A830Fence::wait(uint32_t seq,uint64_t deadline_abs,A830WaitStats *stats
     return result;
 }
 
-IOReturn A830Fence::ringWaiter(void *cookie,uint32_t seq,uint32_t timeout_us,uint32_t *observed)
-{
-    A830Fence *fence=static_cast<A830Fence *>(cookie);
-    const IOReturn result=fence->waitNs(seq,uint64_t(timeout_us)*1000);
-    if(observed)*observed=fence->completed();
-    return result;
-}
-
 void A830Fence::signal()
 {
     __atomic_fetch_add(&irq_seq_,1u,__ATOMIC_RELAXED);

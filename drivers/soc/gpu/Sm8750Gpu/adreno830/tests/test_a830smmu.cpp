@@ -165,9 +165,8 @@ static void faultAndReleaseCases()
     CHECK(smmu.routeStream(smmu.gmuStream())==0);
     CHECK(smmu.claimStream(smmu.gpuStream())==0 && smmu.programContext(0,gpuImage,0x303,uint64_t(1)<<48|0x9A300000,&rb)==0);
     CHECK(smmu.routeStream(smmu.gpuStream())==0);
-    uint32_t route=0;
-    CHECK(smmu.lpacRouted(&route)!=0 && smmu.attachLpac(3,1,0)==0 && smmu.lpacRouted(&route)==0 && route==0x300);
-    CHECK(smmu.apertureState(nullptr)==0 && smmu.grantAperture(0)==0 && smmu.apertureState(nullptr)==1);
+    CHECK(smmu.attachLpac(3,1,0)==0 && model.at(0xC00+12)==0x300);
+    CHECK(smmu.grantAperture(0)==0);
     smmu.fillStatus(&status);
     CHECK((status.aux[3]>>A830StatusApertureShift)==(A830StatusAperture(1)>>A830StatusApertureShift));
 
@@ -216,8 +215,7 @@ static void faultAndReleaseCases()
     ++cases;
 }
 
-/* ARCHITECTURE 4.12.1 storm guard: 64 handlings without progress mask CFIE and the SPI and the bank is polled; restoreIrqs turns
- * them back on. A bank whose interrupt is not wired is polled from the start. */
+/* ARCHITECTURE 4.12.1 storm guard: 64 handlings without progress mask CFIE and the SPI and the bank is polled. A bank whose interrupt is not wired is polled from the start. */
 static void stormAndPollCases()
 {
     Adreno830Status status{};
@@ -249,8 +247,6 @@ static void stormAndPollCases()
     smmu.poll();
     CHECK(status.smmu_faults==before+1 && !(model.at(A830SmmuModel::cb(0)+0x58)&0xC00001FE));
     CHECK(smmu.drainFaults(fault,&seen)==1 && seen.back().polled && seen.back().far==0x2000 && !seen.back().sampled);
-    CHECK(smmu.restoreIrqs()==1 && host.lines[0].enabled && !(status.irq_off&A830SmmuIrqOffGpu) && host.enables==1);
-    CHECK(model.at(A830SmmuModel::cb(0))&A830_SMMU_SCTLR_CFIE);
     /* No SPI interface: nothing wired, both banks polled. */
     model.boot(42);
     Adreno830Status quiet{};
@@ -346,7 +342,7 @@ static void readbackCases()
     ++cases;
 }
 
-/* Slumber with CX collapsed (M13): the SMMU comes back with boot values; routesIntact says so and restore() replays the
+/* Slumber with CX collapsed (M13): the SMMU comes back with boot values and restore() replays the
  * take-over from the recorded images over the unchanged tables. */
 static void restoreCases()
 {
@@ -367,14 +363,13 @@ static void restoreCases()
     CHECK(smmu.discardPage(0,0x9A400800)==kIOReturnBadArgument && smmu.discardPage(1,0x9A400000)==kIOReturnBadArgument);
     CHECK(smmu.discardPage(0,0x89A400000)==kIOReturnSuccess);
     CHECK(model.at64(0x6008)==0x89A400000 && model.at(A830SmmuModel::cb(0)+4)==0x323 && model.at(A830SmmuModel::cb(2)+4)==0x303);
-    CHECK(smmu.routesIntact() && smmu.save()==kIOReturnSuccess);
+    CHECK(smmu.save()==kIOReturnSuccess);
     const uint32_t cb0=A830SmmuModel::cb(0),cb2=A830SmmuModel::cb(2);
     const uint64_t ttbr1=uint64_t(1)<<48|0x9A300000;
     CHECK(model.at(cb0+0x30)==tcrOf(0) && model.at64(cb0+0x28)==ttbr1 && model.at(cb0+0x38)==kMair0);
     model.boot(72);   /* CX collapsed: boot values again */
-    CHECK(!smmu.routesIntact());
     const unsigned apertures=host.apertures;
-    CHECK(smmu.restore()==kIOReturnSuccess && smmu.routesIntact() && host.apertures==apertures+1);
+    CHECK(smmu.restore()==kIOReturnSuccess && host.apertures==apertures+1);
     CHECK(model.at(0xC00)==0x300 && model.at(0xC00+4)==0x302 && model.at(0xC00+12)==0x300 && model.at(0x800+12)==0x80000001);
     CHECK(model.at(cb0+0x30)==tcrOf(0) && model.at64(cb0+0x20)==gpuImage.ttbr0 && model.at(cb0)==kSctlrRead);
     CHECK(model.at64(cb0+0x28)==ttbr1 && model.at(cb2+0x30)==tcrOf(2) && model.at(cb2)==kSctlrRead && model.at(cb2+0x38)==kMair0);

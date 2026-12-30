@@ -402,18 +402,10 @@ static void testHelpers()
     const Spec s={1,true,{1,0,0},false,false};
     load(s);
     static A830VoteTables t;
-    /* Knobs to inputs: pagani-gpu-speedbin and pagani-gpu-hfi bit0 (bit1 belongs to A830Hfi). */
-    A830VoteInputs in=A830Votes::inputsFor(board,0xDD,7);
-    CHECK(in.speed_bin==0xDD && in.soc_code==7 && in.fused==0 && in.options==0);
-    board.knobs.speedbin=1;board.knobs.hfi=3;
-    in=A830Votes::inputsFor(board,A830VotesNoFuse,0);
-    CHECK(in.fused==1 && in.options==A830VotesLinuxDependency && in.speed_bin==A830VotesNoFuse);
-    board.knobs.speedbin=0;board.knobs.hfi=0;
     CHECK(A830Votes::build(db,board,&t)==kIOReturnSuccess);
     CHECK(A830Votes::ddrKbps(t,11)==18597656 && A830Votes::ddrKbps(t,2)==2136718 && A830Votes::ddrKbps(t,12)==0);
     CHECK(A830Votes::levelAtOrAbove(t,160)==1 && A830Votes::levelAtOrAbove(t,734)==9 && A830Votes::levelAtOrAbove(t,735)==10);
-    CHECK(A830Votes::levelAtOrAbove(t,2000)==0 && A830Votes::levelAtOrBelow(t,607)==7 && A830Votes::levelAtOrBelow(t,100)==0);
-    CHECK(A830Votes::levelAtOrBelow(t,5000)==11);
+    CHECK(A830Votes::levelAtOrAbove(t,2000)==0);
     /* 4.16: no AB -> 0xFFFF0000 | bus; AB -> quantized << 16 | 1 << 8 | bus (KGSL adreno_gmu_bus_ab_quantize). */
     const uint32_t top=18597656;
     CHECK(A830Votes::bwWord(6,false,1000000,top)==0xFFFF0006u && A830Votes::bwWord(0xFF,false,0,top)==0xFFFF00FFu);
@@ -467,7 +459,6 @@ static void testFusedBin()
     /* the 15 GX entries are in the M1 message as KGSL lays them out: hdr, version, type, entry {count, stride}, then {vote, dep, khz} */
     for(unsigned g=0;g<15;++g)CHECK(t.perf[5+3*g]==gx[g] && t.perf[6+3*g]==dep[g] && t.perf[7+3*g]==mhz[g]*1000);
     CHECK(t.acd_levels==11 && t.acd_mask==0x7FF0);
-    CHECK(A830Votes::levelAtOrBelow(t,1100)==14 && A830Votes::levelAtOrBelow(t,1050)==13 && A830Votes::levelAtOrBelow(t,734)==9);
 }
 
 int main()

@@ -168,7 +168,7 @@ static void testReports()
     gRecovery.report(A830FaultNone,0);
     gRecovery.report(A830FaultCount,0);
     CHECK(!gRecovery.pending() && gEnv.wakes==0);
-    adreno830_recovery_report(A830FaultCpHwError,0x200);
+    gRecovery.report(A830FaultCpHwError,0x200);
     CHECK(gRecovery.pending() && gEnv.wakes==1);
     gRecovery.report(A830FaultHang,0x800000);
     CHECK(gRecovery.stats().coalesced==1 && gEnv.wakes==1);
@@ -180,11 +180,6 @@ static void testReports()
     gEnv.now+=61ull*1000000000;
     CHECK(gRecovery.recover(A830FaultHang,0)==kIOReturnSuccess && !gRecovery.pending() && gRecovery.stats().coalesced==2);
     gOps.during=nullptr;
-    /* declareLost: final without an attempt. */
-    boot();
-    gRecovery.declareLost(A830FaultWptrFence,0,kIOReturnTimeout);
-    CHECK(gRecovery.lost() && gOps.count("gmuStart")==0 && gOps.gates.back()==A830GateLost);
-    CHECK(gStatus.lost.back()[2]==A830ReasonTimeout && gStatus.lost.back()[3]==uint32_t(kIOReturnTimeout));
 }
 
 static void testWatchdog()

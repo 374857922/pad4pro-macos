@@ -283,7 +283,6 @@ public:
     /* IFPC (P2, M13): the top half and the snapshot keep GX alive (GMU KEEPALIVE, AHB fence poll 100 x 1 us). */
     void setIfpc(bool on) {__atomic_store_n(&ifpc_,on,__ATOMIC_RELEASE);}
     bool ifpc() const {return __atomic_load_n(&ifpc_,__ATOMIC_ACQUIRE);}
-    void setGxOn(bool on) {__atomic_store_n(&gx_on_,on,__ATOMIC_RELEASE);}
     bool attached() const {return gpu_guard_.attached();}
     bool off() const {return gpu_guard_.off();}   /* 332 turned off (storm) or never attached: fence waits poll */
     uint32_t readback() const {return gpu_guard_.readback();}
@@ -296,8 +295,6 @@ public:
     A830IrqStats stats() const;
     A830IrqGuard &gpuGuard() {return gpu_guard_;}
     A830IrqGuard &cxGuard() {return cx_guard_;}
-    const A830Mmio &gpuMmio() const {return config_.gpu;}
-    const A830Mmio &gmuMmio() const {return config_.gmu;}
     /* The device's interrupt object (set by start(); null before): for the GMU, ring and recovery reporters. */
     static A830Irq *instance();
 };

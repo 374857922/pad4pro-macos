@@ -274,12 +274,11 @@ static void testFullTableAndAcd()
         dcvs.setAcd(true);
         for(unsigned i=0;i<4;++i)step();
         temperature=1100;step();step();
-        uint32_t flags=0;
-        CHECK(adreno830_thermal_state(&flags)==1100 && (flags&A830ThermalEmergency) && !(flags&A830ThermalLimiting));
+        CHECK(dcvs.stats().tempDeci==1100 && dcvs.stats().zone==Sm8750ThermalCritical && !dcvs.stats().limiting);
         CHECK(dcvs.ceiling()==counts[bin] && dcvs.khz(dcvs.level())==bins[bin][counts[bin]-1].khz);
         adreno830_dcvs_set_ceiling(342000);step();
         CHECK(dcvs.khz(dcvs.ceiling())==342000 && dcvs.khz(dcvs.level())==342000);
-        CHECK(adreno830_thermal_state(&flags)==1100 && (flags&A830ThermalLimiting));
+        CHECK(dcvs.stats().tempDeci==1100 && dcvs.stats().limiting);
         adreno830_dcvs_set_ceiling(0);step();
         CHECK(dcvs.ceiling()==counts[bin]);
         temperature=450;

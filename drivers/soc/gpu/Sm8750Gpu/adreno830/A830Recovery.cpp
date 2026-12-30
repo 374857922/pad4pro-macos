@@ -104,24 +104,6 @@ IOReturn A830Recovery::recover(uint8_t cause,uint64_t detail)
     return result;
 }
 
-void A830Recovery::declareLost(uint8_t cause,uint64_t detail,IOReturn result)
-{
-    if(!initialized_)return;
-    power_->lock();
-    if(!lost()) {
-        __atomic_store_n(&running_,true,__ATOMIC_RELEASE);
-        rops_.gate(rops_.context,A830GateRecovering);
-        power_->beginRecovery();
-        capture(cause,detail,&snapshot_);
-        if(snapshot_.gxOn) {wr(A830PowerWinGpu,gpuReg(A8XX_RBBM_INT_0_MASK),0);io_.barrier(io_.context);}
-        if(rops_.snapshot)rops_.snapshot(rops_.context,&snapshot_);
-        loseLocked(cause,A830SRunning,cause,result);
-        adreno830_status_add32(&adreno830_status.faults,1);
-        if(hangClass(cause))adreno830_status_add32(&adreno830_status.hangs,1);
-    }
-    power_->unlock();
-}
-
 /* ---- the recovery --------------------------------------------------------------------------------------------- */
 
 bool A830Recovery::pollGpu(uint32_t dword,uint32_t mask,uint32_t timeoutUs)
@@ -333,11 +315,6 @@ bool A830Recovery::watchdogTick(uint64_t now)
 }
 
 /* ---- C entry points ------------------------------------------------------------------------------------------------ */
-
-extern "C" void adreno830_recovery_report(uint8_t cause,uint64_t detail)
-{
-    if(A830Recovery *recovery=__atomic_load_n(&gRecovery,__ATOMIC_ACQUIRE))recovery->report(cause,detail);
-}
 
 extern "C" bool adreno830_recovery_stats(A830RecoveryStats *out)
 {

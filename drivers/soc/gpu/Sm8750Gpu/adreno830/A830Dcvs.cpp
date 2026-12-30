@@ -50,7 +50,6 @@ IOReturn A830Dcvs::init(const A830DcvsConfig &config,const A830DcvsTable &table,
     level_=config.initialLevel;bus_=config.initialBus;
     floor_=levelAtLeast(config.minMhz*1000u);
     setAcd(config.acd);
-    __atomic_store_n(&published_,0u,__ATOMIC_RELEASE);
     governor_=A830Governor{};
     levelSince_=0;haveSample_=false;lastBusyPermille_=0;khzNs_=0;idle_=false;
     submits_=seenSubmits_=inputEvents_=inputSeen_=0;
@@ -230,7 +229,6 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
         account(now);
     }
     if(recovery_ && recovery_->lost()) {
-        publishThermal(false);
         if(now>=nextStatus_)nextStatus_=now+ms(config_.statusMs);
         return nextStatus_;
     }
@@ -283,7 +281,6 @@ uint64_t A830Dcvs::serviceTick(uint64_t now)
         /* Asleep, or being recovered: no register, no vote. The next GMU start gets the floor or a boost still running (HFI M9;
          * A830PowerState raises it for the submission or the touch that wakes the GPU). */
         haveSample_=false;
-        publishThermal(false);   /* no sensor read while asleep: the CPU governor sees no GPU limit */
         governor_.pause();
         __atomic_store_n(&idle_,true,__ATOMIC_RELEASE);
         const uint8_t level=wanted(now);
@@ -442,26 +439,6 @@ void A830Dcvs::sampleThermal()
     if(thermal_.ever_valid)stats_.tempDeci=thermal_.last_deci;
     stats_.zone=uint8_t(thermal_.zone);
     stats_.limiting=externalCeiling_ && externalCeiling_<knobCeiling_;
-    publishThermal(true);
-}
-
-void A830Dcvs::publishThermal(bool active)
-{
-    uint32_t flags=0;
-    if(active && thermal_.zone!=Sm8750ThermalUnknown) {
-        flags|=A830ThermalValid;
-        if(stats_.limiting)flags|=A830ThermalLimiting;
-        if(thermal_.zone==Sm8750ThermalCritical)flags|=A830ThermalEmergency;
-    }
-    const int32_t deci=thermal_.ever_valid?thermal_.last_deci:0;
-    __atomic_store_n(&published_,uint32_t(uint16_t(int16_t(deci)))|flags<<16,__ATOMIC_RELEASE);
-}
-
-int32_t A830Dcvs::thermalState(uint32_t *flags) const
-{
-    const uint32_t word=__atomic_load_n(&published_,__ATOMIC_ACQUIRE);
-    if(flags)*flags=word>>16;
-    return int16_t(uint16_t(word));
 }
 
 void A830Dcvs::periodic(uint64_t now)
@@ -547,17 +524,4 @@ extern "C" void adreno830_dcvs_set_ceiling(uint32_t khz)
 {
     if(__atomic_exchange_n(&gExternalCeilingKhz,khz,__ATOMIC_ACQ_REL)==khz)return;
     if(A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE))dcvs->noteCeiling();
-}
-
-/* PaganiArmCpu's governor (pagani-cpufreq=2) reads these from its own thread every 20 ms; ArmCpu.cpp has weak defaults. */
-extern "C" int32_t adreno830_thermal_state(uint32_t *flags)
-{
-    if(A830Dcvs *dcvs=__atomic_load_n(&gDcvs,__ATOMIC_ACQUIRE))return dcvs->thermalState(flags);
-    if(flags)*flags=0;
-    return 0;
-}
-
-extern "C" uint32_t adreno830_cpu_hint(void)
-{
-    return uint32_t(__atomic_load_n(&adreno830_status.submits,__ATOMIC_RELAXED));
 }

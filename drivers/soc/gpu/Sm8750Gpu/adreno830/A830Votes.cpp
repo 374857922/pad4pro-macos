@@ -160,11 +160,6 @@ uint32_t optionsOf(const Adreno830Board &board)
 }
 }
 
-A830VoteInputs A830Votes::inputsFor(const Adreno830Board &board,uint32_t speedBin,uint32_t socCode)
-{
-    return {speedBin,socCode,board.knobs.speedbin?1u:0u,optionsOf(board)};
-}
-
 /* ---- the pieces ---------------------------------------------------------------------------------------------------- */
 
 const Sm8750RpmhArc &A830Votes::gxSecondary(const Sm8750RpmhResources &res)
@@ -229,14 +224,6 @@ uint8_t A830Votes::levelAtOrAbove(const A830VoteTables &tables,uint32_t mhz)
     for(unsigned g=1;g<=tables.levels;++g)
         if(tables.level[g-1].khz>=uint64_t(mhz)*1000)return uint8_t(g);
     return 0;
-}
-
-uint8_t A830Votes::levelAtOrBelow(const A830VoteTables &tables,uint32_t mhz)
-{
-    uint8_t found=0;
-    for(unsigned g=1;g<=tables.levels;++g)
-        if(tables.level[g-1].khz<=uint64_t(mhz)*1000)found=uint8_t(g);
-    return found;
 }
 
 uint64_t A830Votes::statusAux(const Sm8750RpmhResources &res,uint64_t aux[6])

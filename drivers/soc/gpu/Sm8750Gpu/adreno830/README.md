@@ -47,7 +47,7 @@ frames the display waits for need, no more; `machdep.sm8750_gpu_busy` shows the 
 The stages follow ARCHITECTURE (Linux/KGSL defaults): 332 is the one hard interrupt of S8, OOB_GPU is cleared at the end of S7,
 and the GMU gets the whole fuse-selected level table. The DCVS ceiling is the table top unless ACD did not come up (then the
 fastest level without an ACD value); Sm8750Thermal and the power profile lower it through the ceiling slots. The GPU sensors are
-reported only (`adreno830_thermal_state()`). `pagani-gpu-irq=1` makes fence waits wake on 332; a refused attach or a fence
+reported only. `pagani-gpu-irq=1` makes fence waits wake on 332; a refused attach or a fence
 interrupt that never arrives falls back to polled fences for the boot, never an S8 failure (the RUN row then ends with `i0`).
 
 `pagani-gpu-hwsched` is reserved for the GMU hardware scheduler, the proven fallback if the ring buffer fails after

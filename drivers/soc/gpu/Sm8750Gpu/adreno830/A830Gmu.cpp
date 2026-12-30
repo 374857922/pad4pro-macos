@@ -21,17 +21,14 @@ static_assert(cxReg(A8XX_CX_MISC_AO_COUNTER_LO)==0x200 && cxReg(A8XX_CX_MISC_GFX
 
 /* GMU facts from A830Regs.h (section 21 and the GDSC bits of section 9):
  *   GxPowerDownComplete   GX CFG_GDSCR (0x3D68028) bit15 POWER_DOWN_COMPLETE, polled by force-off step 6 (ARCHITECTURE 4.7.9)
- *   LegacyInitDone        CM3_FW_INIT_RESULT of a core <= 0x20010004 (Linux a6xx_gmu_start: 0xBABEFACE)
  *   StatusLevelReadback   armcpu_spi_attach read back of a level SPI, Group1, enabled, priority 0xA0 (ARCHITECTURE 4.12.1),
  *   StatusLevelMask       compared under 0xFF07 */
 enum : uint32_t {
     GxPowerDownComplete=SM8750_GDSC_CFG_POWER_DOWN_COMPLETE,
-    LegacyInitDone=A830_GMU_LEGACY_INIT_DONE,
     StatusLevelReadback=A830_SPI_LEVEL_READBACK,
     StatusLevelMask=A830_SPI_READBACK_MASK,
     TimerSkewSamples=A830CxTimerSamples,
     EventStorm=1u<<0,
-    FenceRetries=A830_WPTR_FENCE_RETRIES,
 };
 
 uint64_t physOf(unsigned window,uint32_t offset)
@@ -106,21 +103,6 @@ bool A830GmuDwordWindow(uint32_t dword,unsigned *window,uint32_t *offset)
     if(A830_GMU_REG_IN_WINDOW(dword)) {*window=A830GmuWindowGmu;*offset=gmuReg(dword);return true;}
     return false;
 }
-int A830GmuReadDword(const A830GmuIo &io,uint32_t dword,uint32_t *value)
-{
-    unsigned window=0;uint32_t offset=0;
-    if(!value)return 1;
-    *value=0;
-    if(!io.read32 || !A830GmuDwordWindow(dword,&window,&offset))return 1;
-    return io.read32(io.cookie,window,offset,value);
-}
-int A830GmuWriteDword(const A830GmuIo &io,uint32_t dword,uint32_t value)
-{
-    unsigned window=0;uint32_t offset=0;
-    if(!io.write32 || !A830GmuDwordWindow(dword,&window,&offset))return 1;
-    return io.write32(io.cookie,window,offset,value);
-}
-
 /* --- CX timer (ARCHITECTURE 4.4.2) --------------------------------------------------------------------------------- */
 
 IOReturn a830CxTimerSeed(A830CxMisc &cx)
@@ -185,17 +167,6 @@ void A830GmuDefaultConfig(A830GmuConfig *config)
     config->gmu_irq=337;
     config->log_bytes=A830_GMU_LOG_BYTES;
     config->cx_busy_mask=A830_GMU_CX_BUSY_KGSL;
-}
-
-bool A830GmuInitDone(uint32_t core,uint32_t value)
-{
-    if(core<=A830_GMU_CORE_NEW_INIT_AFTER)return value==LegacyInitDone;
-    return (value&A830_GMU_FW_INIT_MASK)==A830_GMU_FW_INIT_READY;
-}
-
-uint32_t A830GmuHfiInitUs()
-{
-    return A830_T_HFI_INIT_US;
 }
 
 int A830GmuGxVote(void *opaque,int on)
@@ -365,14 +336,12 @@ IOReturn A830Gmu::coldBoot(uint32_t *init_result)
         if(A830GmuFirmware::checkItcm(*firmware_,io_,report_.itcm)!=kIOReturnSuccess)warn(A830GmuWarnItcm);
     }
 
-    /* B5: version words (record only). The core version picks the B7 criterion: the image's own word when it has one (B4
-     * wrote exactly that word into the DTCM, and a pinned image cannot change), else the word read back. */
+    /* B5: version words (record only). */
     (void)rd(A830GmuWindowGmu,gmuReg(A8XX_GMU_DTCM_CORE_FW_VERSION),&report_.core);
     (void)rd(A830GmuWindowGmu,gmuReg(A8XX_GMU_DTCM_PWR_FW_VERSION),&report_.pwr);
     (void)rd(A830GmuWindowGmu,gmuReg(A8XX_GMU_DTCM_HFI_VERSION),&report_.hfi);
     if(((firmware_->versions&1) && report_.core!=firmware_->core) || ((firmware_->versions&2) && report_.pwr!=firmware_->pwr) ||
         ((firmware_->versions&4) && report_.hfi!=firmware_->hfi))warn(A830GmuWarnVersion);
-    const uint32_t core=(firmware_->versions&1)?firmware_->core:report_.core;
 
     /* The HFI queues are reset while CM3 is still held in reset (ARCHITECTURE 4.7.5). */
     if(hooks_.reset_queues && hooks_.reset_queues(hooks_.cookie))
@@ -426,7 +395,6 @@ IOReturn A830Gmu::coldBoot(uint32_t *init_result)
     if(!wr(A830GmuWindowGmu,sysreset,A830_GMU_CM3_SYSRESET_RELEASE))return access(A830GmuStepB7,A830GmuWindowGmu,sysreset,0);
     barrier();
     const uint32_t init_reg=gmuReg(A8XX_GMUCX_CM3_FW_INIT_RESULT);
-    const bool legacy=core<=A830_GMU_CORE_NEW_INIT_AFTER;
     const uint64_t begin=os_.now_us(os_.cookie);
     for(;;) {
         uint32_t value=0;
@@ -436,8 +404,8 @@ IOReturn A830Gmu::coldBoot(uint32_t *init_result)
         report_.init_us=spent>UINT32_MAX?UINT32_MAX:uint32_t(spent);
         if(init_result)*init_result=value;
         if(!read)return access(A830GmuStepB7,A830GmuWindowGmu,init_reg,value);
-        if(A830GmuInitDone(core,value))break;
-        if(!legacy && (value&A830_GMU_FW_INIT_NMI_MASK))
+        if((value&A830_GMU_FW_INIT_MASK)==A830_GMU_FW_INIT_READY)break;
+        if(value&A830_GMU_FW_INIT_NMI_MASK)
             return fail(A830GmuStepB7,A830ReasonGmuNmi,A830_GMU_PHYS+init_reg,value,A830_GMU_FW_INIT_READY,kIOReturnIOError);
         uint32_t info=0,ao=0;uint16_t reason=0;
         if(checkFatal(&info,&ao,&reason)) {
@@ -445,8 +413,7 @@ IOReturn A830Gmu::coldBoot(uint32_t *init_result)
             return fail(A830GmuStepB7,reason,A830_GMU_PHYS+(cm3?info_reg:ao_reg),cm3?info:ao,0,kIOReturnIOError);
         }
         if(spent>=A830_T_FW_INIT_US)
-            return fail(A830GmuStepB7,A830ReasonTimeout,A830_GMU_PHYS+init_reg,value,legacy?LegacyInitDone:A830_GMU_FW_INIT_READY,
-                        kIOReturnTimeout);
+            return fail(A830GmuStepB7,A830ReasonTimeout,A830_GMU_PHYS+init_reg,value,A830_GMU_FW_INIT_READY,kIOReturnTimeout);
         os_.sleep_us(os_.cookie,A830_POLL_STEP_US);
     }
 
@@ -825,51 +792,6 @@ IOReturn A830Gmu::slumber(const A830GmuSlumberOps &ops)
     booted_=false;
     ++report_.slumbers;
     return kIOReturnSuccess;
-}
-
-/* --- IFPC helpers (ARCHITECTURE 4.17 P2, 4.13.2) ------------------------------------------------------------------- */
-
-IOReturn A830Gmu::keepalive(bool on)
-{
-    if(!bound_)return kIOReturnNotReady;
-    if(!wr(A830GmuWindowGmu,gmuReg(A8XX_GMUCX_PWR_COL_KEEPALIVE),on?1u:0u))return kIOReturnIOError;
-    barrier();
-    return kIOReturnSuccess;
-}
-
-IOReturn A830Gmu::waitFenceAllow(uint32_t polls)
-{
-    if(!bound_)return kIOReturnNotReady;
-    const uint32_t control=gmuReg(A8XX_GMUAO_AHB_FENCE_CTRL);
-    for(uint32_t i=0;i<polls;++i) {
-        uint32_t value=0;
-        if(!rd(A830GmuWindowGmu,control,&value))return kIOReturnIOError;
-        if(value==A830_AHB_FENCE_CTRL_ALLOW)return kIOReturnSuccess;
-        os_.delay_us(os_.cookie,1);
-    }
-    return kIOReturnTimeout;
-}
-
-IOReturn A830Gmu::fencedWrite(unsigned window,uint32_t offset,uint32_t value,uint32_t *retries)
-{
-    if(retries)*retries=0;
-    if(!bound_)return kIOReturnNotReady;
-    const uint32_t status=gmuReg(A8XX_GMUAO_AHB_FENCE_STATUS);
-    for(uint32_t attempt=0;attempt<FenceRetries;++attempt) {
-        if(!wr(window,offset,value))return kIOReturnIOError;
-        barrier();
-        uint32_t dropped=0;
-        if(!rd(A830GmuWindowGmu,status,&dropped))return kIOReturnIOError;
-        if(!(dropped&A830_AHB_FENCE_STATUS_WRITEDROPPED0)) {
-            if(retries)*retries=attempt;
-            report_.fenced_retries+=attempt;
-            return kIOReturnSuccess;
-        }
-        os_.delay_us(os_.cookie,A830_WPTR_FENCE_RETRY_US);
-    }
-    if(retries)*retries=FenceRetries;
-    report_.fenced_retries+=FenceRetries;
-    return kIOReturnTimeout;
 }
 
 /* --- interrupts (ARCHITECTURE 4.12) --------------------------------------------------------------------------------- */

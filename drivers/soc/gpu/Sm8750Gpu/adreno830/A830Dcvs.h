@@ -13,7 +13,7 @@
  * Boost: input holds at least touchBoostKhz until touchHoldMs after the last event.
  * Ceiling: the selected table's top; without ACD the fastest level that needs none (setAcd). Below it the external one
  *   (adreno830_dcvs_set_ceiling: Sm8750Thermal and the power profile). This driver decides nothing from a temperature: it reads the GPU's
- *   sensors for the status rows and adreno830_thermal_state().
+ *   sensors for the status rows only.
  * Votes: GX_BW_PERF_VOTE {1, level, bus | 0xFFFF0000} when the level changes. An error answer is counted and logged and the level kept
  *   (Linux a6xx_gmu_set_freq); the next window votes again. No answer at all is a GMU failure and goes to the recovery (A830FaultHfi).
  *   While the GMU sleeps the target is recorded (A830PowerState::setTarget) and sent as HFI M9 at the next start.
@@ -106,8 +106,6 @@ public:
     uint8_t knobCeiling() const {return knobCeiling_;}   /* the ACD-off ceiling */
     const A830DcvsStats &stats() const {return stats_;}
     const Sm8750Thermal &thermal() const {return thermal_;}
-    /* adreno830_thermal_state(): lock-free, any thread. */
-    int32_t thermalState(uint32_t *flags) const;
 
 private:
     /* Returns false when there is no earlier sample to measure from. */
@@ -117,8 +115,7 @@ private:
     void vote(uint64_t now,uint8_t level,uint8_t bus,uint32_t busyPermille);
     uint8_t fixedLevel() const;
     void updateWakeTargets();
-    void sampleThermal();   /* the GPU sensors for the status rows and adreno830_thermal_state() */
-    void publishThermal(bool active);   /* the word adreno830_thermal_state() reads */
+    void sampleThermal();   /* the GPU sensors for the status rows */
     void sampleInput(uint64_t now);
     void periodic(uint64_t now);
     uint64_t readBusy();
@@ -143,7 +140,6 @@ private:
     /* a vote the GMU refused: not sent again before the next window's decision */
     uint8_t refusedLevel_=0,refusedBus_=0;
     uint32_t refusedWindow_=0;
-    uint32_t published_=0;                    /* adreno830_thermal_state: deci-C (int16) | A830Thermal* flags << 16 */
     /* the running window */
     uint64_t lastTicks_=0,lastSample_=0;
     uint64_t khzNs_=0;                  /* the clock voted, over the window's time */
@@ -191,17 +187,6 @@ void adreno830_dcvs_park_if_above(uint32_t requiredKhz);
  * (pagani-screenoff bit 1, A830PowerConfig::screenSlumber) and nothing else. While the rule is on and the display off, input neither
  * boosts the GPU nor pre-wakes it. */
 extern volatile uint32_t pagani_screen_state;
-/* For PaganiArmCpu's governor (pagani-cpufreq=2; ArmCpu.cpp carries weak defaults returning 0), lock-free, any thread:
- *  - adreno830_thermal_state: the hottest GPU sensor of the last DCVS window in deci-degrees C (0 before a usable reading)
- *    and, in *flags (may be null), A830ThermalValid (a usable reading), A830ThermalLimiting (an external ceiling, the thermal
- *    control's or the power profile's, holds the GPU below its knob ceiling), A830ThermalEmergency (the sensor zone is critical:
- *    105 C until below 100 C; reported only, the decision is the thermal control's). While the GPU sleeps, is being recovered
- *    or is lost, the flags are 0 and the last temperature stays.
- *  - adreno830_cpu_hint: a free-running count of the times the GPU got jobs (adreno830_status.submits); a change means GPU
- *    work, and the CPU governor then keeps a mid level for 100 ms. */
-enum : uint32_t {A830ThermalValid=1u<<0,A830ThermalLimiting=1u<<1,A830ThermalEmergency=1u<<2};
-int32_t adreno830_thermal_state(uint32_t *flags);
-uint32_t adreno830_cpu_hint(void);
 }
 
 #endif

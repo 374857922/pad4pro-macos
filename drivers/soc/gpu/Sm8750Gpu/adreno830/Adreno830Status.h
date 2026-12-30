@@ -59,7 +59,7 @@ static inline uint64_t A830StatusTcs(uint32_t slot,uint32_t status,uint32_t cmd0
  * aux[3] S2CR of the GPU slot | (slots gpu | lpac << 8 | gmu << 16) << 32 | the CP_SMMU_APERTURE outcome (A830StatusAperture,
  * bits 56-58) (A830Smmu::fillStatus), aux[4] CB0 SCTLR | ACTLR << 32, aux[5] CB2 SCTLR | ACTLR << 32. The FSRs shown are
  * sticky[A830StickyCb0Fsr/Cb2Fsr], the faults smmu_faults. The ACR row ends with " AP<state>" once fillStatus recorded the
- * aperture (0 not run yet, 1 granted, 2 refused: A830Smmu::apertureState, M14 P0). */
+ * aperture (0 not run yet, 1 granted, 2 refused). */
 enum : unsigned {A830StatusApertureShift=56};
 static inline uint64_t A830StatusAperture(uint32_t state)
 {
@@ -150,7 +150,6 @@ void boot_progress_gpu_event(const char *text);
 
 /* Overlay mode = pagani-gpu-status: 0 never hand rows over, 1 row 0 only, 2 row 0 plus the diagnostic page. */
 void adreno830_status_mode(unsigned mode);
-unsigned adreno830_status_current_mode(void);
 /* Back to Idle with zeroed fields (kept: magic, version, bytes, the mode, seq); the start of a boot. */
 void adreno830_status_reset(void);
 void adreno830_status_begin(uint8_t stage);
