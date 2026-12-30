@@ -318,7 +318,9 @@ static void number(const char *key, uint64_t value, unsigned bits = 32) {
 static void clearMeasurements();
 static void connector(uint64_t now);
 static Facts facts(uint64_t now);
+static void keepAwake(bool want);
 static void reset(uint32_t epoch, uint32_t pd, bool ready) {
+    if (!ready) keepAwake(false);   // charge() ends it otherwise, and does not run without the service
     // A new charger service generation cleared the firmware's own state; a
     // rebuilt channel only lost the replies in flight.
     if (pd != session.pd) session.model.firmwareReset();
@@ -1090,7 +1092,7 @@ static void worker(void *, wait_result_t) {
         IOLockUnlock(runtime.lock);
         if (woke) erhaipower::wake();
         // A charger plugged in asleep woke the tablet, maybe with its cover closed: no sleep before charge() has decided about it.
-        if (plugged) keepAwake(true);
+        if (plugged && ready) keepAwake(true);
         if (dropped) number("DroppedMessages", dropped);
     }
 }
