@@ -719,6 +719,7 @@ constexpr uint32_t kScanReadersMax = 8;
 struct ScanReader {
   uint64_t thread = 0;
   uint32_t cursor = 0;            // the next SCAN_RESULT; 0: not in the middle of the list, the slot is free
+  bool waitedFor = false;         // an association tick left the list to this thread already
 };
 
 // The interface's apple80211 state (one per interface; the kext keeps it under its lock). No pointer in it: the kext keeps it in
@@ -1124,7 +1125,7 @@ inline ScanReader &scanReader(State &s)
     if (!r.cursor && !slot) slot = &r;
   }
   if (!slot) slot = &s.scanReaders[0];
-  *slot = {s.thread, 0};
+  *slot = {s.thread};
   return *slot;
 }
 
@@ -1606,8 +1607,7 @@ struct ScanEnds {
   uint32_t radioAsked = 0, radioDone = 0;  // the last serial asked of the radio, the last one whose end went out
   uint32_t listSeen = 0;                   // the published lists counted at the last look
   bool listKnown = false;
-  bool pendingList = false;
-  bool waited = false;                     // the last look left the list to a reader
+  bool pendingList = false;                // a list was published that no thread has been given yet
 
   bool refreshBeforeRead(const State &s) const
   {
@@ -1615,14 +1615,21 @@ struct ScanEnds {
   }
 };
 
-// Each association tick: whether the list may be replaced and the ends of its scans go out now. A thread in the middle of the
-// list has until the next tick, a quarter of a second for what takes milliseconds; one that is still there left it unread.
-inline bool scanListFree(ScanEnds &e, State &s)
+// An association tick that wants to replace the list: whether it may. A thread in the middle of the list has until the next
+// such tick, a quarter of a second for what takes milliseconds; one that is still there then left it unread.
+inline bool scanListFree(State &s)
 {
-  e.waited = !e.waited && scanListHeld(s);
-  if (e.waited) return false;
-  forgetScanReaders(s);
-  return true;
+  bool free = true;
+  for (ScanReader &r : s.scanReaders) {
+    if (!r.cursor) continue;
+    if (r.waitedFor) {
+      r = {};
+    } else {
+      r.waitedFor = true;
+      free = false;
+    }
+  }
+  return free;
 }
 
 inline ScanEndKind scanEndKind(uint32_t scanType, bool radioAsked)
@@ -1639,13 +1646,15 @@ inline void scanEndOwed(ScanEnds &e, ScanEndKind kind, uint32_t serial)
   e.radioAsked = serial;
 }
 
-// The radio's last ended ask (`done`): the number of the radio's scans whose ends are due now (each ask's serial is one more
-// than the one before; a serial at or before the last one posted is nothing new).
-inline uint32_t scanEndsFromRadio(ScanEnds &e, uint32_t done)
+// Each association tick, with the radio's last ended ask (`done`): the number of the radio's scans whose ends go out now (each
+// ask's serial is one more than the one before; a serial at or before the last one posted is nothing new). The list is replaced
+// with them, so they wait for the threads in the middle of it; a published list waits the same way for its next reader.
+inline uint32_t scanEndsFromRadio(ScanEnds &e, State &s, uint32_t done)
 {
   const uint32_t ahead = e.radioAsked - e.radioDone;   // asks owed
   const uint32_t moved = done - e.radioDone;
-  if (!moved || moved > ahead) return 0;
+  const bool due = moved && moved <= ahead;
+  if ((!due && !e.pendingList) || !scanListFree(s) || !due) return 0;
   e.radioDone = done;
   return moved;
 }

@@ -1581,7 +1581,7 @@ static void testLiveScans()
     void tick(const Radio &r)
     {
       cache += scanListChanged(ends, r.published) ? 1 : 0;
-      posted += scanListFree(ends, st) ? scanEndsFromRadio(ends, r.asks.answered) : 0;
+      posted += scanEndsFromRadio(ends, st, r.asks.answered);
     }
   };
   {   // a live scan for every network (type 1, no name) is a scan on the air; its SCAN_DONE only once that scan ended

@@ -1093,27 +1093,28 @@ int main()
     // owes nothing, a live one its SCAN_DONE when the radio's ask ended, or at once when the radio could not take it.
     {
       ScanEnds e;
+      State st;   // no thread in its list
       CHECK(scanEndKind(kScanTypeCached, false) == kScanEndHeld && scanEndKind(kScanTypeCached, true) == kScanEndHeld &&
             scanEndKind(1, true) == kScanEndRadio && scanEndKind(0xffffffffu, true) == kScanEndRadio &&
             scanEndKind(1, false) == kScanEndNow);   // a live scan the radio could not take: its end at once
       scanEndOwed(e, kScanEndHeld, 0);
       scanEndOwed(e, kScanEndNow, 0);
-      CHECK(e.radioAsked == 0 && e.radioDone == 0 && scanEndsFromRadio(e, 0) == 0);   // nothing owed, no timer
+      CHECK(e.radioAsked == 0 && e.radioDone == 0 && scanEndsFromRadio(e, st, 0) == 0);   // nothing owed, no timer
       // the radio's serials run on from earlier asks (another front end before this one): asked 41, nothing ended yet
       scanEndOwed(e, kScanEndRadio, 41);
-      CHECK(scanEndsFromRadio(e, 40) == 0);   // the radio says 40 ended: an ask before this one, nothing owed
-      CHECK(scanEndsFromRadio(e, 41) == 1);   // its probes ran: one end, once
-      CHECK(scanEndsFromRadio(e, 41) == 0);
+      CHECK(scanEndsFromRadio(e, st, 40) == 0);   // the radio says 40 ended: an ask before this one, nothing owed
+      CHECK(scanEndsFromRadio(e, st, 41) == 1);   // its probes ran: one end, once
+      CHECK(scanEndsFromRadio(e, st, 41) == 0);
       // two asks, the first replaced before the radio took it: both end when the second does
       scanEndOwed(e, kScanEndRadio, 42);
       scanEndOwed(e, kScanEndRadio, 43);
-      CHECK(scanEndsFromRadio(e, 41) == 0 && scanEndsFromRadio(e, 43) == 2 && scanEndsFromRadio(e, 44) == 0);
+      CHECK(scanEndsFromRadio(e, st, 41) == 0 && scanEndsFromRadio(e, st, 43) == 2 && scanEndsFromRadio(e, st, 44) == 0);
       // one at a time: the first ended, the second not yet
       scanEndOwed(e, kScanEndRadio, 44);
       scanEndOwed(e, kScanEndRadio, 45);
-      CHECK(scanEndsFromRadio(e, 44) == 1 && scanEndsFromRadio(e, 45) == 1);
+      CHECK(scanEndsFromRadio(e, st, 44) == 1 && scanEndsFromRadio(e, st, 45) == 1);
       // a serial past every ask (none of ours) moves nothing
-      CHECK(scanEndsFromRadio(e, 50) == 0 && e.radioDone == 45);
+      CHECK(scanEndsFromRadio(e, st, 50) == 0 && e.radioDone == 45);
       // SCAN_CACHE_UPDATED: only when a list was published since the last look (the first look counts, posts nothing)
       CHECK(!scanListChanged(e, 7) && !scanListChanged(e, 7) && scanListChanged(e, 8) && !scanListChanged(e, 8));
       CHECK(scanListChanged(e, 11) && !scanListChanged(e, 11));   // several lists between two looks: one event
@@ -1139,7 +1140,7 @@ int main()
       }
       CHECK(!bg.ask(false, kScanResult, kScanResultBytes27).error);
       std::memcpy(&current, bg.at(0), sizeof current);
-      CHECK(current.rssi == -33 && current.bssid[5] == 3 && scanEndsFromRadio(ends, 1) == 0);
+      CHECK(current.rssi == -33 && current.bssid[5] == 3 && scanEndsFromRadio(ends, bg.st, 1) == 0);
       CHECK(!bg.ask(true, kScanCacheClear, 0, false).error);
       CHECK(scanListChanged(ends, 5) && !ends.refreshBeforeRead(bg.st));
       CHECK(bg.ask(false, kScanResult, kScanResultBytes27).error == kErrEndOfResults);
@@ -1228,13 +1229,19 @@ int main()
     CHECK(read(kA) == 2 && read(kB) == 1 && read(kA) == 3 && read(kA) == -kErrEndOfResults);
     CHECK(scanListHeld(r.st) && read(kB) == 2 && read(kB) == 3 && read(kB) == -kErrEndOfResults && !scanListHeld(r.st));
 
-    // The ends of the radio's scans wait one tick for a reader; one that left in the middle holds the list no longer.
+    // A scan's end waits one tick for each thread it finds in the middle: A is through at the second, B only began.
     ScanEnds ends;
+    const auto tick = [&](uint32_t done) { return scanEndsFromRadio(ends, r.st, done); };
+    scanEndOwed(ends, kScanEndRadio, 1);
+    CHECK(read(kA) == 1 && tick(0) == 0 && tick(0) == 0 && tick(1) == 0);
+    CHECK(read(kA) == 2 && read(kA) == 3 && read(kA) == -kErrEndOfResults && read(kB) == 1 && read(kB) == 2);
+    CHECK(tick(1) == 0 && read(kB) == 3 && read(kB) == -kErrEndOfResults && tick(1) == 1);
+    // One that stopped half way holds up neither the end nor a published list; with nothing to replace the list, no place moves.
+    scanEndOwed(ends, kScanEndRadio, 2);
+    CHECK(read(kA) == 1 && tick(2) == 0 && tick(2) == 1 && !scanListHeld(r.st));
+    CHECK(read(kA) == 1 && tick(2) == 0 && tick(2) == 0 && read(kA) == 2);
     ends.pendingList = true;
-    CHECK(read(kA) == 1 && !ends.refreshBeforeRead(r.st) && !scanListFree(ends, r.st) && read(kA) == 2);
-    CHECK(scanListFree(ends, r.st) && ends.refreshBeforeRead(r.st) && scanListFree(ends, r.st) && read(kA) == 1);
-    CHECK(!scanListFree(ends, r.st) && read(kA) == 2 && read(kA) == 3 && read(kA) == -kErrEndOfResults);
-    CHECK(scanListFree(ends, r.st));
+    CHECK(!ends.refreshBeforeRead(r.st) && tick(2) == 0 && scanListHeld(r.st) && tick(2) == 0 && ends.refreshBeforeRead(r.st));
 
     // A record that could not be copied out is no place in the list; with the radio off there is none.
     r.st.thread = kA;

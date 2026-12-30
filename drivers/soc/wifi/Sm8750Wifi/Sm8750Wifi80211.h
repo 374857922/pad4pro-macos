@@ -1082,7 +1082,7 @@ void Sm8750Wifi80211::radioScanEnds()
   const uint32_t done = sm8750_wifi_scan_done(&result, &published);
   IOLockLock(fLock);
   const bool changed = scanListChanged(fScanEnds, published);
-  uint32_t due = scanListFree(fScanEnds, *fState) ? scanEndsFromRadio(fScanEnds, done) : 0;
+  uint32_t due = scanEndsFromRadio(fScanEnds, *fState, done);
   const uint64_t askedAt = fRadioAskAt;
   if (due) refreshScanLocked();
   const bool power = fState->power;
