@@ -568,9 +568,13 @@ void counts() {
     }
 }
 bool deliverKey(const uint8_t *data,unsigned length) {
-    sm8750_cpu_input_boost();
-    sm8750_gpu_input_boost();
-    sm8750_display_input();
+    // Letting go of a key changes nothing on screen, but for a modifier: Cmd-Tab switches when Cmd comes up.
+    static constexpr uint8_t none[8]{};
+    if (__builtin_memcmp(data + 1, none, length - 1) || (data[0] == 5 && devices[0]->delivered.keys[1])) {
+        sm8750_cpu_input_boost();
+        sm8750_gpu_input_boost();
+        sm8750_display_input();
+    }
     auto *r=IOBufferMemoryDescriptor::withBytes(data,length,kIODirectionNone);
     bool sent=r && devices[0]->handleReport(r)==kIOReturnSuccess;
     if(sent) ++session.reports;
