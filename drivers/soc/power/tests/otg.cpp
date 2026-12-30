@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The firmware's VBUS commands (OtgSource.h) against its answers.
-#include "OtgSource.h"
+// The firmware's VBUS commands (OtgSource.h) against its answers, and the log line of a change of the port's power (PortRole.h).
+#include <stdio.h>
+#include <string.h>
+#include "PortRole.h"
 #undef NDEBUG
 #include <assert.h>
-#include <stdio.h>
 #include <initializer_list>
 #include <vector>
 using namespace erhaipower;
@@ -108,5 +109,41 @@ int main()
     Port none; none.o.boostMa = 0;                // a board whose port is no source
     none.settle(); none.o.notified(kOn, none.now); none.settle();
     assert(none.is({}));
-    puts("otg: commands written out at once and in order, pumps, refusals, VBUS as read, resets");
+    PortRole role;                                // a dock takes its charger away
+    OtgSource o;
+    char line[256];
+    constexpr uint32_t kDock = 2u << 29 | 1u << 19 | 3u << 16;   // a UFP partner, connected, PD
+    PbmState b;
+    pagani_bm_init(&b);
+    auto read = [&](bool sink, uint64_t now) {
+        return role.read(true, sink, true, kDock | 1u << 12, o, now, line, sizeof line);
+    };
+    // As pump() sends a write and the firmware answers it.
+    auto write = [&](uint32_t opcode, uint32_t property, uint32_t value, uint32_t tag, uint64_t now) {
+        uint8_t bytes[PBM_REQUEST_BYTES];
+        assert(!pagani_bm_set(&b, opcode, property, value, tag) && pagani_bm_next(&b, bytes) && b.set_in_flight);
+        role.sent(b.flight, now);
+        memset(bytes + 20, 0, 4);                 // the result
+        assert(pagani_bm_receive(&b, bytes, sizeof bytes) == PbmSetDone && !b.last_set_result);
+    };
+    o.boostMa = 1250; o.owed = 0;
+    b.layout = PbmLayoutOplus;
+    assert(read(true, 1000));
+    assert(!strcmp(line, "we sink, PD, before not read yet; partner type 2, UCSI change 0x1000"));
+    assert(!read(true, 61000));                   // read again, nothing changed
+    write(PBM_OP_BATTERY_SET, PbmPropOplusChargeEnable, 0, ChgEn + 1, 61500);
+    o.notified(kOn, 61900);                       // the firmware wants VBUS and gets it before UCSI has the change
+    for (uint64_t now = 61910; OtgSource::Step s = o.due(true, now); now += 10) {
+        write(PBM_OP_USB_SET, OtgSource::property(s), o.value(s), OtgSource::kTag, now);
+        o.sent(s, now); o.answered(0, now);
+    }
+    assert(o.logged == 2 && read(false, 62100));
+    assert(!strcmp(line, "we source, PD, before we sink, PD; partner type 2, UCSI change 0x1000; the firmware's 0x50 200 ms ago; "
+                         "our charge write 0x31, 24 = 0 600 ms ago"));
+    assert(role.read(false, true, true, 0, o, 70000, line, sizeof line) && role.way == PortRole::Nothing && !role.pd);
+    role.write = {PBM_OP_BATTERY_SET, UINT32_MAX, UINT32_MAX, 0}; role.wroteAt = 1;
+    o.commandAt = 0;
+    role.way = PortRole::Unknown;
+    assert(role.read(false, false, false, UINT32_MAX, o, UINT64_MAX, line, sizeof line) && strlen(line) < 230);
+    puts("otg: commands written out at once and in order, pumps, refusals, VBUS as read, resets; the port's changes with what came before");
 }

@@ -735,8 +735,8 @@ run = "python3 drivers/soc/power/compile.py --header boards/erhai/board.toml $OU
 
 [[test]]
 name = "power-otg-source"
-paths = ["drivers/soc/power/OtgSource.h", "drivers/soc/power/ChargeLevers.h", "drivers/soc/power/protocol/BatteryBattmgr.h", "drivers/soc/power/tests/otg.cpp"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/otg.cpp -o $OUT/t && $OUT/t"
+paths = ["drivers/soc/power/OtgSource.h", "drivers/soc/power/PortRole.h", "drivers/soc/power/ChargeLevers.h", "drivers/soc/power/protocol/", "drivers/soc/power/tests/otg.cpp"]
+run = "cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -c drivers/soc/power/protocol/BatteryBattmgr.c -o $OUT/b.o && c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/power -Idrivers/soc/power/protocol drivers/soc/power/tests/otg.cpp $OUT/b.o -o $OUT/t && $OUT/t"
 
 [[test]]
 name = "power-controls"

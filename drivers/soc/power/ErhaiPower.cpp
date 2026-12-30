@@ -7,7 +7,7 @@
 #include "UsbcObservation.h"
 #include "UsbcPan.h"
 #include "ChargeModel.h"
-#include "OtgSource.h"
+#include "PortRole.h"
 #include "ChargeControls.h"
 #include "AppleSMCBridge.h"
 #include "SmcChargeLimit.h"
@@ -311,7 +311,7 @@ struct Session {
 };
 static Session session;
 static OtgSource otg;
-constexpr uint32_t kOtgTag = LeverCount + 1;   // charge() tags its writes with the lever, from 1
+static PortRole portRole;
 static bool usbDecided;            // the model has decided on the USB fields: its online stands for the source
 
 static void flag(const char *key, bool value) {
@@ -416,6 +416,9 @@ static void connector(uint64_t now) {
     number("UCSITimeouts", c.timeouts); number("UCSIReadReplies", c.read_replies);
     number("UCSIStatusUptimeMS", c.updated_ms, 64);
     if (status) {
+        char line[256];                // the longest text below 230 characters
+        if (portRole.read(c.connected, c.sink, c.pd, c.status_flags, otg, now, line, sizeof line))
+            IOLog("ErhaiPower: port: %s\n", line);
         flag("USBConnected", c.connected); flag("USBSink", c.connected && c.sink);
         number("USBPowerOperationMode", (c.status_flags >> 16) & 7);
         number("ActiveRDO", c.rdo);
@@ -740,10 +743,10 @@ static void publishOtg() {
 // The firmware's VBUS commands, ahead of charge(): each write goes out as soon as the request in flight is answered.
 static void supplyPort(uint64_t now) {
     PbmState &b = session.battery;
-    if (otg.inFlight && b.last_set_done != session.setDone && b.last_set.tag == kOtgTag) otg.answered(b.last_set_result, now);
+    if (otg.inFlight && b.last_set_done != session.setDone && b.last_set.tag == otg.kTag) otg.answered(b.last_set_result, now);
     const PumpRoute &r = session.model.supply.pump;
     const OtgSource::Step step = otg.due(!r.open && !r.closing, now);
-    if (step && !pagani_bm_set(&b, PBM_OP_USB_SET, OtgSource::property(step), otg.value(step), kOtgTag)) otg.sent(step, now);
+    if (step && !pagani_bm_set(&b, PBM_OP_USB_SET, OtgSource::property(step), otg.value(step), otg.kTag)) otg.sent(step, now);
     publishOtg();
 }
 static void answered(int32_t result, uint64_t now) {
@@ -900,6 +903,7 @@ static void pump(uint64_t now) {
         if (n) {
             if (sm8750_adsp_send(runtime.channel, bytes, n)) pagani_bm_timeout(&b);
             else {
+                if (b.set_in_flight) portRole.sent(b.flight, now);
                 // The vendor kernel waits 2.5 s for the answer to a write.
                 s.deadline = now + (b.set_in_flight ? 2500 : 1000);
                 if (s.firstQuery) { s.firstQuery = false; flag("FirstQueryQueued", true); }
