@@ -58,19 +58,6 @@ constexpr uint32_t kDpFrameMax = 1600;   // an 802.3 frame of en0 (1514 and a VL
 // An AWDL MSDU over several receive buffers (an A-MSDU up to 7935 bytes, ath12k's 5-buffer limit).
 constexpr uint32_t kDpReasmBytes = 8192, kDpReasmMaxBufs = 5;
 
-// sm8750-wifi-l8=N, level 8's switches (each the A/B of a default): bit 0 the receive buffers return to software ring 1 (the
-// refill ring's manager; off: the firmware's own, as levels 6 and 7 have it), bit 1 the receive ring selection sent for both
-// radio buffer rings, bit 2 the data path's rings programmed at all (off: level 8 does nothing), bit 3 EAPOL frames
-// also to en0 (by default only to the 802.1X port), bit 4 the transmit side (off: nothing is sent, the receive side runs).
-// Bit 5: the rings programmed at level 6's start, before the copy engine (off: at level 7's start). Boot 10c's reset at that
-// placement was the ladder's stack overflowing (10d's mailbox), not the rings.
-constexpr uint32_t kL8RbmSw1 = 1u << 0, kL8RxSelection = 1u << 1, kL8Rings = 1u << 2, kL8EapolToEn0 = 1u << 3, kL8Tx = 1u << 4,
-                   kL8AtLevel6 = 1u << 5;
-// Since boots 10f-a/b (2026-11-14): software ring 1 for the buffers, confirmed on the tablet (with the firmware's manager the
-// firmware asserts as the first data frames come; 10f-b), and the rings at level 6's start so that a buffer released during
-// the scan finds its ring: 0x37.
-constexpr uint32_t kL8Default = kL8RbmSw1 | kL8RxSelection | kL8Rings | kL8Tx | kL8AtLevel6;
-
 struct DpTxBuf {
   uint8_t *va = nullptr;
   uint64_t bus = 0;
@@ -162,7 +149,6 @@ struct Dp {
   uint32_t writes = 0;
   uint32_t reoCookieCfg = 0, wbmCookieConvert = 0;   // read back at programming, for the log (WifiHw.h)
   uint32_t probeGen = 0, probeIdleMisc = 0;          // block 0's two reads
-  uint32_t blocksDone = 0;                           // how many of dpProgramBlocks' blocks ran
   uint8_t errDstReasm[kDpReasmBytes] = {};           // an AWDL MSDU over several buffers of the non-monitor destination ring
   DpStats st;
 };
@@ -353,9 +339,7 @@ inline bool dpPlan(Dp &dp, Arena &arena, HttRx *rx)
   return true;
 }
 
-// The register blocks dpProgram writes, in order (boot 10c, 2026-11-14, reset the tablet right after the firmware's mode with
-// these programmed at level 6's start and no line of it printed: each block is now named, with its addresses, before its first
-// access, and the owner may stop after any of them). Block 0 only reads.
+// The register blocks dpProgram writes, in order. Block 0 only reads.
 enum DpBlock : uint32_t {
   kDpBlockProbe = 0,    // reads: the reorder unit's general enable, the idle link ring's misc
   kDpBlockTcl = 1,      // TCL data ring 1
@@ -410,12 +394,11 @@ inline DpBlockRange dpBlockRange(const Dp &dp, uint32_t block)
 }
 
 // The rings' registers, the idle link ring filled with every link descriptor, and the reorder unit's set-up, block by block.
-// `trace(ctx, block)` runs before each block's first access (the owner logs it and lets the console take the line); blocks
-// above `lastBlock` are left out, and then the data path is not "programmed" (nothing polls a half-made set of rings).
+// `trace(block)` runs before each block's first access: a block that takes the system down is the log's last line.
 // The rings the chip produces into send their MSI to `msiAddress`; the others send none, as ath12k has them (dp.c
 // ath12k_dp_srng_calculate_msi_group).
 template <class Trace>
-inline void dpProgramBlocks(Dp &dp, const ChipIo &io, uint64_t msiAddress, uint32_t lastBlock, Trace trace)
+inline void dpProgramBlocks(Dp &dp, const ChipIo &io, uint64_t msiAddress, Trace trace)
 {
   using namespace dpdetail;
   using cedetail::programRing;
@@ -426,7 +409,6 @@ inline void dpProgramBlocks(Dp &dp, const ChipIo &io, uint64_t msiAddress, uint3
   dp.rxInContinuation = false;
   dp.rxAmsdu = dp.relAmsdu = {};
   for (uint32_t block = 0; block < kDpBlocks; ++block) {
-    if (block > lastBlock) return;
     trace(block);
     switch (block) {
     case kDpBlockProbe:
@@ -471,14 +453,13 @@ inline void dpProgramBlocks(Dp &dp, const ChipIo &io, uint64_t msiAddress, uint3
     }
     default: break;
     }
-    dp.blocksDone = block + 1;
   }
   dp.programmed = true;
 }
 
 inline void dpProgram(Dp &dp, const ChipIo &io, uint64_t msiAddress)
 {
-  dpProgramBlocks(dp, io, msiAddress, kDpBlocks - 1, [](uint32_t) {});
+  dpProgramBlocks(dp, io, msiAddress, [](uint32_t) {});
 }
 
 // True when the hardware would rewrite the entries' cookies (something else set conversion up): the log says so.

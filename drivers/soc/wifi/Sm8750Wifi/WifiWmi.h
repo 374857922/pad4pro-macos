@@ -492,11 +492,10 @@ struct WmiScanRequest {
 };
 
 // The channel list this level scans: the 2.4 GHz band, then the 5 GHz band's channels that need no radar detection.
-inline void wmiScanChannels(WmiScanRequest &request, bool with5GHz)
+inline void wmiScanChannels(WmiScanRequest &request)
 {
   request.channelCount = 0;
   for (uint32_t f : kScanChannels24) request.channels[request.channelCount++] = f;
-  if (!with5GHz) return;
   for (uint32_t f : kScanChannels5) request.channels[request.channelCount++] = f;
 }
 
@@ -602,9 +601,8 @@ inline const char *wmiScanReasonName(uint32_t reason)
   }
 }
 
-// One network the scan found. The identifier and the address are kept so that the macOS side can list them; neither is ever
-// part of a committed file (docs/drivers/wifi.md section 11), and the driver's own log masks the address unless it is asked not
-// to (sm8750-wifi-bssid=1).
+// One network the scan found. The identifier and the address are kept so that the macOS side can list them; the
+// driver's own log masks the address and gives the name's length only.
 // What a join needs of a network's elements (level 7, WifiSta.h): its RSN element read into suites (the 00-0F-AC types as bits;
 // a suite of another organisation sets the "other" bit), whether it also speaks WPA1 or HT, its rates as it announces them.
 struct ScanSecurity {

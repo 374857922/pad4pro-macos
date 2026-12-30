@@ -422,9 +422,7 @@ inline uint32_t mhiTimedOut(MhiBoot &m)
 // ---------------------------------------------------------------------------------------------------- the MHI context arrays
 // 128 channel contexts left disabled, two event rings (control: 32 elements on MSI vector 1; data: 256 on vector 2) and the
 // primary command ring, in the arena; then the registers that point the device at them, and the host address range it may reach.
-// The driver of this chip family gives the device its contexts before the boot loader starts and again once the loader has reset
-// the registers (SHENG saw the loader refuse an image otherwise); since 2026-11-12 this driver gives them only at READY, as the
-// MHI host does (sm8750-wifi-ctxearly=1 restores the early write).
+// The device gets them only at READY, as the MHI host does it.
 //
 // The layout inside the 32 KiB (2026-11-12, after wifi-4a): the channel contexts at +0, the event ring contexts at +0x2000 and the
 // command ring's at +0x3000, each array on a page of its own as the MHI host allocates them; then the rings, each one's base a

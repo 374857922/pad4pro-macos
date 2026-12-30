@@ -191,8 +191,8 @@ constexpr uint32_t kLtssmL2Idle = 0x15, kLtssmDetectWait = 0x06, kPmeToL2PollUs 
 // The GCC branch vote bits level 3 sets (the words are shared: Sm8750Gpu votes GPLL0 in 0x52000, ErhaiTouch the QUP branches)
 constexpr uint32_t kVote8Bits = 0x7f, kVote0Bits = (1u << 11) | (1u << 12) | (1u << 19) | (1u << 20) | (1u << 22);
 // Link speeds: the PHY is gen3x2, but Gen3 needs cx/mx at NOM (DT opp-table: opp-level 0x100 for the two fastest OPPs), which
-// nothing here votes, so the target link speed stays Gen2 unless sm8750-wifi-gen says otherwise (PAGANI's rule).
-constexpr unsigned kMaxGen = 3, kDefaultGen = 2;
+// nothing here votes, so the target link speed is Gen2.
+constexpr unsigned kLinkGen = 2;
 constexpr uint32_t kLinkTrainMs = 1000, kEndpointAnswerMs = 1000;
 
 // ================================================================================================= level 4: MHI and firmware
@@ -232,8 +232,7 @@ constexpr uint32_t kBar0BytesExpected = 0x200000;   // 2 MiB on WCN7850 (sheng);
 // chip's PCIe interrupts cleared (a hot reset leaves one pending that the boot loader would take), the QFPROM power control's
 // VDD4BLOW bit cleared (the fuse-blow supply off), the BHIe vector doorbells and status words cleared, the Q6 cookie read, the
 // warm-boot entry word cleared and the reset cause read (it clears on read), the SoC's global reset pulsed (bit 0 of BAR0 +
-// 0x3008, 10 ms each way; the window register is lost and written again), then MHICTRL's reset bit and 10 ms. Before 2026-11-12's
-// fourth round only the last four ran, and only with sm8750-wifi-socreset=1; now the whole recipe is the default (docs §10.23).
+// 0x3008, 10 ms each way; the window register is lost and written again), then MHICTRL's reset bit and 10 ms.
 constexpr uint32_t kChipSocGlobalReset = 0x3008, kChipSocGlobalResetBit = 1u << 0, kChipSocResetMs = 10;
 constexpr uint32_t kChipPcieIntAllClear = 0x01e08228, kChipWlaonWarmSwEntry = 0x01f80504, kChipWlaonResetCause = 0x01f8060c;
 constexpr uint32_t kChipParfLtssm = 0x01e081b0, kChipParfLtssmValue = 0x111, kChipGccHotReset = 0x01e65304,
@@ -339,7 +338,6 @@ constexpr uint32_t kMhiSblBytes = 512 * 1024, kMhiSegBytes = 512 * 1024, kMhiMax
 constexpr uint32_t kAmssStockBytes = ERHAI_WIFI_AMSS_SIZE;
 constexpr uint8_t kAmssStockSha256[32] = ERHAI_WIFI_AMSS_DIGEST;
 constexpr uint8_t kAmssStockSblSha256[32] = ERHAI_WIFI_SBL_DIGEST;
-constexpr uint32_t kDmaWindowBytes = 24u << 20;   // the boot loader, the segments, the vector table and the MHI contexts
 
 // ======================================================== level 5: the MHI channels, QRTR, and the WLAN firmware's QMI service
 // The MHI register block's remaining offsets (the MHI specification's names, as both the mainline host and the vendor host use
@@ -462,26 +460,13 @@ constexpr CeServiceConfig kCeServices[] = {
   {kSvcHttData, kCeDirOut, 4}, {kSvcHttData, kCeDirIn, 1},
 };
 constexpr unsigned kCeServiceCount = sizeof kCeServices / sizeof kCeServices[0];
-// The shadow registers: a list of register offsets inside BAR0 that stand in for a ring's head or tail pointer, so that the host
-// writes one 32-bit word instead of a descriptor pointer. The chip carries 40 of them from BAR0 + 0x8fc, four bytes apart, and the
-// firmware learns which ring each stands for from the order of this list (the offsets of the rings' own head pointers; a
-// destination ring's tail pointer is its head pointer's offset plus four). The rings exist only at level 6, so level 5 sends the
-// list only with sm8750-wifi-shadow=1 and the builder is a host-tested function (WifiWlfw.h shadowList).
-constexpr uint32_t kShadowBase = 0x8fc, kShadowRegisters = 40, kShadowMax = 60;
-constexpr uint32_t kShadowHpToTp = 4;
-// The ring head-pointer offsets of this chip's register map (its unit's own base plus the ring's offset in it), in the order the
-// list is built: the non-copy-engine rings first, then the copy engines' source, destination and destination-status rings.
+// The bases of the ring units in this chip's register map.
 constexpr uint32_t kUnitReo = 0x00a38000, kUnitTcl = 0x00a44000, kUnitWbm = 0x00a34000;
-constexpr uint32_t kUnitCe0Src = 0x01b80000, kUnitCe0Dst = 0x01b81000, kUnitCe1Src = 0x01b82000, kUnitCe1Dst = 0x01b83000;
-constexpr uint32_t kReo1RingHp = 0x3048, kReo2RingHp = 0x3050, kReoSw0RingHp = 0x3088, kReoCmdHp = 0x3020, kSw2ReoHp = 0x3028,
-                   kReoStatusHp = 0x30a8;
-constexpr uint32_t kTcl1RingHp = 0x2000, kTcl2RingHp = 0x2008, kTclRingHp = 0x2028, kTclStatusHp = 0x2048;
-constexpr uint32_t kWbmIdleLinkHp = 0x30b8, kWbmSwReleaseHp = 0x3010, kWbm0ReleaseHp = 0x30c8, kWbm1ReleaseHp = 0x30d0;
-constexpr uint32_t kCeDstRingHp = 0x400, kCeDstStatusRingHp = 0x408;
+constexpr uint32_t kUnitCe0Src = 0x01b80000, kUnitCe0Dst = 0x01b81000;
 
 // Level 5's own sizes: the IPC router's buffers, the firmware's memory regions and the QMI message buffer all come out of the same
-// arena as level 4's image, so the window is larger when level 5 runs (sm8750-wifi-dma, default 24 MiB at level 4, 64 at level 5).
-constexpr uint32_t kDmaWindowBytesL5 = 64u << 20;
+// arena as level 4's image, and so do level 8's rings and buffers.
+constexpr uint32_t kDmaWindowBytes = 64u << 20;
 
 // ================================================== level 6: the copy engine, the host transport and the firmware's messages
 // Facts of the chip and of the three protocols on top of it, read from the Ubuntu kernel of section 3 for the wire shapes only
@@ -703,25 +688,10 @@ constexpr uint32_t kWmiHwModeDbs = 1;             // the mode a single-radio chi
 constexpr uint32_t kWmiPdevParamTxChainMask = 0x01, kWmiPdevParamRxChainMask = 0x02, kWmiPdevParamDynamicBw = 0x0a,
                    kWmiPdevParamPmfQos = 0x22, kWmiPdevParamArpAcOverride = 0x23, kWmiPdevParamMeshMcastEnable = 0x8f;
 // The address a virtual device takes when the firmware reports none: locally administered (bit 1 of the first byte), not a
-// group address, and piano's own three middle bytes so that two tablets on one network cannot collide by construction. The
-// unit's own address is in the persist partition and is never built into an image (docs §13.1). The last byte is 0x04:
+// group address. The unit's own address is in the persist partition and is never built into an image. The last byte is 0x04:
 // 0x01 is the build's placeholder for the tablet's Wi-Fi address (en0's, WifiWmi.h kBoardPlaceholderMac), 0x02 and 0x03 the
 // two ends of Sm8750Dwc3's USB network.
 constexpr uint8_t kLocalMac[6] = {0x02, 0x50, 0x49, 0x41, 0x4e, 0x04};
-// The bits of sm8750-wifi-l6pre: which of those pieces level 6 does before it creates its virtual device, so that one boot can
-// take Ubuntu's whole order and the next can leave a piece out without a rebuild.
-constexpr uint32_t kPreHwMode = 1u << 0, kPrePdevParams = 1u << 1, kPreChanList = 1u << 2, kPreVdevMac = 1u << 3,
-                   kPreRegWait = 1u << 4, kPrePace = 1u << 5, kPreNoScan = 1u << 6;
-// P23 (docs §10.28): bit 7 the receive buffers — the data interface connected, its version, the receive rings with their
-// buffers, and a **second scan** after them, so one boot compares a scan without them with one with them; bit 8 the scan's
-// diagnostics (the channel-information counters and the radio's statistics after each scan); bit 9 the receive buffers
-// return to "software ring 1", as the chip's own host has them, instead of to the firmware's own manager.
-constexpr uint32_t kPreRxRings = 1u << 7, kPreDiag = 1u << 8, kPreRbmSw1 = 1u << 9;
-constexpr uint32_t kPreDefault = kPreHwMode | kPrePdevParams | kPreChanList | kPreVdevMac | kPreRegWait | kPrePace |
-                                 kPreRxRings | kPreDiag;
-constexpr uint32_t kPreRegWaitMsDefault = 2000;   // for the firmware's regulatory event, which it sends after the init
-constexpr uint32_t kPrePaceMsDefault = 50;        // between the pieces, so that a log names the last command before a death
-constexpr uint32_t kPreHoldMsDefault = 8000;      // with kPreNoScan: how long the level holds after the virtual device
 
 // ---- the receive buffers and the scan's diagnostics (P23, docs §10.28) ----
 // On this chip family the receive DMA has no buffers of its own: the host fills a ring of empty buffers for the firmware
@@ -748,11 +718,10 @@ enum HttRingId : uint32_t {
   kHttRingRxdmaHostBuf = 0, kHttRingRxdmaMonitorStatus = 1, kHttRingHost1ToFwRxbuf = 5, kHttRingRxdmaNonMonitorDest = 7,
 };
 // A receive-buffer entry: word 0 the buffer's address (31:0); word 1 its high bits (7:0), the manager it returns to (11:8) and
-// a cookie of the host's (31:12). The returning manager this chip's host gives its receive buffers is "software ring 1" (6);
-// "the firmware's own" is 4, which keeps a buffer the firmware has finished with inside the chip (the host's release rings are
-// level 8's). The destination ring of the receive DMA's errors has entries of 8 words.
+// a cookie of the host's (31:12). The returning manager this chip's host gives its receive buffers is "software ring 1" (6),
+// whose releases come on the host's release ring (WifiDp.h). The destination ring of the receive DMA's errors has entries of 8 words.
 constexpr uint32_t kRxBufEntryWords = 2, kRxDmaDstEntryWords = 8;
-constexpr uint32_t kRxBufRbmFw = 4, kRxBufRbmSw1 = 6;
+constexpr uint32_t kRxBufRbmSw1 = 6;
 constexpr uint32_t kRxBufAddrHiMask = 0xffu, kRxBufRbmShift = 8, kRxBufCookieShift = 12, kRxBufCookieMask = 0xfffffu;
 // WCN7860 ring sizes from Linux ath12k (erhai-v1.0.2, ATH12K_QMI_MEMORY_MODE_DEFAULT per wifi7/pci.c:168):
 // rx_refill_buf_ring uses rxdma_buf_ring_size=8192 (core.c:57; DP_RXDMA_REFILL_RING_SIZE=2048 in dp.h:215 is rx_buf_size
@@ -952,11 +921,9 @@ constexpr uint8_t kRsnMgmtCipherBipCmac128 = 6;
 constexpr uint16_t kRsnCapMfpRequired = 1u << 6, kRsnCapMfpCapable = 1u << 7;
 constexpr uint32_t kCcmpHdrBytes = 8, kCcmpMicBytes = 8;
 constexpr uint8_t kCcmpExtIv = 0x20;
-// How long level 7 waits, by default (sm8750-wifi-assoc's bits change none of them).
-constexpr uint32_t kAssocProfileWaitMs = 600000;  // for the join profile
+// How long level 7 waits.
+constexpr uint32_t kAssocProfileWaitMs = 600000;  // for the join profile; our choice
 constexpr uint32_t kAssocFrameWaitMs = 500, kAssocFrameTries = 3;   // an authentication or association answer, and retries
-constexpr uint32_t kAssocHoldMs = 30000;          // associated: how long the level watches the link before its teardown
-constexpr uint32_t kAssocScanDwellMs = 300;       // the targeted scan's passive dwell on the network's channel
 constexpr uint32_t kBgScanId = 0xa020;             // level 7's background scan (published)
 constexpr uint32_t kAssocScanId = 0xa010;          // level 7's own scans: clear of level 6's 0xa000 and 0xa002
 constexpr uint32_t kNameScanId = 0xa030;           // the menu's scans for a name (WifiNameScan.h), this and the next in turn
@@ -1057,7 +1024,7 @@ constexpr uint32_t kDpWbm2SwR0Stride = 0xe80 - 0xe08, kDpWbm2SwR2Stride = 8;
 constexpr uint32_t kDpReo2Sw1R0 = kUnitReo + 0x500, kDpReo2Sw1R2 = kUnitReo + 0x3048;
 constexpr uint32_t kDpReo2Sw0R0 = kUnitReo + 0x8c0, kDpReo2Sw0R2 = kUnitReo + 0x3088;
 constexpr uint32_t kDpIdleLinkR0 = kUnitWbm + 0xd3c, kDpIdleLinkR2 = kUnitWbm + 0x30b8;
-constexpr uint32_t kDpSw2Wbm0R0 = kUnitWbm + 0x37c, kDpSw2Wbm0R2 = kUnitWbm + kWbmSwReleaseHp;
+constexpr uint32_t kDpSw2Wbm0R0 = kUnitWbm + 0x37c, kDpSw2Wbm0R2 = kUnitWbm + 0x3010;
 constexpr uint32_t kDpRingIdReo2Sw0 = 0, kDpRingIdReo2Sw1 = 1, kDpRingIdWbm2Sw0 = 128;
 constexpr uint32_t kDpTclEntryWords = 8, kDpWbmEntryWords = 8, kDpReoEntryWords = 8, kDpIdleEntryWords = 2;
 constexpr uint32_t kRingMiscNoRingId = 1u << 0;

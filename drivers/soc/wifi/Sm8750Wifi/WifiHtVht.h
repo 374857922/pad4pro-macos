@@ -50,7 +50,7 @@ struct PhyChoice {
   uint32_t htRateCount = 0;
   // the VHT rate set as the firmware reads it (its "receive" is the peer's transmit: the field names are the wire's)
   uint32_t vhtRxMaxRate = 0, vhtRxMcs = 0, vhtTxMaxRate = 0, vhtTxMcs = 0;
-  // HE negotiation (level 7 sm8750-wifi-phy=3)
+  // HE negotiation (sm8750-wifi-phy=3)
   bool bw160 = false;
   uint32_t centerFreq2 = 0, heOpParams = 0, heMuMode = 0, heBwRxNssOverride = 0;
   uint32_t peerHeMcsCount = 0, wideNss = 0;
@@ -206,8 +206,7 @@ inline unsigned heCommonNss(uint16_t rx, uint16_t tx)
 // Negotiates 5 GHz HE80/HE160 (or HE40/HE20 when narrower) on top of HT/VHT choice, falling back to VHT/HT/legacy
 // when wish < kPhyHe, firmware lacks 11ax/EXT caps, regulatory forbids 11ax, or the AP does not speak HE.
 inline PhyChoice phyChoose(const ScanEntry &net, uint32_t wish, uint32_t chains, bool band5, uint32_t freq,
-                           const HeRadio *heRadio, bool svc11ax, const RegDomain *reg, bool allowRadar,
-                           uint32_t fwVhtCaps = 0)
+                           const HeRadio *heRadio, bool svc11ax, const RegDomain *reg, uint32_t fwVhtCaps = 0)
 {
   const uint32_t vhtCaps = (heRadio && heRadio->vht5) ? heRadio->vht5 : fwVhtCaps;
   PhyChoice c = phyChoose(net, wish, chains, band5, freq, vhtCaps);
@@ -265,7 +264,7 @@ inline PhyChoice phyChoose(const ScanEntry &net, uint32_t wish, uint32_t chains,
 
   RegChannel regLim;
   auto regOk = [&](unsigned center, unsigned width) {
-    return !reg || !reg->seen || regBondedBand(*reg, center, width, allowRadar, regLim);
+    return !reg || !reg->seen || regBondedBand(*reg, center, width, regLim);
   };
 
   // Preserve 40 MHz center from HT op before narrowing if 80/160 MHz is selected or unavailable.

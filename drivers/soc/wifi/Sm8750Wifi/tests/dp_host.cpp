@@ -110,10 +110,9 @@ int main()
   Arena arena;
   arenaInit(arena, window, 0x1'2340'0000ull, bytes);
   HttRx rx;
-  CHECK(httPlan(rx, arena, true));
+  CHECK(httPlan(rx, arena));
   const uint32_t httUsed = arena.used;
   httFill(rx);
-  CHECK(rx.rbm == kRxBufRbmSw1);
   for (uint32_t i = 0; i + 1 < kRxRefillEntries; ++i) CHECK(rx.refillVa[i] && rx.refillVa[i] == window + (rx.refillBus[i] - arena.bus));
   Dp dp;
   CHECK(dpPlan(dp, arena, &rx));
@@ -121,7 +120,7 @@ int main()
   CHECK(kDpTclEntries == 512 && kDpTxCompEntries == 1024 && kDpReoEntries == 2048);
   CHECK(kDpReoExcEntries == 128 && kDpRelEntries == 16384 && kDpIdleEntries == 32768 && kDpTxBuffers == 1023);
   CHECK(kDpLinkReturnEntries == 64 && dp.linkReturn.entries == 64 && dp.linkReturn.words == 8);
-  CHECK(httUsed == 17264640u && arena.used == 27260928u && arena.used < kDmaWindowBytesL5);
+  CHECK(httUsed == 17264640u && arena.used == 27260928u && arena.used < kDmaWindowBytes);
   CHECK(dp.planned && dp.linkDescs == kDpIdleEntries - 1);
   CHECK((dp.linkBus & 127) == 0);
   Chip chip;
@@ -980,25 +979,16 @@ int main()
     Chip c2;
     ChipIo io2{&c2, chipRead, chipWrite};
     std::vector<std::pair<uint32_t, size_t>> traced;   // block, accesses before it
-    dpProgramBlocks(d2, io2, kMsiAddress, kDpBlockReo, [&](uint32_t block) { traced.push_back({block, c2.writes.size()}); });
-    CHECK(traced.size() == 4 && traced[0].first == kDpBlockProbe && traced[3].first == kDpBlockReo);
+    dpProgramBlocks(d2, io2, kMsiAddress, [&](uint32_t block) { traced.push_back({block, c2.writes.size()}); });
+    CHECK(traced.size() == kDpBlocks && traced[0].first == kDpBlockProbe && traced[3].first == kDpBlockReo && d2.programmed);
     CHECK(traced[0].second == 0 && traced[1].second == 0);   // block 0 only reads
-    CHECK(!d2.programmed && d2.blocksDone == 4);
-    CHECK(written(c2, kDpTcl1R0) && written(c2, kDpWbm2Sw0R0) && written(c2, kDpReo2Sw1R0));
-    CHECK(!written(c2, kDpReo2Sw0R0) && !written(c2, kDpIdleLinkR0) && !written(c2, kDpReoDestIx2));
+    CHECK(c2.regs[kDpReoDestIx3] == 0x11111111u);
     // each block's first write is inside the range the trace names
     for (size_t i = 1; i < traced.size(); ++i) {
       const DpBlockRange g = dpBlockRange(d2, traced[i].first);
       const uint32_t first = c2.writes[traced[i].second].first;
       CHECK(first >= g.first && first <= g.last);
     }
-    Dp d3;
-    CHECK(dpPlan(d3, a2, &rx));
-    Chip c3;
-    ChipIo io3{&c3, chipRead, chipWrite};
-    uint32_t calls = 0;
-    dpProgramBlocks(d3, io3, kMsiAddress, kDpBlocks - 1, [&](uint32_t) { ++calls; });
-    CHECK(calls == kDpBlocks && d3.programmed && d3.blocksDone == kDpBlocks && c3.regs[kDpReoDestIx3] == 0x11111111u);
     for (uint32_t b = 0; b < kDpBlocks; ++b) CHECK(dpBlockName(b)[0] != '?');
     std::free(w2);
   }
@@ -1014,7 +1004,7 @@ int main()
   // ---- NAPI budget (64 entries per poll) and dpTrafficPending across full-ring bursts
   {
     arena.used = 0;
-    CHECK(httPlan(rx, arena, true) && dpPlan(dp, arena, &rx));
+    CHECK(httPlan(rx, arena) && dpPlan(dp, arena, &rx));
     httFill(rx);
     dpProgram(dp, io, kMsiAddress);
     HttRing &burstRefill = rx.ring[kHttRefill];

@@ -467,7 +467,6 @@ static void testStaProtectedTeardown()
   s.env.frame[kStaFrameDeauth] = StaDma{deauthBuf, 0x10000000ull, sizeof deauthBuf};
   std::memcpy(s.bssid, kAp, 6);
   s.options.vdevId = 0;
-  s.options.flags = kStaFlagDeauth;
   s.options.stepMs = 1000;
   s.options.paceMs = 0;
   s.rsn = true;
@@ -1035,7 +1034,6 @@ struct SaQueryRig {
     std::memcpy(s.bssid, kAp, 6);
     s.choice.found = s.rsn = s.vdevUp = s.authorized = s.assocAnswered = true;
     s.akm = akm;
-    s.options.holdMs = 0;
     s.step = kStaAssociated;
     s.associatedAt = 1000;   // long ago: its step's deadline has passed
     s.ctx = this;

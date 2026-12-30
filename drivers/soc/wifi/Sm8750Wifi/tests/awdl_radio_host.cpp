@@ -282,7 +282,7 @@ static void testAwdlRx()
   arenaInit(arena, window, 0x1'2340'0000ull, bytes);
 
   HttRx rx;
-  assert(httPlan(rx, arena, true));
+  assert(httPlan(rx, arena));
   httFill(rx);
   // Simulate firmware having consumed initial refill descriptors so httRefillFlush reposts returned buffers.
   rx.ring[kHttRefill].announced = true;
