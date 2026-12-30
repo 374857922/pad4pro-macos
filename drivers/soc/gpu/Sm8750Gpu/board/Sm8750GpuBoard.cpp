@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // piano (Xiaomi Pad 8 Pro, SM8750) board glue of the A830 driver. Derived from UniXNU-Pagani_SM8750 package/PaganiGpuBoard.cpp
 // (25b1109, BSD-2-Clause-Patent, the OnePlus 13T's board): it fills Adreno830Board from the generated device-tree constants
-// (Sm8750GpuInputs.h) and the embedded firmware, parses the boot arguments and runs
+// (ErhaiGpuInputs.h) and the embedded firmware, parses the boot arguments and runs
 // adreno830_start(). Every hardware action belongs to the driver. Changes against the 13T board:
 //  - the boot arguments are sm8750-gpu-* (and sm8750-screenoff, sm8750-diag): the getter maps the driver's pagani-* names, so the driver's
 //    knob table stays as upstream ships it;
