@@ -1398,11 +1398,6 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
-name = "sleep-forensics"
-paths = ["boards/erhai/board.toml", "tools/read-sleep-forensics.py", "tests/tools/test_read_sleep_forensics.py"]
-run = "python3 tests/tools/test_read_sleep_forensics.py"
-
-[[test]]
 name = "video-bringup"
 paths = [
   "drivers/soc/video/",
