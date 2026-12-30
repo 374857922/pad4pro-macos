@@ -30,10 +30,6 @@
 #include <Sm8750SmmuLock.h>
 extern "C" {
 #include "Sm8750Scm.h"
-// Sm8750Gpu's DRV-2 owner word (drivers/soc/gpu/Sm8750Gpu/adreno830/platform/sm8750/Sm8750Rpmh.h, "DRV-2 lock"): one 32-bit word, 0 =
-// free, else the holder's tag. Sm8750Gpu links before Sm8750Video and is named as a library in
-// Sm8750Video.json, so the KC linker resolves it (and sm8750_scm_owner, Sm8750ScmLock.h) to A830's single copy.
-extern volatile uint32_t sm8750_rpmh_drv2_owner;
 // The shared multimedia votes (Sm8750MmVotes.h): MXC, MMCX and MM1 reference-counted with Sm8750Camera; the words are
 // Sm8750Gpu's too (board/Sm8750Gpu.cpp).
 extern volatile uint32_t sm8750_mm_votes_owner;
@@ -231,30 +227,11 @@ struct KernelHw {
   void barrier() { dsb(); }
   void cleanToPoc(const void *p, uint64_t bytes) { ::cleanToPoc(p, bytes); }
 
-  // Sm8750Gpu's DRV-2 owner word: compare-exchange 0 for our tag, 10 us between tries, at most 2 s (its documented protocol).
-  bool drv2Take(uint32_t *waits)
+  bool rpmhWrite(const rpmh::Cmd *cmds, unsigned n)
   {
-    const uint32_t held = __atomic_load_n(&sm8750_rpmh_drv2_owner, __ATOMIC_ACQUIRE);
-    if (held) ::note("rsc: the DRV-2 lock is held by %#x; waiting (at most 2 s)", held);
-    for (uint32_t n = 0;; ++n) {
-      uint32_t expected = 0;
-      if (__atomic_compare_exchange_n(&sm8750_rpmh_drv2_owner, &expected, kDrv2Tag, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-        *waits = n;
-        if (n) ::note("rsc: DRV-2 lock taken after %u waits of 10 us", n);
-        return true;
-      }
-      if (n >= 200000) {
-        *waits = n;
-        ::note("rsc: the DRV-2 lock stayed held by %#x for 2 s: nothing voted", __atomic_load_n(&sm8750_rpmh_drv2_owner, __ATOMIC_ACQUIRE));
-        return false;
-      }
-      IODelay(10);
-    }
-  }
-  void drv2Give()
-  {
-    uint32_t expected = kDrv2Tag;
-    __atomic_compare_exchange_n(&sm8750_rpmh_drv2_owner, &expected, 0u, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    sm8750_rpmh_cmd batch[SM8750_MM_RESOURCES];
+    for (unsigned i = 0; i < n; ++i) batch[i] = {cmds[i].addr, cmds[i].data, 1};
+    return !sm8750_rpmh_write_batch(0, batch, n);
   }
   volatile uint32_t *mmWords() { return sm8750_mm_votes; }
   volatile uint32_t *mmLock() { return &sm8750_mm_votes_owner; }

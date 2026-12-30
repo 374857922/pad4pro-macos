@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// AOP command database (cmd-db) RPMh address lookup and apps RSC register layout.
+// AOP command database (cmd-db) RPMh address lookup.
 #ifndef SM8750_RPMH_CMD_DB_H
 #define SM8750_RPMH_CMD_DB_H
 #include <stddef.h>
@@ -34,16 +34,6 @@ inline int cmdDbFind(const uint8_t *db, size_t bytes, const char *name, uint32_t
     }
   }
   return -2;
-}
-
-// An RSC DRV's TCS registers relative to its TCS block (DRV base + tcs-offset), by the DRV id register's major version (bits 23:16).
-struct RscLayout {
-  uint32_t tcsStride, cmdStride, irqStatus, irqClear, waitForCmpl, control, status, cmdEnable, cmdMsgid, cmdAddr, cmdData;
-};
-inline RscLayout rscLayout(uint32_t drvId)
-{
-  if (((drvId >> 16) & 0xff) >= 3) return {672, 24, 0x04, 0x08, 0x20, 0x24, 0x28, 0x2c, 0x34, 0x38, 0x3c};
-  return {672, 20, 0x04, 0x08, 0x10, 0x14, 0x18, 0x1c, 0x30, 0x34, 0x38};
 }
 
 }  // namespace sm8750_rpmh

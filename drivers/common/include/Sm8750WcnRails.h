@@ -20,8 +20,7 @@
 // The protocol (this file implements it; nothing else writes the words):
 //   lock    compare-exchange 0 -> tag. A kext already holding it only counts one more hold (its get inside its own enable-pin
 //           section); the count is the kext's, under its hold mutex. Waiting sleeps 1 ms a try, is reported at the first wait and
-//           every 5 s, and is bounded (bound_ms, default 30 s: six rail transactions behind a DRV-2 lock held by others take at most
-//           about 13 s); past the bound the caller gets Sm8750WcnBusy and does nothing (no take-over: a radio that stays off is the
+//           every 5 s, and is bounded (bound_ms, default 30 s); past the bound the caller gets Sm8750WcnBusy and does nothing (no take-over: a radio that stays off is the
 //           safe outcome).
 //   get     under the lock. Rails up (bit 31): every voted rail is read back over SPMI and must read enabled; then the client's bit is
 //           added and nothing is sent. Otherwise the vote, the rules of Sm8750Wifi's level 2 (steps 201..203): every rail and the two
@@ -129,8 +128,7 @@ enum {
 
 typedef struct Sm8750WcnRailsOps {
     void *context;
-    // One VRM transaction of `count` (1..3) commands for the resource called `resource` in cmd-db (a rail or the clock), on apps DRV-2 under the DRV-2
-    // lock. 0, or negative.
+    // One RPMh batch of `count` (1..3) commands for the resource called `resource` in cmd-db (a rail or the clock). 0, or negative.
     int (*vrm)(void *context, const char *resource, const Sm8750WcnVrmCmd *cmds, unsigned count);
     // One regulator over the SPMI observer channel (reads only): STATUS1 (0x08), the set point (0x40/0x41, mV), MODE (0x45), EN_CTL
     // (0x46). Exactly Sm8750Wifi's Hw::pmic. 0, or negative.

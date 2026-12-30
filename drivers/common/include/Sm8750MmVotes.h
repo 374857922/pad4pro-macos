@@ -18,7 +18,7 @@
 // The words (defined by Sm8750Gpu in board/Sm8750Gpu.cpp next to sm8750_scm_owner and the WCN rails' words, for the same reason:
 // Sm8750Gpu links before every user, whose descriptors name org.erhai.driver.Sm8750Gpu as a library, so the KC resolves every import
 // to that one copy):
-//   sm8750_mm_votes_owner      0 free, else the holder's tag (Sm8750MmTagVideo "VIDE", Sm8750MmTagCamera "CAM1": their DRV-2 tags)
+//   sm8750_mm_votes_owner      0 free, else the holder's tag (Sm8750MmTagVideo "VIDE", Sm8750MmTagCamera "CAM1")
 //   sm8750_mm_votes[32]        need[r][c] at 4 r + c: client c's need of resource r (a rail: the vlvl, 0 = none; MM1: the BCM command
 //                             word, 0 = none); floor[r] at 12 + r (a rail's floor vlvl, the highest declared); sent[r] at 16 + r (a
 //                             rail: the hlvl DRV-2 holds from us; MM1: the word sent) with word 20's bit r saying sent[r] is valid;
@@ -26,8 +26,7 @@
 //
 // The protocol (this file implements it; nothing else writes the words):
 //   lock     compare-exchange 0 -> tag, 1 ms between tries (sleep_ms), at most bound_ms (default 5000); past it the update answers
-//            Sm8750MmBusy and changes nothing. Lock order: this lock, then the DRV-2 lock (taken inside ops->send). Never held across
-//            anything but one update.
+//            Sm8750MmBusy and changes nothing. Never held across anything but one update.
 //   update   for the resources in `mask`: the client's needs replaced; the floor raised to the client's; each resource's vote is the
 //            maximum (a rail: max(floor, every need), as its first hlvl reaching it; MM1: valid when any client needs it, x the sum
 //            and y the maximum of the needs' x/y, commit set; off = commit only) and is sent when it differs from what was sent, or
@@ -61,7 +60,7 @@ enum {
     SM8750_MM_WORDS = 32,
 };
 enum {
-    Sm8750MmTagVideo = 0x56494445u,            // "VIDE" (Sm8750Video's DRV-2 tag)
+    Sm8750MmTagVideo = 0x56494445u,            // "VIDE" (Sm8750Video)
     Sm8750MmTagCamera = 0x43414d31u,           // "CAM1" (Sm8750Camera's)
     Sm8750MmDefaultBoundMs = 5000,
 };
@@ -108,8 +107,7 @@ typedef struct Sm8750MmVotesOps {
     uint32_t (*address)(void *context, unsigned resource);
     // A rail: the first hlvl whose vlvl reaches `vlvl` (vlvl 0: hlvl 0). 0, or negative (no level reaches it).
     int (*arc_level)(void *context, unsigned resource, uint32_t vlvl, uint32_t *hlvl);
-    // One transaction of `count` (1..3) commands through an idle ACTIVE TCS of apps DRV-2, every command waited for; the callee
-    // takes the DRV-2 lock (sm8750_rpmh_drv2_owner) around it. 0, or negative.
+    // One batch of `count` (1..3) commands of the kernel's RPMh service, every command waited for. 0, or negative.
     int (*send)(void *context, const Sm8750MmCmd *cmds, unsigned count);
     void (*sleep_ms)(void *context, uint32_t ms);           // blocks (thread context)
     void (*report)(void *context, uint32_t event, uint32_t a, uint32_t b);   // optional

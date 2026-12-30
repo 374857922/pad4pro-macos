@@ -23,7 +23,7 @@
 //             reset is also taken after a GDSC collapse (the core then holds only its retention flops). An xHCI that does not halt
 //             fails c2: no block reset under a running DMA master.
 //   c3 rails  vreg_l2d_0p88 (the M31's vdd), vreg_l15b_1p8 and vreg_l5b_3p1 (the repeater's vdd18 and vdd3) voted on through
-//             RPMh (apps DRV-2 under Sm8750Gpu's DRV-2 lock word; mode, set point, enable), read back over SPMI. vreg_l3g_1p2 (the
+//             RPMh (mode, set point, enable), read back over SPMI. vreg_l3g_1p2 (the
 //             M31's vdda12) is never voted: it is also the UFS PHY's PLL rail (on whenever UFS runs).
 //   c4 repeater  enabled, the board's tuning (piano's DT) when it was found off, device mode (no forced 19.2 MHz host clock),
 //             status OK awaited (only when its APID belongs to EE 0, else nothing is written).
@@ -52,7 +52,7 @@
 //   int spmiRead(uint16_t ppid, uint8_t reg, uint8_t *v);                       one byte over the observer channel: 0, or negative
 //   int spmiWrite(uint16_t ppid, uint8_t reg, uint8_t v);                       one byte (the APID owned by EE 0): 0, or negative
 //   int spmiOwner(uint16_t ppid);                                               the APID's owner EE; negative: not mapped
-//   int railVote(unsigned rail, uint16_t mv);                                   one VRM transaction under the DRV-2 lock: 0, or <0
+//   int railVote(unsigned rail, uint16_t mv);                                   one RPMh batch: 0, or <0
 //   bool voteLock(bool take);                                                   the GCC vote lock word: true when taken
 //   bool gpio61(uint32_t *cfg, uint32_t *io);                                   the orientation input
 //   void udelay(unsigned us); void cold(int step); void note(const char *fmt, ...);

@@ -22,8 +22,8 @@
 // sm8750-usb-handoff=1 (default 0): Sm8750UsbHost may borrow the controller for host mode and give it back (UsbHandoff.h,
 // docs/drivers/usb-host.md H3): released between passes on its ask (only while awake), the takeover run again on its reclaim.
 // The cold start (UsbCold.h, docs/drivers/usb-device-debug.md section 17): before the takeover the USB thread reads the inherited state
-// and, when it is not a running device controller (the normal power-on path, no ABL fastboot), brings the GDSC, clocks, rails (RPMh,
-// under Sm8750Gpu's DRV-2 lock word), the eUSB2 repeater and the M31 PHY up from this driver's own tables; after RUN_STOP a link watch
+// and, when it is not a running device controller (the normal power-on path, no ABL fastboot), brings the GDSC, clocks, rails (RPMh),
+// the eUSB2 repeater and the M31 PHY up from this driver's own tables; after RUN_STOP a link watch
 // runs the cold start when no host resets the device within 15 s (at most 3 cold starts a boot). The monitor's `usb cold` runs it live.
 // The role rule (C6, docs/forensics-2026-11-11.md section 7.6): no device register while GCTL reads another role, no xHCI register
 // outside the host role. c2 and the takeover's gate leave the core in the device role (the xHCI halted, PRTCAPDIR, then the device
@@ -76,7 +76,8 @@ using sm8750smmu::planSmmuStream;
 #include "UsbCold.h"          // the cold start
 #include "LogCursor.h"        // the console's reader of the kernel log ring
 #include <Sm8750RpmhVote.h>
-#include "BtRpmh.h"           // package/Sm8750Bluetooth: one VRM transaction on apps DRV-2 (and ErhaiKeyboard's CmdDb.h lookup)
+#include "CmdDb.h"
+#include "Sm8750WcnRails.h"   // the VRM registers
 #include "Sm8750Irq.h"
 #include <Sm8750PowerContract.h>
 #include <Sm8750Spmi.h>   // the SPMI lock and the transactions every kext shares
@@ -88,11 +89,9 @@ extern "C" {
 // start step (1..5 = c1..c5, 6 done), negative where its hard part failed.
 volatile int32_t sm8750_dwc3_stage = 0;
 volatile int32_t sm8750_dwc3_cold = 0;
-// Sm8750Gpu's lock words (Sm8750GpuPower.c: the GCC branch/PLL vote words; Sm8750Rpmh.h: apps DRV-2's TCSs): Sm8750Gpu links before
-// Sm8750Dwc3 and is a library of Sm8750Dwc3.json, so the KC resolves both to A830's single copy, as for
-// ErhaiTouch, ErhaiKeyboard, Sm8750Wifi and Sm8750Bluetooth. The protocol is A830's: 0 free, else the holder's tag, compare-exchange.
+// Sm8750Gpu's lock word of the GCC branch and PLL votes (Sm8750GpuPower.c): Sm8750Gpu is a library in Sm8750Dwc3.json, so the KC
+// resolves it to its one copy. 0 free, else the holder's tag, compare-exchange.
 extern volatile uint32_t sm8750_gcc_vote_owner;
-extern volatile uint32_t sm8750_rpmh_drv2_owner;
 // sys/conf.h's KERNEL_PRIVATE declaration (bsd_stubs.c, exported by the kernel): /dev/sm8750usb's cdevsw marked kqueue-capable.
 int cdevsw_setkqueueok(int, const struct cdevsw *, int);
 // Every line written to the console ring moves this word and wakes who waits on it (osfmk/console/serial_console.c); null: nobody.
@@ -1346,9 +1345,8 @@ bool dmaAlloc()
 }
 
 // ------------------------------------------------------------------------------------ the cold start's kernel side (UsbCold.h)
-// The lock words are Sm8750Gpu's (above); this kext's tag in both is "DWC3". The GCC vote lock: 10 us steps, at most 50 ms, a holder
-// that keeps it longer does not stop the vote (the bit is only ever set; ErhaiTouch's and Sm8750Wifi's rule). The DRV-2 lock: 10 us
-// steps, at most 2 s, then nothing is sent (ErhaiKeyboard's and Sm8750Bluetooth's rule).
+// The GCC vote lock word is Sm8750Gpu's (above); this kext's tag in it is "DWC3": 10 us steps, at most 50 ms, a holder
+// that keeps it longer does not stop the vote (the bit is only ever set; ErhaiTouch's and Sm8750Wifi's rule).
 constexpr uint32_t kLockTag = 0x44574333;   // "DWC3"
 bool lockTake(volatile uint32_t *word, uint32_t steps, uint32_t *waits)
 {
@@ -1371,9 +1369,7 @@ void lockGive(volatile uint32_t *word)
   __atomic_compare_exchange_n(word, &expected, 0u, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
 
-// The rails' RPMh addresses (cmd-db, read once) and apps DRV-2 (mapped once); one VRM transaction a vote through Sm8750Bluetooth's
-// vrmSend (BtRpmh.h: an idle ACTIVE TCS 2, 1, 0; completion polled for at most 100 ms; a TCS that does not complete is never used
-// again), with the DRV-2 lock word held around it.
+// The rails' RPMh addresses (cmd-db, read once); a vote is one batch of the kernel's RPMh service.
 uint32_t gRailAddr[cold::kRails];
 bool gCmdDbTried, gCmdDbOk;
 

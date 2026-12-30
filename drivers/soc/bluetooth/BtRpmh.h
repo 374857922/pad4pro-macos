@@ -1,6 +1,0 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
-// Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
-// The command database lookup and the PMIC votes the USB driver takes through one include.
-#pragma once
-#include "CmdDb.h"
-#include "Sm8750WcnRails.h"

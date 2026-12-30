@@ -292,7 +292,7 @@ def usb_version():
     spec = [board()['usb'], board()['wifi'], board()['boot']['stage0']['sdam_ppid']]
     return driver_key('usb', spec, REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power',
                       REPO / 'drivers/common/usbss',
-                      REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/bluetooth/BtRpmh.h',
+                      REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/common/rpmh',
                       REPO / 'drivers/soc/wifi/board-header.py')
 
 

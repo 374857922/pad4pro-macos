@@ -5,8 +5,8 @@
 //     on a running source, GDSCs whose CFG reports power-up/down, branches that run only inside a powered GDSC on a running RCG, the
 //     free-running clock's memory enable); the core's controller and codec registers, refused (a violation) whenever their GDSC or
 //     clocks are off; VIDEO_CC refused while its rails (MXC/MMCX from our RPMh votes) or GCC's video AHB are off;
-//   - apps DRV-2 (TCSes that complete or not, every access refused without the DRV-2 lock) and a cmd-db image; the boot display's
-//     MMCX vote (NOM_L1) that a lower DRV-2 vote would take away;
+//   - the RPMh votes (accepted or refused) and a cmd-db image; the boot display's
+//     MMCX vote (NOM_L1) that a lower vote would take away;
 //   - the secure world (PAS 9, MP_VIDEO_VAR, SET_REMOTE_STATE, PAS shutdown; the hold of the secure-call lock at each call; the
 //     metadata blob and the carveout's contents checked at auth_and_reset);
 //   - the apps SMMU (stream-match groups, banks, TLB maintenance) and a firmware that reaches the queue table and queues only by
@@ -159,7 +159,7 @@ static void sha256(const uint8_t *p, uint64_t n, uint8_t out[32]) { CC_SHA256(p,
 // ------------------------------------------------------------------------------------------------------------------ the SoC
 struct Faults {
   bool gccStuck = false, gdscStuck = false, codecGdscStuck = false, pllNoLock = false, pllNoLatchAck = false, rcgStuck = false,
-       branchStuck = false, wrongDivider = false, rpmhNoComplete = false, drv2Busy = false, rscReadback = false, lpiDeny = false,
+       branchStuck = false, wrongDivider = false, rpmhFails = false, lpiDeny = false,
        cpuLpiStuck = false, notIdle = false, noCmdDb = false, noFile = false, dmaFail = false, fwNoBoot = false, fwBadUc = false,
        fwNoReply = false, fwInitFail = false, fwSysError = false, fwNoVersion = false, fwNotIdle = false, smmuExisting = false,
        smmuNoBank = false, tlbStuck = false, sepFaults = true, s1BadTcr = false, s1BadSctlr = false,
@@ -264,35 +264,19 @@ struct Model {
   }
   void coldAhbOff() { R(kGcc + kGccVideoAhb) = 0; }
 
-  // --------------------------------------------------------------------------------------------------- rails, DRV-2
-  uint32_t mxc = 0, mmcx = kMmcxNomL1, mm1 = kBcmMm1Off;   // the boot display holds MMCX at NOM_L1 (on DRV-2)
-  bool drv2Held = false;
-  unsigned drv2Takes = 0;
-  bool tcsBusy[3] = {};
-  uint32_t irqStatus = 0;
+  // ---------------------------------------------------------------------------------------------------------- rails
+  uint32_t mxc = 0, mmcx = kMmcxNomL1, mm1 = kBcmMm1Off;   // the boot display holds MMCX at NOM_L1
   std::vector<uint8_t> cmddb;
   const uint8_t *cmdDb(uint32_t *bytes)
   {
     *bytes = uint32_t(cmddb.size());
     return f.noCmdDb ? nullptr : cmddb.data();
   }
-  bool drv2Take(uint32_t *waits)
+  bool rpmhWrite(const rpmh::Cmd *cmds, unsigned n)
   {
-    if (f.drv2Busy) {
-      now += 2000000;
-      *waits = 200000;
-      return false;
-    }
-    if (drv2Held) violation("the DRV-2 lock taken twice");
-    drv2Held = true;
-    ++drv2Takes;
-    *waits = 0;
+    if (f.rpmhFails) return false;
+    for (unsigned i = 0; i < n; ++i) vote(cmds[i].addr, cmds[i].data);
     return true;
-  }
-  void drv2Give()
-  {
-    if (!drv2Held) violation("the DRV-2 lock given without a hold");
-    drv2Held = false;
   }
   // The shared multimedia votes' words (Sm8750Gpu's sm8750_mm_votes / sm8750_mm_votes_owner in the kernel): Sm8750Video the only client
   // unless a test adds the camera's needs.
@@ -326,46 +310,6 @@ struct Model {
       violation("a vote for an RPMh address that is not the video's: %#x", addr);
     }
   }
-  uint32_t rscRd(uint32_t o)
-  {
-    if (o == 0) return 0x00030000;                    // DRV id: version 3
-    if (o == 0xc) return 16u << 27 | 6u << 12;        // NCMD 16, NTCS of DRV 2: 6
-    if (o == rpmh::kIrqStatus) return irqStatus;
-    for (unsigned t = 0; t < 3; ++t) {
-      const uint32_t b = kRscTcsBlock + t * kRscTcsStride;
-      if (o == b + 0x28) return tcsBusy[t] ? 0 : 1;   // STATUS
-    }
-    return R(kRscDrv2 + o);
-  }
-  void rscWr(uint32_t o, uint32_t v)
-  {
-    if (o == rpmh::kIrqClear) {
-      irqStatus &= ~v;
-      return;
-    }
-    uint32_t stored = v;
-    if (f.rscReadback && o >= kRscTcsBlock + 0x34) {   // a command's DATA register that does not read back
-      const uint32_t within = (o - kRscTcsBlock) % kRscTcsStride;
-      if (within >= 0x34 && (within - 0x34) % 24 == 8) stored = v ^ 1;
-    }
-    R(kRscDrv2 + o) = stored;
-    for (unsigned t = 0; t < 3; ++t) {
-      const uint32_t b = kRscTcsBlock + t * kRscTcsStride;
-      if (o != b + 0x24 || v != (rpmh::kAmcEnable | rpmh::kAmcTrigger)) continue;
-      if (f.rpmhNoComplete) {
-        tcsBusy[t] = true;
-        return;
-      }
-      const uint32_t enable = R(kRscDrv2 + b + 0x2c);
-      for (unsigned i = 0; i < 16; ++i) {
-        if (!(enable & (1u << i))) continue;
-        vote(R(kRscDrv2 + b + 0x38 + 24 * i), R(kRscDrv2 + b + 0x3c + 24 * i));
-        R(kRscDrv2 + b + 0x40 + 24 * i) = rpmh::kCmdComplete;
-      }
-      irqStatus |= 1u << t;
-    }
-  }
-
   // ------------------------------------------------------------------------------------------------------------ GCC
   bool gccEn(uint32_t o) { return R(kGcc + o) & kCbcrEnable; }
   uint32_t gccRd(uint32_t o)
@@ -1063,10 +1007,6 @@ struct Model {
       return irisRd(o);
     }
     if (in(pa, kSmmu, kSmmuBytes)) return smmuRd(uint32_t(pa - kSmmu));
-    if (in(pa, kRscDrv2, kRscDrv2Bytes)) {
-      if (!drv2Held) violation("DRV-2 read without the DRV-2 lock");
-      return rscRd(uint32_t(pa - kRscDrv2));
-    }
     violation("a read of %#llx", (unsigned long long)pa);
     return 0;
   }
@@ -1084,10 +1024,6 @@ struct Model {
       return irisWr(o, v);
     }
     if (in(pa, kSmmu, kSmmuBytes)) return smmuWr(uint32_t(pa - kSmmu), v);
-    if (in(pa, kRscDrv2, kRscDrv2Bytes)) {
-      if (!drv2Held) violation("DRV-2 written without the DRV-2 lock");
-      return rscWr(uint32_t(pa - kRscDrv2), v);
-    }
     violation("a write to %#llx", (unsigned long long)pa);
   }
 
@@ -1097,7 +1033,7 @@ struct Model {
     const bool clocks = !(R(kVideoCc + kCcMvs0cClk) & 1) && !(R(kVideoCc + kCcMvs0cFreerun) & 1) && !(R(kVideoCc + kCcMvs0Clk) & 1) &&
                         !(R(kVideoCc + kCcMvs0Freerun) & 1) && !gccEn(kGccVideoAxi0) && !gccEn(kGccVideoAxi1);
     const bool pll = R(kVideoCc + kCcPll0 + kPllOpmode) == kPllStandby && !(R(kVideoCc + kCcPll0) & kPllOutctrl);
-    return !mvs0cOn() && !mvs0On() && clocks && pll && mxc == 0 && mm1 != kBcmMm1On && !drv2Held && depth == 0;
+    return !mvs0cOn() && !mvs0On() && clocks && pll && mxc == 0 && mm1 != kBcmMm1On && depth == 0;
   }
 };
 
@@ -1178,9 +1114,7 @@ static void testPowerFaults()
     void (*set)(Faults &);
     int error, step;
   } cases[] = {
-      {"rails not completed", [](Faults &f) { f.rpmhNoComplete = true; }, kErrRpmh, kStepRails},
-      {"DRV-2 lock busy", [](Faults &f) { f.drv2Busy = true; }, kErrRpmh, kStepRails},
-      {"an RSC write not read back", [](Faults &f) { f.rscReadback = true; }, kErrRpmh, kStepRails},
+      {"rails refused", [](Faults &f) { f.rpmhFails = true; }, kErrRpmh, kStepRails},
       {"controller GDSC stuck", [](Faults &f) { f.gdscStuck = true; }, kErrGdsc, kStepCtrlGdsc},
       {"PLL0 no lock", [](Faults &f) { f.pllNoLock = true; }, kErrPll, kStepCtrlClocks},
       {"RCG update stuck", [](Faults &f) { f.rcgStuck = true; }, kErrRcg, kStepCtrlClocks},
@@ -1196,7 +1130,7 @@ static void testPowerFaults()
       std::printf("  case %s: rc %d (%s) step %d\n", c.name, rc, errorName(rc), x.b->rep.failedStep);
     CHECK(rc == c.error && x.b->rep.failedStep == c.step);
     CHECK(x.m->allOff());
-    if (x.m->f.rpmhNoComplete) CHECK(x.b->votes.stuck[0] + x.b->votes.stuck[1] + x.b->votes.stuck[2] == 1 && x.m->mxc == 0);
+    if (x.m->f.rpmhFails) CHECK(x.m->mxc == 0);
     quiet(*x.m, c.name);
   }
 }
@@ -1890,22 +1824,6 @@ static void testRpmhPieces()
   CHECK(rpmh::arc(dummy.data(), uint32_t(dummy.size()), "mxc.lvl", &a) == rpmh::kCorrupt);
   std::vector<uint8_t> nodb(kCmdDbBytes, 0);
   CHECK(rpmh::arc(nodb.data(), uint32_t(nodb.size()), "mxc.lvl", &a) == rpmh::kNotCmdDb);
-  CHECK(rpmh::commandOk({kAddrMxc, 4}) && !rpmh::commandOk({kAddrMxc, 0x100}) && rpmh::commandOk({kAddrMm1, kBcmMm1On}) &&
-        !rpmh::commandOk({kAddrMm1, 0x80000000u}) && !rpmh::commandOk({0x40000, 1}) && !rpmh::commandOk({kAddrMxc + 1, 1}));
-  CHECK(rpmh::layoutFor(0x00020000).msgid == 0x30 && rpmh::layoutFor(0x00030000).msgid == 0x34);
-  // A busy TCS is skipped; a stuck one never used again; three stuck: no vote at all.
-  Model m;
-  Ops<Model> ops(m);
-  bool stuck[3] = {true, false, false};
-  m.tcsBusy[1] = true;
-  rpmh::TcsResult r;
-  const rpmh::Cmd c = {kAddrMxc, 4};
-  CHECK(rpmh::send(ops, &c, 1, 1, stuck, &r) == kOk && r.tcs == 2 && r.busy == 3 && m.mxc == 4 && !m.drv2Held);
-  m.f.rpmhNoComplete = true;
-  CHECK(rpmh::send(ops, &c, 1, 1, stuck, &r) == kErrRpmh && stuck[2] && r.step == rpmh::kTcsPoll && !m.drv2Held);
-  CHECK(rpmh::send(ops, &c, 1, 1, stuck, &r) == kErrRpmh && r.step == rpmh::kTcsSelect);
-  CHECK(rpmh::send(ops, &c, 1, 2, stuck, &r) == kErrArgument);
-  quiet(m, "rpmh pieces");
 }
 
 static void testSmmuPieces()
@@ -2265,10 +2183,10 @@ static void testOppScaling()
 
   // Fault 4: scale-down railsLevel() failure keeps railOppIndex raised so retry lowers MXC back to SVS (no MXC leak).
   CHECK(b.setOpp(5) == kOk && b.pst.oppIndex == 5 && b.pst.railOppIndex == 5 && m.mxc == 6);
-  m.f.rpmhNoComplete = true;
+  m.f.rpmhFails = true;
   CHECK(b.setOpp(0) == kErrRpmh);
   CHECK(b.pst.oppIndex == 0 && b.pst.railOppIndex == 5 && !b.pst.pllDirty && m.pllActiveL == kPllConfigL && m.mxc == 6);
-  m.f.rpmhNoComplete = false;
+  m.f.rpmhFails = false;
   CHECK(b.setOpp(0) == kOk);
   CHECK(b.pst.oppIndex == 0 && b.pst.railOppIndex == 0 && m.mxc == kMxcSvs);
 
@@ -2280,10 +2198,10 @@ static void testOppScaling()
     auto &b3 = *x3.b;
     CHECK(x3.go() == kOk);
     CHECK(b3.setOpp(5) == kOk && b3.pst.railOppIndex == 5 && m3.mxc == 6);
-    m3.f.rpmhNoComplete = true;
+    m3.f.rpmhFails = true;
     CHECK(b3.power.off() == kErrRpmh);
     CHECK(b3.pst.railsUp && b3.pst.railOppIndex == 5 && !b3.pst.pll && m3.mxc == 6);
-    m3.f.rpmhNoComplete = false;
+    m3.f.rpmhFails = false;
     CHECK(b3.power.on() == kOk);
     CHECK(b3.pst.oppIndex == 0 && b3.pst.railOppIndex == 5 && m3.mxc == 6);
     CHECK(b3.setOpp(0) == kOk && b3.pst.railOppIndex == 0 && m3.mxc == kMxcSvs);

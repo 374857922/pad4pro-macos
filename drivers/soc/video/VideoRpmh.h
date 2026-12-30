@@ -1,30 +1,22 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro commit 3365412ecd7bfe63fd7a7c83e309a25c8bec6119
-// The rails (MXC, MMCX) and the video bus (BCM MM1) by RPMh, from apps DRV-2, under Sm8750Gpu's DRV-2 owner word.
-// Portable (host tests in tests/bringup_host.cpp against a cmd-db image and a DRV-2 model).
+// The rails (MXC, MMCX) and the video bus (BCM MM1) by RPMh, through the kernel's service.
+// Portable (host tests in tests/bringup_host.cpp against a cmd-db image and a model of the votes).
 //
 // - cmd-db: the resources by name in a snapshot of the AOP command database (the layout of Linux drivers/soc/qcom/cmd-db.c as
 //   Sm8750Gpu's Sm8750Rpmh.c and Sm8750Wifi's WifiSurvey.h read it: a 144-byte header with eight 16-byte slave records, 24-byte
 //   entries, aux data from the data area): an ARC's level table (u16 vlvl per hlvl, zero padded) and a BCM's address.
 // - corners: the first hlvl whose vlvl reaches the request (Linux rpmhpd_set_performance_state, Sm8750Gpu's Sm8750RpmhArcLevel).
-// - one transaction: Sm8750Gpu's Sm8750RpmhWriteActive protocol (Sm8750Rpmh.h, MIT; re-expressed here, nothing linked): the DRV-2
-//   lock word taken first (10 us steps, at most 2 s: the owner's drv2Take), DRV-2's version (layout v2 or v3) and TCS/command counts
-//   checked, the first idle ACTIVE TCS (CONTROL, CMD_ENABLE and WAIT_FOR_CMPL 0, its IRQ_STATUS bit clear, STATUS 1; one that never
-//   completed earlier is never used again), its IRQ_ENABLE bit masked, MSGID/ADDR/DATA per command, WAIT_FOR_CMPL, CMD_ENABLE, AMC
-//   mode, every write read back (100 x 1 us); the trigger; completion polled every 1 ms for at most 100 ms (STATUS 1 and every
-//   CMD_STATUS issued + completed); the TCS put back (CONTROL, CMD_ENABLE, WAIT_FOR_CMPL 0, IRQ_CLEAR, IRQ_ENABLE as it was). A TCS
-//   that does not complete is left triggered with its interrupt masked, as evidence, and marked stuck.
 // - the votes this driver holds: MXC at svs and MMCX at max(low_svs, the display's floor)
 //   while the core is powered; MXC back to 0 at power-off, MMCX never below the floor (the boot framebuffer's display needs NOM_L1
 //   and a DRV-2 vote replaces the DRV's earlier one); MM1 on while powered, off after. Only what changes is sent. These
 //   needs go through the shared multimedia-vote helper (Sm8750MmVotes.h): the vote is the maximum of every
 //   client's need (Sm8750Camera's level 3 is the other client) with the highest floor any client declares; alone, the same commands.
-// The Hw adds to VideoOps.h's: bool drv2Take(uint32_t *waits) (the owner word; false after 2 s), void drv2Give(), and the shared
-// votes' words: volatile uint32_t *mmWords(), volatile uint32_t *mmLock().
+// The Hw adds to VideoOps.h's: bool rpmhWrite(const rpmh::Cmd *, unsigned) (one batch, waited on), and the shared votes' words:
+// volatile uint32_t *mmWords(), volatile uint32_t *mmLock().
 #pragma once
 #include <stdint.h>
 #include "Sm8750MmVotes.h"
-#include "Sm8750RpmhVote.h"
 #include "VideoOps.h"
 
 namespace sm8750video {
@@ -118,151 +110,9 @@ inline bool level(const Arc &a, uint32_t vlvl, uint32_t *hlvl)
   return false;
 }
 
-// ------------------------------------------------------------------------------------------------------------ one transaction
-constexpr uint32_t kRscId = 0x00, kRscConfig = 0x0c, kIrqEnable = kRscTcsBlock, kIrqStatus = kRscTcsBlock + 4, kIrqClear = kRscTcsBlock + 8;
-constexpr unsigned kDrvId = 2;   // DRV_PRNT_CHLD_CONFIG: NTCS of DRV n at [6n+5:6n], NCMD [31:27]
-constexpr uint32_t kMsgIdWrite = 0x00010108, kCmdComplete = 0x00010100, kAmcEnable = 1u << 16, kAmcTrigger = 1u << 24;
-constexpr unsigned kMaxCommands = 4, kReadbackTries = 100, kCompletePolls = 100;
-struct Layout {
-  uint32_t wait, control, status, enable, msgid, stride;
-};
-inline Layout layoutFor(uint32_t id)   // Linux rpmh_rsc_reg_offset_ver_2_7 / _ver_3_0
-{
-  return ((id >> 16) & 0xffu) == 2 ? Layout{0x10, 0x14, 0x18, 0x1c, 0x30, 20} : Layout{0x20, 0x24, 0x28, 0x2c, 0x34, 24};
-}
 struct Cmd {
   uint32_t addr, data;
 };
-enum TcsStep : uint8_t { kTcsNone, kTcsLock, kTcsHardware, kTcsSelect, kTcsProgram, kTcsPoll, kTcsCleanup, kTcsDone };
-struct TcsResult {
-  uint32_t id = 0, config = 0, tcs = ~0u, status = 0, busy = 0, polls = 0, lockWaits = 0, irqEnable = 0;
-  uint32_t cmdStatus[kMaxCommands] = {};
-  uint32_t badReg = 0, badValue = 0;   // a write that did not read back
-  TcsStep step = kTcsNone;
-};
-
-template <class O>
-bool wrChecked(O &ops, uint32_t reg, uint32_t value, TcsResult *r)
-{
-  ops.wr(kRscDrv2 + reg, value);
-  uint32_t seen = 0;
-  for (unsigned i = 0; i < kReadbackTries; ++i) {
-    if ((seen = ops.rd(kRscDrv2 + reg)) == value) return true;
-    ops.hw.delayUs(1);
-  }
-  r->badReg = reg;
-  r->badValue = seen;
-  return false;
-}
-inline bool commandOk(const Cmd &c)
-{
-  if (!c.addr || (c.addr & 3)) return false;
-  switch (c.addr >> 16) {
-  case kSlaveArc: return c.data <= 0xff;
-  case kSlaveBcm: return !(c.data & 0x90000000u);
-  default: return false;
-  }
-}
-
-// Holding the DRV-2 lock: one request of n commands through an idle ACTIVE TCS. 0, or kErrRpmh with r->step where it stopped.
-template <class O>
-int transactLocked(O &ops, const Cmd *cmds, unsigned n, uint32_t waitMask, bool stuck[kRscActiveTcs], TcsResult *r)
-{
-  r->step = kTcsHardware;
-  r->id = ops.rd(kRscDrv2 + kRscId);
-  r->config = ops.rd(kRscDrv2 + kRscConfig);
-  const uint32_t major = (r->id >> 16) & 0xffu, ntcs = (r->config >> (6 * kDrvId)) & 0x3fu, ncmd = (r->config >> 27) & 0x1fu;
-  if ((major != 2 && major != 3) || ntcs < kRscActiveTcs || ntcs > 16 || ncmd < 3 || ncmd > 16 || n > ncmd) return kErrRpmh;
-  const Layout l = layoutFor(r->id);
-  r->step = kTcsSelect;
-  unsigned slot = kRscActiveTcs;
-  for (unsigned t = 0; t < kRscActiveTcs && slot == kRscActiveTcs; ++t) {
-    const uint32_t b = kRscTcsBlock + t * kRscTcsStride;
-    if (stuck[t] || ops.rd(kRscDrv2 + b + l.control) || ops.rd(kRscDrv2 + b + l.enable) || ops.rd(kRscDrv2 + b + l.wait) ||
-        (ops.rd(kRscDrv2 + kIrqStatus) & (1u << t)) || ops.rd(kRscDrv2 + b + l.status) != 1) {
-      r->busy |= 1u << t;
-      continue;
-    }
-    slot = t;
-  }
-  if (slot == kRscActiveTcs) return kErrRpmh;
-  r->tcs = slot;
-  const uint32_t base = kRscTcsBlock + slot * kRscTcsStride, bit = 1u << slot, all = (1u << n) - 1;
-  r->step = kTcsProgram;
-  const uint32_t irq = r->irqEnable = ops.rd(kRscDrv2 + kIrqEnable);
-  bool ok = wrChecked(ops, kIrqEnable, irq & ~bit, r);
-  for (unsigned i = 0; ok && i < n; ++i) {
-    const uint32_t at = base + l.msgid + i * l.stride;
-    ok = wrChecked(ops, at, kMsgIdWrite, r) &&
-         wrChecked(ops, at + 4, cmds[i].addr, r) && wrChecked(ops, at + 8, cmds[i].data, r);
-  }
-  ok = ok && wrChecked(ops, base + l.wait, waitMask, r) && wrChecked(ops, base + l.enable, all, r) &&
-       wrChecked(ops, base + l.control, kAmcEnable, r);
-  int rc = ok ? kOk : kErrRpmh;
-  if (ok) {
-    ops.wr(kRscDrv2 + base + l.control, kAmcEnable | kAmcTrigger);
-    r->step = kTcsPoll;
-    rc = kErrRpmh;
-    for (unsigned p = 0; p < kCompletePolls; ++p) {
-      ops.hw.sleepMs(1);
-      r->polls = p + 1;
-      r->status = ops.rd(kRscDrv2 + base + l.status);
-      bool done = r->status == 1;
-      for (unsigned i = 0; i < n; ++i) {
-        const uint32_t v = ops.rd(kRscDrv2 + base + l.msgid + 12 + i * l.stride);
-        r->cmdStatus[i] = v;
-        done = done && v != 0xffffffffu && (v & kCmdComplete) == kCmdComplete;
-      }
-      if (done) {
-        rc = kOk;
-        break;
-      }
-    }
-    if (rc) {   // still the hardware's: left triggered with its interrupt masked, never used again
-      stuck[slot] = true;
-      return rc;
-    }
-  }
-  r->step = kTcsCleanup;
-  if (!wrChecked(ops, base + l.control, kAmcEnable, r) ||
-      !wrChecked(ops, base + l.control, 0, r) || !wrChecked(ops, base + l.enable, 0, r) ||
-      !wrChecked(ops, base + l.wait, 0, r))
-    return kErrRpmh;
-  ops.wr(kRscDrv2 + kIrqClear, bit);
-  const uint32_t now = ops.rd(kRscDrv2 + kIrqEnable);
-  if (!wrChecked(ops, kIrqEnable, (now & ~bit) | (irq & bit), r)) return kErrRpmh;
-  if (rc == kOk) r->step = kTcsDone;
-  return rc;
-}
-
-template <class O>
-int send(O &ops, const Cmd *cmds, unsigned n, uint32_t waitMask, bool stuck[kRscActiveTcs], TcsResult *r)
-{
-  *r = TcsResult{};
-  if (!n || n > kMaxCommands || !waitMask || (waitMask & ~((1u << n) - 1))) return kErrArgument;
-  for (unsigned i = 0; i < n; ++i)
-    if (!commandOk(cmds[i])) return kErrArgument;
-#ifdef KERNEL
-  (void)ops;
-  (void)stuck;
-  sm8750_rpmh_cmd batch[kMaxCommands];
-  for (unsigned i = 0; i < n; ++i) batch[i] = {cmds[i].addr, cmds[i].data, (waitMask >> i) & 1u};
-  r->step = kTcsProgram;
-  const int kr = sm8750_rpmh_write_batch(0u, batch, n);
-  if (kr == 0) {
-    r->tcs = 0;
-    r->step = kTcsDone;
-    return kOk;
-  }
-  return kErrRpmh;
-#else
-  r->step = kTcsLock;
-  if (!ops.hw.drv2Take(&r->lockWaits)) return kErrRpmh;
-  const int rc = transactLocked(ops, cmds, n, waitMask, stuck, r);
-  ops.hw.drv2Give();
-  return rc;
-#endif
-}
 
 // -------------------------------------------------------------------------------------------------------- the video's votes
 struct Resources {
@@ -286,21 +136,19 @@ inline Resources resources(const uint8_t *db, uint32_t bytes)
   return r;
 }
 
-// The votes go through the shared multimedia-vote helper (package/include/Sm8750MmVotes.h, Sm8750Gpu's words): the video core is
+// The votes go through the shared multimedia-vote helper (Sm8750MmVotes.h, Sm8750Gpu's words): the video core is
 // one client; Sm8750Camera's level 3 is another; the display's floor is the highest MMCX floor any client declares. With Sm8750Video
-// alone the commands are exactly those this file sent before the helper (railsUp: MXC svs and MMCX max(low_svs, floor) in one TCS,
+// alone the commands are exactly those this file sent before the helper (railsUp: MXC svs and MMCX max(low_svs, floor) in one batch,
 // only what changes; railsDown: MXC 0, MMCX to the floor, only what changes and only for what was sent; bus: MM1 on/off when it
 // changes); with another client the maximum of the needs is voted, so the video core's release never drops the camera's need.
 // The Hw adds: volatile uint32_t *mmWords() (sm8750_mm_votes), volatile uint32_t *mmLock() (sm8750_mm_votes_owner).
 struct Votes {
   uint32_t floorVlvl = kMmcxDisplayFloor;   // MMCX is never voted or lowered below this
   bool mm1On = false;                       // the video core's own MM1 need
-  bool stuck[kRscActiveTcs] = {};
   uint32_t requests = 0, unchanged = 0;
-  TcsResult last;
   Sm8750MmVotes mm{};                        // this client's view of the shared votes (its counters persist)
 };
-static_assert(kDrv2Tag == Sm8750MmTagVideo, "the shared votes' video tag is Sm8750Video's DRV-2 tag");
+static_assert(kLockTag == Sm8750MmTagVideo, "the shared votes' video tag");
 static_assert(kBcmMm1On == SM8750_MM_BCM_ON && kBcmMm1Off == SM8750_MM_BCM_OFF, "MM1's command words");
 
 template <class O>
@@ -325,7 +173,7 @@ struct MmContext {
     Cmd out[SM8750_MM_RESOURCES];
     for (unsigned i = 0; i < n && i < SM8750_MM_RESOURCES; ++i) out[i] = {cmds[i].addr, cmds[i].data};
     ++k.v->requests;
-    return send(*k.ops, out, n, (1u << n) - 1, k.v->stuck, &k.v->last) ? -1 : 0;
+    return k.ops->hw.rpmhWrite(out, n) ? 0 : -1;
   }
   static void sleepMs(void *c, uint32_t ms) { static_cast<MmContext *>(c)->ops->hw.sleepMs(ms); }
   static void report(void *c, uint32_t event, uint32_t a, uint32_t b)
@@ -356,7 +204,7 @@ int mmUpdate(O &ops, const Resources &res, Votes &v, uint32_t mask, const uint32
   return rc ? kErrRpmh : kOk;
 }
 
-// The rails for a powered core: MXC to mxcVlvl, MMCX to max(mmcxVlvl, floor), one TCS, only what changes. 0 or kErrRpmh.
+// The rails for a powered core: MXC to mxcVlvl, MMCX to max(mmcxVlvl, floor), in one batch, only what changes. 0 or kErrRpmh.
 template <class O>
 int railsLevel(O &ops, const Resources &res, Votes &v, uint32_t mxcVlvl, uint32_t mmcxVlvl)
 {
@@ -366,12 +214,12 @@ int railsLevel(O &ops, const Resources &res, Votes &v, uint32_t mxcVlvl, uint32_
   const Sm8750MmVotes &m = v.mm;
   if (rc)
     ops.hw.note("rpmh: rails opp: mxc.lvl hlvl %u (vlvl %#x), mmcx.lvl hlvl %u (vlvl %#x, floor %#x; others mxc %#x mmcx %#x): %u "
-                "command(s), TCS %d, FAILED after %u ms",
+                "command(s) FAILED",
                 m.level[SM8750_MM_MXC], m.vote[SM8750_MM_MXC], m.level[SM8750_MM_MMCX], m.vote[SM8750_MM_MMCX], v.floorVlvl,
-                m.others[SM8750_MM_MXC], m.others[SM8750_MM_MMCX], m.count, int(v.last.tcs), v.last.polls);
+                m.others[SM8750_MM_MXC], m.others[SM8750_MM_MMCX], m.count);
   return rc;
 }
-// The rails for a powered core: MXC to svs, MMCX to max(low_svs, floor), one TCS, only what changes. 0 or kErrRpmh.
+// The rails for a powered core: MXC to svs, MMCX to max(low_svs, floor), in one batch, only what changes. 0 or kErrRpmh.
 template <class O>
 int railsUp(O &ops, const Resources &res, Votes &v)
 {
@@ -381,9 +229,9 @@ int railsUp(O &ops, const Resources &res, Votes &v)
   const Sm8750MmVotes &m = v.mm;
   if (rc)
     ops.hw.note("rpmh: rails up: mxc.lvl hlvl %u (vlvl %#x), mmcx.lvl hlvl %u (vlvl %#x, floor %#x; others mxc %#x mmcx %#x): %u "
-                "command(s), TCS %d, FAILED after %u ms",
+                "command(s) FAILED",
                 m.level[SM8750_MM_MXC], m.vote[SM8750_MM_MXC], m.level[SM8750_MM_MMCX], m.vote[SM8750_MM_MMCX], v.floorVlvl,
-                m.others[SM8750_MM_MXC], m.others[SM8750_MM_MMCX], m.count, int(v.last.tcs), v.last.polls);
+                m.others[SM8750_MM_MXC], m.others[SM8750_MM_MMCX], m.count);
   return rc;
 }
 // After the power-off: MXC to hlvl 0, MMCX to the floor (nothing when it already is there: the usual case). Only what changes; with
@@ -396,9 +244,8 @@ int railsDown(O &ops, const Resources &res, Votes &v)
   const int rc = mmUpdate(ops, res, v, 1u << SM8750_MM_MXC | 1u << SM8750_MM_MMCX, need);
   const Sm8750MmVotes &m = v.mm;
   if (rc)
-    ops.hw.note("rpmh: rails down: mxc.lvl hlvl %u (others %#x), mmcx.lvl hlvl %u (vlvl %#x): %u command(s), TCS %d, FAILED after %u ms",
-                m.level[SM8750_MM_MXC], m.others[SM8750_MM_MXC], m.level[SM8750_MM_MMCX], m.vote[SM8750_MM_MMCX], m.count,
-                int(v.last.tcs), v.last.polls);
+    ops.hw.note("rpmh: rails down: mxc.lvl hlvl %u (others %#x), mmcx.lvl hlvl %u (vlvl %#x): %u command(s) FAILED",
+                m.level[SM8750_MM_MXC], m.others[SM8750_MM_MXC], m.level[SM8750_MM_MMCX], m.vote[SM8750_MM_MMCX], m.count);
   return rc;
 }
 // BCM MM1 on (x 0, y 1, commit) or off (commit, valid 0); waited on. Off is sent only when no other client needs it.
@@ -410,8 +257,7 @@ int bus(O &ops, const Resources &res, Votes &v, bool on)
   const int rc = mmUpdate(ops, res, v, 1u << SM8750_MM_MM1, need);
   const Sm8750MmVotes &m = v.mm;
   if (rc)
-    ops.hw.note("rpmh: MM1 %s (%08x): TCS %d, FAILED after %u ms", on ? "on" : "off", m.level[SM8750_MM_MM1], int(v.last.tcs),
-                v.last.polls);
+    ops.hw.note("rpmh: MM1 %s (%08x) FAILED", on ? "on" : "off", m.level[SM8750_MM_MM1]);
   else if (!on && m.others[SM8750_MM_MM1])
     ops.hw.note("rpmh: MM1 stays on (another client needs it)");
   if (!rc) v.mm1On = on;

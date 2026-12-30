@@ -7,7 +7,7 @@
 // quiesce, detach or TLB sync keeps what the core may still write to, and says so. Every wait is bounded.
 //
 // The Hw (a duck type: the kernel's in Sm8750Video.cpp, the model in tests/bringup_host.cpp): VideoOps.h's rd/wr/delayUs/sleepMs/
-// nowUs/note/stage, VideoRpmh.h's drv2Take/drv2Give, VideoFirmware.h's firmware, carveout and secure-call members, and:
+// nowUs/note/stage, VideoRpmh.h's rpmhWrite, VideoFirmware.h's firmware, carveout and secure-call members, and:
 //   const uint8_t *cmdDb(uint32_t *bytes)   the AOP command database (a snapshot, kCmdDbBytes; nullptr when not readable)
 //   bool dmaAllocArena(const Dma &d, Arena &a, uint32_t bytes) / void dmaFreeArena(Arena &a)   one session's arena (below)
 // The includer declares snprintf (libkern/libkern.h in the kernel, <stdio.h> on the host).
@@ -272,7 +272,7 @@ class Bringup {
   T withSmmuLock(F operation, T busy)
   {
 #ifdef KERNEL
-    Sm8750AppsSmmuGuard guard(kDrv2Tag);
+    Sm8750AppsSmmuGuard guard(kLockTag);
     if (!guard.held) return busy;
 #else
     (void)busy;

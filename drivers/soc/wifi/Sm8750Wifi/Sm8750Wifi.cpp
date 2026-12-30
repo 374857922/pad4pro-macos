@@ -648,7 +648,7 @@ int hwPmic(void *, uint16_t ppid, uint8_t *status, uint8_t *enable, uint8_t *mod
   return -19;
 }
 
-// One transaction of `count` commands of the resource at `base`, the DRV-2 lock around it and the line after it.
+// One batch of `count` commands of the resource at `base`, and its line.
 int rpmhSend(const char *resource, uint32_t base, const Sm8750WcnVrmCmd *cmds, unsigned count, uint16_t ppid = 0, uint32_t *applied = nullptr)
 {
   if (!base || !cmds || !count || count > 3) return -22;
@@ -753,8 +753,8 @@ void hwBusRelease(void *) { nocVote(false); }
 
 const Hw gHw = {nullptr, hwRead, hwWrite, hwUdelay, hwMsleep, hwNow, hwVoteLock, hwPmic, hwStep, hwBusRelease};
 
-// The rails helper both radios run (Sm8750WcnRails.h; its words are Sm8750Gpu's): this driver's own VRM transaction (hwVrm, under
-// the DRV-2 lock) and regulator read (hwPmic, the observer channel). The PMU lock also keeps
+// The rails helper both radios run (Sm8750WcnRails.h; its words are Sm8750Gpu's): this driver's own votes (hwVrm)
+// and regulator read (hwPmic, the observer channel). The PMU lock also keeps
 // Sm8750Bluetooth's SPMI reads of the same peripherals out of ours.
 int wcnVrm(void *, const char *resource, const Sm8750WcnVrmCmd *cmds, unsigned count)
 {

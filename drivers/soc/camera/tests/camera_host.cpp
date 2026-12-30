@@ -13,7 +13,6 @@
 //   - the sensor tables' header (generated from data/camera by the build) against data/camera/MANIFEST's counts.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. -I../../ErhaiKeyboard -I<gen> camera_host.cpp -o /tmp/camera_host && /tmp/camera_host
 #include "CameraPower.h"
-#include "CameraRpmh.h"
 #include "CameraSurvey.h"
 #include "CameraStream.h"
 #include "CameraIsp.h"

@@ -309,15 +309,15 @@ class Power {
     st.pasUnloaded = false;
     uint32_t last = 0;
     // 10, 11: the votes
-    step(kStepRails, "rails: MXC svs, MMCX at the display floor (RPMh, DRV-2 lock)");
+    step(kStepRails, "rails: MXC svs, MMCX at the display floor (RPMh)");
     if (!st.railsUp) {
-      if (rpmh::railsUp(ops, res, votes)) return fail(kStepRails, kErrRpmh, votes.last.status);
+      if (rpmh::railsUp(ops, res, votes)) return fail(kStepRails, kErrRpmh, 0);
       st.railsUp = true;
       st.railOppIndex = 0;
     }
     step(kStepBus, "bus: BCM MM1 on");
     if (!st.busOn) {
-      if (rpmh::bus(ops, res, votes, true)) return fail(kStepBus, kErrRpmh, votes.last.status);
+      if (rpmh::bus(ops, res, votes, true)) return fail(kStepBus, kErrRpmh, 0);
       st.busOn = true;
     }
     // 12: GCC's video AHB/XO (critical in Linux)

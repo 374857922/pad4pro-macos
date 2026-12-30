@@ -299,8 +299,7 @@ struct MiniHw {
   void stage(int, const char *) {}
   uint32_t mmWordsArr[SM8750_MM_CLIENTS] = {};
   uint32_t mmLockWord = 0;
-  bool drv2Take(uint32_t *w = nullptr) { (void)w; return true; }
-  void drv2Give() {}
+  bool rpmhWrite(const rpmh::Cmd *, unsigned) { return true; }
   uint32_t *mmWords() { return mmWordsArr; }
   volatile uint32_t *mmLock() { return &mmLockWord; }
   int scmAuth(uint32_t, const void *, uint64_t) { return 0; }

@@ -185,12 +185,8 @@ constexpr uint32_t kH2xEnable = 1, kSoftIntH2a = 1;                 // HOST2XTEN
 constexpr uint32_t kHfiResponseMs = 1000;                           // HW_RESPONSE_TIMEOUT_VALUE
 
 // ------------------------------------------------------------------------------------------------------------- RPMh
-// The AOP command database (DT aop-cmd-db@81c60000, 0x20000, no-map) and the apps RSC's DRV-2 (DT rsc@16500000 "drv-2" at 0x16520000,
-// tcs-offset 0xd00, tcs-distance 0x2a0, three ACTIVE TCSes first): the same constants as Sm8750Gpu's Sm8750Rpmh.h and Sm8750Wifi.
+// The AOP command database (DT aop-cmd-db@81c60000, 0x20000, no-map).
 constexpr uint64_t kCmdDb = 0x81c60000, kCmdDbBytes = 0x20000;
-constexpr uint64_t kRscDrv2 = 0x16520000, kRscDrv2Bytes = 0x10000;
-constexpr uint32_t kRscTcsBlock = 0xd00, kRscTcsStride = 0x2a0;
-constexpr unsigned kRscActiveTcs = 3;
 // The resources (rpmhpd.c sm8750: mxc "mxc.lvl", mmcx_w_cx_parent "mmcx.lvl"; interconnect sm8750.c: BCM "MM1", enable_mask BIT(0)).
 constexpr const char *kArcMxc = "mxc.lvl", *kArcMmcx = "mmcx.lvl", *kBcmMm1 = "MM1";
 // Corners (RPMH_REGULATOR_LEVEL_*; DT rpmhpd opp table): what the core needs. VIDEO_CC itself: MMCX and MXC at low_svs (its
@@ -226,7 +222,7 @@ constexpr uint32_t kMmcxDisplayFloor = kVlvlNomL1;
 // CPUs' own traffic, so necessarily on), SH0/MC0/ACV (DDR: Sm8750Gpu's host vote or the boot's, both above anything the core moves) and
 // CN0 (cpu-cfg: keepalive) are not voted here.
 constexpr uint32_t kBcmMm1On = 0x60000001, kBcmMm1Off = 0x40000000;
-constexpr uint32_t kDrv2Tag = 0x56494445;                           // "VIDE": Sm8750Video in sm8750_rpmh_drv2_owner
+constexpr uint32_t kLockTag = 0x56494445;                           // "VIDE": this driver in the lock words
 
 // ------------------------------------------------------------------------------------------------- the firmware file
 constexpr uint32_t kScmPilShutdownCmd = 0x06;                       // QCOM_SCM_PIL_PAS_SHUTDOWN

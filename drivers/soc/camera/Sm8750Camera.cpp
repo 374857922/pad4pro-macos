@@ -17,7 +17,8 @@
 #include <Sm8750SensorsContract.h>
 #include "CameraPower.h"
 #include "CameraStream.h"
-#include "CameraRpmh.h"
+#include "CmdDb.h"
+#include "Sm8750RpmhVote.h"
 #include "CameraSurvey.h"
 #include "Sm8750CameraABI.h"
 #include "Sm8750SpmiObserver.h"
@@ -33,11 +34,9 @@ using sm8750spmi::Window;
 extern "C" {
 // Post-mortem breadcrumb (also in the console log): the last stage or step reached, negative when it failed there.
 volatile int32_t sm8750_camera_stage = 0;
-// Sm8750Gpu's lock words (Sm8750Rpmh.h, Sm8750GpuPower.c): Sm8750Gpu is listed before this kext and named as a library in
-// Sm8750Camera.json, so the KC link resolves both to its one copy (as for Sm8750Wifi, ErhaiTouch, Sm8750Bluetooth).
+// Sm8750Gpu's lock word of the GCC votes: Sm8750Gpu is a library in Sm8750Camera.json, so the KC link resolves it to its one copy.
 extern volatile uint32_t sm8750_gcc_vote_owner;
-extern volatile uint32_t sm8750_rpmh_drv2_owner;
-// The shared multimedia votes (package/include/Sm8750MmVotes.h: MXC, MMCX, MM1 with Sm8750Video), Sm8750Gpu's words too.
+// The shared multimedia votes (Sm8750MmVotes.h: MXC, MMCX, MM1 with Sm8750Video), Sm8750Gpu's words too.
 extern volatile uint32_t sm8750_mm_votes_owner;
 extern volatile uint32_t sm8750_mm_votes[32];
 // XNU's (osfmk/arm64): the bytes left on the current thread's kernel stack (or the interrupt stack it is on).
@@ -305,39 +304,9 @@ void lockRelease(volatile uint32_t *word)
   __atomic_compare_exchange_n(word, &expected, 0u, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
 
-// --------------------------------------------------------------------------------------------------------------- RPMh DRV-2
-IOMemoryMap *gRscMap;
-uintptr_t gRscVa;
-Rsc gRsc;
-uint32_t rscRd(void *, uint32_t off) { return rd32(gRscVa + kRscTcsBlock + off); }
-void rscWr(void *, uint32_t off, uint32_t v)
-{
-  wr32(gRscVa + kRscTcsBlock + off, v);
-  dsb();
-}
-void rscSleep(void *, unsigned ms) { IOSleep(ms); }
-const RscIo gRscIo = {nullptr, rscRd, rscWr, rscSleep};
-bool mapRsc()
-{
-  if (gRscVa) return true;
-  stackCheck("DRV-2's mapping");
-  IODeviceMemory *m = IODeviceMemory::withRange(kRscDrv2, kRscDrv2Bytes);
-  gRscMap = m ? m->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-  if (m) m->release();
-  if (!gRscMap) {
-    note("rsc: cannot map apps DRV-2 (%#llx)", (unsigned long long)kRscDrv2);
-    return false;
-  }
-  gRscVa = uintptr_t(gRscMap->getVirtualAddress());
-  const uint32_t id = rd32(gRscVa);
-  gRsc.layout = sm8750_rpmh::rscLayout(id);
-  note("rsc: apps DRV-2 id %#x (version %u.%u), TCS block +%#x", id, (id >> 16) & 0xff, (id >> 8) & 0xff, kRscTcsBlock);
-  return true;
-}
-
 // ------------------------------------------------------------------ the shared multimedia votes (Sm8750MmVotes.h): MXC, MMCX, MM1
 // This kext is the helper's camera client: CAMCC's domains (levels 2 and 3), MM1 for the camera NoC (level 3). The resources from
-// the cmd-db copy (the helper's reader), each transaction one TCS on apps DRV-2 under the DRV-2 lock (rpmhSend).
+// the cmd-db copy (the helper's reader), each update one batch of the kernel's RPMh service.
 Sm8750MmArc gArc[2];   // mxc.lvl, mmcx.lvl
 uint32_t gMm1Addr;
 int gMmLookup = 1;    // 1 not looked up, 0 found, negative missing
@@ -369,14 +338,11 @@ uint32_t mmAddress(void *, unsigned r) { return r == SM8750_MM_MXC ? gArc[0].add
 int mmLevel(void *, unsigned r, uint32_t vlvl, uint32_t *hlvl) { return r < 2 ? sm8750_mm_arc_level(&gArc[r], vlvl, hlvl) : -3; }
 int mmSend(void *, const Sm8750MmCmd *cmds, unsigned n)
 {
-  if (!mapRsc()) return -19;
-  RpmhCmd c[3];
-  for (unsigned i = 0; i < n && i < 3; ++i) c[i] = {cmds[i].addr, cmds[i].data};
-  VrmResult res;
-  const int rc = rpmhSend(gRsc, gRscIo, c, n, res);
-  note("rsc: shared votes: %u command(s) (%#x=%#x%s) via sm8750_rpmh_write_batch %s (rc %d)", n, c[0].addr, c[0].data,
-       n > 1 ? ", ..." : "", rc == 0 ? "completed" : rc == -16 ? "NOT sent (busy)" : "NOT completed", rc);
-  return rc;
+  sm8750_rpmh_cmd batch[SM8750_MM_RESOURCES];
+  for (unsigned i = 0; i < n; ++i) batch[i] = {cmds[i].addr, cmds[i].data, 1};
+  const int kr = sm8750_rpmh_write_batch(0, batch, n);
+  note("rsc: shared votes: %u command(s) (%#x=%#x%s): kr %d", n, batch[0].addr, batch[0].data, n > 1 ? ", ..." : "", kr);
+  return kr ? -5 : 0;
 }
 void mmSleep(void *, uint32_t ms) { IOSleep(ms); }
 void mmReport(void *, uint32_t event, uint32_t a, uint32_t b)
@@ -570,12 +536,14 @@ class Ops {
     if (sharedRail(rail)) for (unsigned i=0;i<n;++i)
       if (cmds[i].reg==kVrmEnable && !cmds[i].value) return -1;
     const uint32_t base = survey ? survey->rails[rail].address : 0;
-    if (!base || !mapRsc()) {
-      note("rsc: %s: no RPMh address (or no DRV-2 mapping), nothing sent", kRails[rail].name);
+    if (!base) {
+      note("rsc: %s: no RPMh address, nothing sent", kRails[rail].name);
       return -19;
     }
-    VrmResult res;
-    const int rc = vrmSend(gRsc, gRscIo, base, cmds, n, res);
+    sm8750_rpmh_cmd batch[3];
+    if (n > sizeof batch / sizeof batch[0]) return -22;
+    for (unsigned i = 0; i < n; ++i) batch[i] = {base + cmds[i].reg, cmds[i].value, 1};
+    const int kr = sm8750_rpmh_write_batch(0, batch, n);
     char line[120] = {};
     size_t at = 0;
     for (unsigned i = 0; i < n && at < sizeof line - 24; ++i) {
@@ -587,9 +555,8 @@ class Ops {
       }
       at += size_t(written);
     }
-    note("rsc: %s (%#x): %s through TCS %d %s after %u ms", kRails[rail].name, base, line, res.tcs,
-         res.done ? "completed" : rc == -16 ? "NOT sent (no idle TCS)" : "NOT completed (left in flight, not used again)", res.waited);
-    return rc;
+    note("rsc: %s (%#x): %s: kr %d", kRails[rail].name, base, line, kr);
+    return kr ? -5 : 0;
   }
   int pmic(unsigned rail, RailState &r)
   {
