@@ -800,13 +800,7 @@ int main()
         CHECK(A830GmuBindMmio(&mmio,&io)==kIOReturnBadArgument);
         mmio.bytes[A830GmuWindowGpu]=sizeof gpu_window;
         CHECK(A830GmuBindMmio(&mmio,&io)==kIOReturnSuccess);
-        unsigned window=9;uint32_t offset=0;
-        CHECK(A830GmuDwordWindow(0x1F840,&window,&offset) && window==A830GmuWindowGmu && offset==0x47100);
-        CHECK(A830GmuDwordWindow(0x27880,&window,&offset) && window==A830GmuWindowCxMisc && offset==0x200);
-        CHECK(A830GmuDwordWindow(0x3C45,&window,&offset) && window==A830GmuWindowGpu && offset==0xF114);
-        CHECK(A830GmuDwordWindow(0x23B13,&window,&offset) && window==A830GmuWindowGmu && offset==0x57C4C);
-        CHECK(!A830GmuDwordWindow(0x28000,&window,&offset) && !A830GmuDwordWindow(0x1F840,nullptr,&offset));
-        checks+=16;
+        checks+=11;
     }
 
     /* The temporary GX vote (force-off step 6). */

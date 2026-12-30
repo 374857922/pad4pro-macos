@@ -94,15 +94,6 @@ IOReturn A830GmuBindMmio(A830GmuMmio *mmio,A830GmuIo *io)
     return kIOReturnSuccess;
 }
 
-bool A830GmuDwordWindow(uint32_t dword,unsigned *window,uint32_t *offset)
-{
-    if(!window || !offset)return false;
-    /* CX_MISC first: the end of the gmu window overlaps its first 0x1000 bytes. */
-    if(A830_CX_MISC_REG_IN_WINDOW(dword)) {*window=A830GmuWindowCxMisc;*offset=cxReg(dword);return true;}
-    if(A830_GPU_REG_IN_WINDOW(dword)) {*window=A830GmuWindowGpu;*offset=gpuReg(dword);return true;}
-    if(A830_GMU_REG_IN_WINDOW(dword)) {*window=A830GmuWindowGmu;*offset=gmuReg(dword);return true;}
-    return false;
-}
 /* --- CX timer (ARCHITECTURE 4.4.2) --------------------------------------------------------------------------------- */
 
 IOReturn a830CxTimerSeed(A830CxMisc &cx)

@@ -112,9 +112,6 @@ struct A830HfiStats {
 
 class A830Hfi {
 public:
-    /* The start options the board's knobs ask for (ARCHITECTURE 3.6): pagani-gpu-acd=1 adds M3 (the caller has sent the
-     * QMP val 1 message), pagani-gpu-hfi bit1 moves M8 behind the OOB; M7 is always asked; IFPC stays off (P0). */
-
     /* Builds the queue table in `shared` (16 KiB at GMU VA `iova`) and clears every index. Only while the GMU is held in
      * reset (before B1), never while it runs. io must be set first (it supplies the lock). */
     IOReturn init(volatile uint32_t *shared,uint64_t iova);                               /* Linux layout */

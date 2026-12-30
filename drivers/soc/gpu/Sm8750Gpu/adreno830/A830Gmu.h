@@ -286,9 +286,4 @@ public:
 enum : uint32_t {A830GmuStormLimit=64,A830GmuIrqHfi=1u<<0,A830GmuIrqAo=1u<<1};
 /* adreno830_status.irq_off bits of the two GMU interrupts (ARCHITECTURE 8.2). */
 enum : uint32_t {A830StatusIrqOffHfi=1u<<1,A830StatusIrqOffGmu=1u<<2};
-
-/* A GPU-space dword offset (A8XX_GMUCX_*, A8XX_GMUAO_*, A8XX_GMU_CM3_*TCM*, A8XX_CX_MISC_*, A8XX_RSCC_* is not one: it is
- * RSCC-relative) as the window and byte offset of A830GmuIo: GMU dwords to Gmu, CX_MISC dwords to CxMisc, the rest of the
- * first 0x40000 bytes to Gpu. false when the dword is in none (for adapters such as A830HfiIo, which speaks dwords). */
-bool A830GmuDwordWindow(uint32_t dword,unsigned *window,uint32_t *offset);
 #endif

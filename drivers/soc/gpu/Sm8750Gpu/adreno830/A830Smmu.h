@@ -186,7 +186,6 @@ private:
     uint32_t cbOffset(unsigned cb) const {return (survey_.global_pages+cb)*0x1000u;}
     /* The context bank a table I/O offset falls in, or -1 (global space, before the survey, beyond MaxBanks). */
     int tableBank(size_t at) const;
-    /* The bank's ASID as programmed (TTBR0[63:48] of its image; 0 before programContext). */
     /* The whole-bank invalidation of step 12 and 4.5.7 at the bank's register offset (the TLBSYNC wait follows): TLBIALL.
      * reg receives the register; non-zero on an I/O failure. */
     int invalidateBank(unsigned cb,uint32_t cb_offset,uint32_t *reg);
