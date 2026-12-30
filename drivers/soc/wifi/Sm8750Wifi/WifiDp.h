@@ -54,7 +54,6 @@ constexpr uint32_t kDpLinkNextAt = 4, kDpLinkMsduAt = 32, kDpLinkMsduBytes = 16,
 static_assert(kDpLinkMsduAt + kDpMsdusPerLink * kDpLinkMsduBytes == kDpLinkDescBytes, "MSDU link descriptor layout");
 // The longest link chain one SW2WBM0 batch returns.
 constexpr uint32_t kDpMaxLinkChain = kDpLinkReturnEntries - 1u;
-constexpr uint32_t kDpFrameMax = 1600;   // an 802.3 frame of en0 (1514 and a VLAN tag, rounded)
 // An AWDL MSDU over several receive buffers (an A-MSDU up to 7935 bytes, ath12k's 5-buffer limit).
 constexpr uint32_t kDpReasmBytes = 8192, kDpReasmMaxBufs = 5;
 
@@ -339,7 +338,7 @@ inline bool dpPlan(Dp &dp, Arena &arena, HttRx *rx)
   return true;
 }
 
-// The register blocks dpProgram writes, in order. Block 0 only reads.
+// The register blocks dpProgramBlocks writes, in order. Block 0 only reads.
 enum DpBlock : uint32_t {
   kDpBlockProbe = 0,    // reads: the reorder unit's general enable, the idle link ring's misc
   kDpBlockTcl = 1,      // TCL data ring 1
@@ -455,11 +454,6 @@ inline void dpProgramBlocks(Dp &dp, const ChipIo &io, uint64_t msiAddress, Trace
     }
   }
   dp.programmed = true;
-}
-
-inline void dpProgram(Dp &dp, const ChipIo &io, uint64_t msiAddress)
-{
-  dpProgramBlocks(dp, io, msiAddress, [](uint32_t) {});
 }
 
 // True when the hardware would rewrite the entries' cookies (something else set conversion up): the log says so.

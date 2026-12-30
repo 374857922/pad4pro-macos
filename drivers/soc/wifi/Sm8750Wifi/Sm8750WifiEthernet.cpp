@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Sm8750WifiEthernet: the macOS side of the Wi-Fi path as docs/drivers/wifi.md section 5.2 B settles it — **an Ethernet-like
-// interface, not a Wi-Fi one**: an IOEthernetController whose interface is the tablet's built-in primary en0, as a MacBook's
-// Wi-Fi is. With Sm8750Wifi's level 8 it carries the station's frames (802.3 both ways) through Sm8750Wifi's network boundary
-// (Sm8750WifiNet.h): it attaches with sm8750_wifi_net_attach, its output goes to sm8750_wifi_net_send, Sm8750Wifi's thread hands it
-// the received frames and the link's state (up once the port is authorized, down when the association ends). EAPOL frames
-// never come here: they are the 802.1X port's (docs §13.7).
+// Sm8750WifiEthernet: the macOS side of the Wi-Fi path, an Ethernet-like interface: an IOEthernetController whose interface is
+// the tablet's built-in primary en0, as a MacBook's Wi-Fi is. It carries the station's frames (802.3 both ways) through
+// Sm8750Wifi's network boundary (Sm8750WifiNet.h): its output goes to sm8750_wifi_net_send_mbuf, Sm8750Wifi's thread hands it
+// the received frames and the link's state (up once the port is authorized, down when the association ends).
 //
 // Why a separate kext: the controller needs IONetworkingFamily, and Sm8750Wifi — which owns the chip, the rails and the DMA
 // window — needs nothing of it. Its provider is Sm8750Wifi, the Wi-Fi function, which carries what a Mac's device tree carries

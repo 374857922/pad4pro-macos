@@ -360,7 +360,6 @@ constexpr uint32_t kMhiChdbOff = 0x18, kMhiCrdbLo = 0x70, kMhiCrdbHi = 0x74;
 constexpr uint32_t kTreTypeTransfer = 2, kTreCmdStart = 18, kTreCmdStop = 17, kTreCmdReset = 16;
 constexpr uint32_t kEvTypeTransfer = 0x22, kEvTypeCmdCompletion = 0x21, kEvTypeStateChange = 0x20, kEvTypeEeChange = 0x40;
 constexpr uint32_t kEvCodeSuccess = 1, kEvCodeEot = 2, kEvCodeOverflow = 3, kEvCodeEob = 4, kEvCodeOob = 5, kEvCodeDbMode = 6;
-constexpr uint32_t kEvCodeUndefined = 0x10, kEvCodeBadTre = 0x11;
 constexpr uint32_t kTreIeot = 1u << 9, kTreIeob = 1u << 8, kTreChain = 1u << 0, kTreBei = 1u << 10;
 // A channel context's words: configuration (channel state 7:0, burst mode 9:8, poll configuration 15:10), type (1 outbound to the
 // device, 2 inbound), the event ring it reports on; then base, length, read and write pointers (64-bit each).
@@ -516,7 +515,6 @@ constexpr uint32_t kCeSrcDescWords = 4, kCeDstDescWords = 2, kCeStatusDescWords 
 // source: word0 address low, word1 address high (7:0) | byte swap (9) | gather (11) | length (31:16), word2 an identifier the
 // status entry carries back (15:0), word3 the ring identifier (27:20) and the loop count (31:28).
 constexpr uint32_t kCeDescAddrHiMask = 0xffu, kCeDescLenShift = 16, kCeDescLenMask = 0xffffu;
-constexpr uint32_t kCeDescGather = 1u << 11, kCeDescByteSwap = 1u << 9;
 constexpr uint32_t kCeDescMetaMask = 0xffffu, kCeDescRingIdShift = 20;
 // status: word0 length (31:16) and the same flags, word3 the identifier (15:0) the source descriptor carried.
 constexpr uint32_t kCeStatusLenShift = 16, kCeStatusLenMask = 0xffffu;
@@ -618,7 +616,6 @@ constexpr uint32_t kWmiCfgNumVdevs = 4, kWmiCfgNumPeers = 16, kWmiCfgNumTids = 3
 // the acknowledgement signal strength in flag1; "work out the next beacon count" and "no address-table indications" in flags2.
 constexpr uint32_t kWmiCfgFlag1 = (1u << 5) | (1u << 18);
 constexpr uint32_t kWmiCfgFlags2 = (1u << 9) | (1u << 18);
-constexpr uint32_t kWmiMaxMemRequests = 32;       // how many the firmware may ask for in its service-ready event
 constexpr uint32_t kWmiPdevIdSoc = 0;
 // A station virtual device, and the scan this level runs on it.
 constexpr uint32_t kWmiVdevTypeStation = 2, kWmiVdevSubtypeNone = 0;
@@ -890,7 +887,6 @@ constexpr uint32_t kWmiCipherNone = 0, kWmiCipherTkip = 2, kWmiCipherCcmp = 4, k
 constexpr uint32_t kWmiTkipMicBytes = 8;   // each Michael key of a TKIP key (transmit, then receive)
 constexpr uint32_t kWmiPeerFlagAuth = 0x1, kWmiPeerFlagQos = 0x2, kWmiPeerFlagNeedPtk4Way = 0x4, kWmiPeerFlagNeedGtk2Way = 0x10,
                    kWmiPeerFlagPmf = 0x08000000;
-constexpr uint32_t kWmiRateCck = 0x80;            // a legacy rate byte: 500 kb/s units, bit 7 for the CCK rates
 constexpr uint32_t kAssocListenInterval = 5;      // beacons, as this firmware's own host and its 802.11 layer send it
 // A management frame out (WMI_MGMT_TX_SEND): device, a descriptor number of the host's (it comes back in the completion), the
 // frequency (0: the device's own channel), the frame's bus address (low, high), the frame's length, how many of its bytes are
@@ -914,7 +910,6 @@ constexpr uint16_t kDot11ReasonLeaving = 3, kDot11ReasonClass2 = 6, kDot11Reason
                    kDot11ReasonGroupKeyTimeout = 16;
 // RSN suites: the 00-0F-AC organisation; ciphers 2 TKIP, 4 CCMP; key management 2 PSK, 6 PSK with SHA-256, 8 SAE. RSN
 // capability bits 6 (management frame protection required) and 7 (capable).
-constexpr uint32_t kRsnOui = 0x000fac;
 constexpr uint8_t kRsnCipherTkip = 2, kRsnCipherCcmp = 4, kRsnAkm8021x = 1, kRsnAkmPsk = 2, kRsnAkm8021xSha256 = 5,
                   kRsnAkmPskSha256 = 6, kRsnAkmSae = 8;
 constexpr uint8_t kRsnMgmtCipherBipCmac128 = 6;

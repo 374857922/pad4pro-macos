@@ -725,6 +725,5 @@ inline int wlfwTimedOut(WlfwClient &c)
   return c.step;
 }
 
-inline bool wlfwFinished(const WlfwClient &c) { return c.step == kWlfwStepDone; }
 
 }  // namespace sm8750wifi

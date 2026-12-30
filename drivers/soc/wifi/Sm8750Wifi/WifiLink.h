@@ -1293,6 +1293,5 @@ inline void linkDisable(Link &link)
   ceStop(*link.ce, link.io);
 }
 
-inline bool linkFinished(const Link &link) { return link.step == kLinkDone || link.step == kLinkHandOff; }
 
 }  // namespace sm8750wifi

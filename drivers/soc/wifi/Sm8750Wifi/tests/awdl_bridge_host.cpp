@@ -333,7 +333,8 @@ static void testFullLifecycleAndData()
   stepUntil(AwdlState::WaitingTeardownDelete, 6);
   feedVdevDeleteResp(*bridge, kAwdlVdevId, t * 1000);
   stepUntil(AwdlState::Off, 4);
-  assert(bridge->state == AwdlState::Off && bridge->stats.teardowns == 1u && bridge->peers.usedCount() == 0u);
+  assert(bridge->state == AwdlState::Off && bridge->stats.teardowns == 1u);
+  for (const PeerSlot &s : bridge->peers.slots) assert(s.state == PeerState::Free);
   assert(bridge->mgmtInFlight == 0u && bridge->dataWmiInFlight == 0u);
   assert(radio.maxWmiPerStep == 1u);
 

@@ -63,12 +63,14 @@ static void testCodec()
   QmiWriter w;
   qmiBegin(w, buffer, sizeof buffer, kQmiRequest, 0x1234, 0x0034);
   qmiU8(w, 0x10, 0x5a);
-  qmiU16(w, 0x11, 0xbeef);
   qmiU32(w, 0x12, 0xdeadbeef);
   qmiU64(w, 0x13, 0x0123456789abcdefull);
   qmiString(w, 0x14, "WIN", 16);
   const uint8_t payload[5] = {1, 2, 3, 4, 5};
-  qmiBytes(w, 0x15, payload, sizeof payload, 2);
+  qmiTlvBegin(w, 0x15);
+  qmiLe(w, sizeof payload, 2);
+  for (uint8_t b : payload) qmiLe(w, b, 1);
+  qmiTlvEnd(w);
   const uint32_t length = qmiEnd(w);
   CHECK(length == w.length && length > kQmiHeaderBytes);
   CHECK(buffer[0] == kQmiRequest && buffer[1] == 0x34 && buffer[2] == 0x12 && buffer[3] == 0x34 && buffer[4] == 0x00);
@@ -78,11 +80,9 @@ static void testCodec()
   CHECK(qmiParse(buffer, length, m));
   CHECK(m.type == kQmiRequest && m.transaction == 0x1234 && m.message == 0x0034);
   uint8_t u8 = 0;
-  uint16_t u16 = 0;
   uint32_t u32 = 0;
   uint64_t u64 = 0;
   CHECK(qmiReadU8(m, 0x10, &u8) && u8 == 0x5a);
-  CHECK(qmiReadU16(m, 0x11, &u16) && u16 == 0xbeef);
   CHECK(qmiReadU32(m, 0x12, &u32) && u32 == 0xdeadbeef);
   CHECK(qmiReadU64(m, 0x13, &u64) && u64 == 0x0123456789abcdefull);
   uint32_t size = 0;
@@ -936,7 +936,7 @@ struct Host {
     CHECK(ipcrRxPosted(transport) == 0);   // channel 21 is not running yet: nothing is posted into its ring
     CHECK(ipcrStart(transport, device.io(), kChanIpcrIn));
     turn();
-    CHECK(ipcrRunning(transport));
+    CHECK(transport.started[0] && transport.started[1]);
     CHECK(ipcrRxPosted(transport) == kIpcrRxBuffers);   // the walk after 21's start posted them, once 21 ran
     CHECK(ipcrPostRx(transport, device.io()) == 0);
     qcom_qrtr_start(&router);
@@ -1007,7 +1007,7 @@ static void testTransport()
   CHECK(h.transport.started[0] && !h.transport.started[1]);
   CHECK(ipcrStart(h.transport, h.device.io(), kChanIpcrIn));
   h.turn();
-  CHECK(ipcrRunning(h.transport));
+  CHECK(h.transport.started[0] && h.transport.started[1]);
   CHECK(h.device.commandsSeen == 3 && h.transport.commands == 3 && h.transport.commandErrors == 0);
   CHECK(ipcrChanState(h.transport.out) == kChanStateRunning && ipcrChanState(h.transport.in) == kChanStateRunning);
   // The M0 answer: both event rings, and both running channels, rung again with what their contexts hold.
@@ -1104,7 +1104,7 @@ static void testRings()
     CHECK(h.side->staleDoorbells == 0);   // not even a doorbell for the channel that is not running
     CHECK(ipcrStart(h.transport, h.device.io(), kChanIpcrIn));
     h.turn();
-    CHECK(ipcrRunning(h.transport) && ipcrRxPosted(h.transport) == kIpcrRxBuffers);
+    CHECK(h.transport.started[0] && h.transport.started[1] && ipcrRxPosted(h.transport) == kIpcrRxBuffers);
     const uint8_t *in = mhiChannelCtx(h.contexts, kChanIpcrIn);
     const uint64_t wp = h.transport.in.bus + uint64_t(kIpcrRxBuffers) * kMhiElement;
     CHECK(get64(in + kChanWp) == wp && h.device.reg64(h.device.chdb + 8 * kChanIpcrIn) == wp && h.transport.in.doorbells == 1);
@@ -1351,7 +1351,7 @@ static void testClient()
   const WlfwIo io = ioOf(h);
   CHECK(wlfwStart(h.client, io));
   CHECK(h.run() == kWlfwStepDone);
-  CHECK(wlfwFinished(h.client) && h.client.error == kWlfwErrNone);
+  CHECK(h.client.step == kWlfwStepDone && h.client.error == kWlfwErrNone);
   // What the firmware told us.
   CHECK(h.client.radios == 2 && h.client.singleChipMlo && h.client.boardId == 0x21);
   CHECK(h.client.chipId == 0x20 && h.client.chipFamily == 0x4b && h.client.socId == 0x400);
@@ -1684,12 +1684,10 @@ static void testWindow()
     const uint64_t iova = kIovaWindowBase + uint64_t(block) * kIovaBlockBytes;
     CHECK(iova::translate(w, iova) == arenaPa + uint64_t(block) * kIovaBlockBytes);
     CHECK(iova::translate(w, iova + 0x1000) == arenaPa + uint64_t(block) * kIovaBlockBytes + 0x1000);
-    CHECK(iova::busOf(w, uint64_t(block) * kIovaBlockBytes) == iova);
   }
   CHECK(iova::translate(w, kIovaWindowBase - 0x1000) == 0);                    // just below the window
   CHECK(iova::translate(w, kIovaWindowBase + w.bytes) == 0);                   // just above it
   CHECK(iova::translate(w, 0x40000000) == 0);                                  // another gigabyte: nothing is mapped
-  CHECK(iova::busOf(w, w.bytes) == 0);
   // Default non-coherent VMSAv8-64 block descriptor pairs with default apply(coherent=false, MAIR0=0x44):
   // UXN(54)|PXN(53)|AF(10)|AP_RW(6)|AttrIndx0(0)|Block(0).
   CHECK(iova::blockDesc(arenaPa) == (arenaPa | 0x0060000000000441ull));

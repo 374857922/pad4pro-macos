@@ -60,35 +60,15 @@ inline void mb()
 // second ELF; on WCN7850 the file is one image and BHIe carries all of it. The test is the four bytes at `sblBytes` (facts: the
 // vendor MHI host's `tme_supported_image` and mainline's firmware loader both look at exactly that).
 struct FwLayout {
-  uint32_t sblOffset = 0, sblBytes = 0, imageOffset = 0, imageBytes = 0;
+  uint32_t sblBytes = 0, imageOffset = 0, imageBytes = 0;
   bool split = false;
 };
 constexpr unsigned kElfMagicBytes = 4;
-inline bool firmwareLayout(const uint8_t *head, uint32_t headBytes, uint32_t bytes, uint32_t sblBytes, FwLayout &out)
+// The caller reads only the four bytes at `sblBytes` (no 7 MiB copy of the image is ever on the heap): `magic` is those four
+// bytes, or a null pointer when the file ends before them.
+inline bool firmwareLayout(const uint8_t *magic, uint32_t bytes, uint32_t sblBytes, FwLayout &out)
 {
   if (!bytes || !sblBytes) return false;
-  out.sblOffset = 0;
-  out.sblBytes = bytes < sblBytes ? bytes : sblBytes;
-  out.imageOffset = 0;
-  out.imageBytes = bytes;
-  out.split = false;
-  if (bytes <= sblBytes || bytes - out.sblBytes < kElfMagicBytes) return true;
-  if (!head || headBytes < sblBytes + kElfMagicBytes) return false;
-  const uint8_t *at = head + sblBytes;
-  if (at[0] == 0x7f && at[1] == 'E' && at[2] == 'L' && at[3] == 'F') {
-    out.imageOffset = sblBytes;
-    out.imageBytes = bytes - sblBytes;
-    out.split = true;
-  }
-  return true;
-}
-
-// The same rule when the caller has only the four bytes at `sblBytes` (the kext reads them from the file, so that no 7 MiB copy of
-// the image is ever on the heap): `magic` is those four bytes, or a null pointer when the file ends before them.
-inline bool firmwareLayoutFromMagic(const uint8_t *magic, uint32_t bytes, uint32_t sblBytes, FwLayout &out)
-{
-  if (!bytes || !sblBytes) return false;
-  out.sblOffset = 0;
   out.sblBytes = bytes < sblBytes ? bytes : sblBytes;
   out.imageOffset = 0;
   out.imageBytes = bytes;

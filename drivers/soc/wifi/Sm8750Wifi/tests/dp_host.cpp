@@ -127,7 +127,7 @@ int main()
   ChipIo io{&chip, chipRead, chipWrite};
   chip.regs[kDpReoMiscCtrl] = 0xffffffffu;   // what is there already: only the fragment and BAR fields change
   chip.regs[kDpReoGenEnable] = 0x1;
-  dpProgram(dp, io, kMsiAddress);
+  dpProgramBlocks(dp, io, kMsiAddress, [](uint32_t) {});
   CHECK(dp.programmed);
   // The rings the chip produces into interrupt, with ath12k's thresholds (an entry is eight words; the timer counts 8 us).
   const struct { uint32_t r0, entries, us; } interrupts[] = {
@@ -1006,7 +1006,7 @@ int main()
     arena.used = 0;
     CHECK(httPlan(rx, arena) && dpPlan(dp, arena, &rx));
     httFill(rx);
-    dpProgram(dp, io, kMsiAddress);
+    dpProgramBlocks(dp, io, kMsiAddress, [](uint32_t) {});
     HttRing &burstRefill = rx.ring[kHttRefill];
     burstRefill.announced = true;
     uint32_t produced = 0, delivered = 0;

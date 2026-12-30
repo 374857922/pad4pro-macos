@@ -291,7 +291,7 @@ static void testAwdlRx()
   assert(dpPlan(dp, arena, &rx));
   FakeIo fake;
   ChipIo io{&fake, FakeIo::rd, FakeIo::wr};
-  dpProgram(dp, io, 0x120c01000ull);
+  dpProgramBlocks(dp, io, 0x120c01000ull, [](uint32_t) {});
   assert(dp.programmed && !rx.errDstOwnedByDp);
   dpAwdlRx(dp, true);
   assert(rx.errDstOwnedByDp);
@@ -1316,29 +1316,22 @@ static void testDeterministicPeerLifecycle()
   // Duplicate MAC across VDEVs rejected.
   assert(t.beginCreate(1, staAp) < 0);
 
-  // AWDL peer create -> active -> TX in flight -> flush blocks delete until drained -> BOTH unmap + deleteResp required.
+  // AWDL peer create -> active -> flush -> delete -> BOTH unmap + deleteResp required.
   const int awdlIdx = t.beginCreate(1, macA);
   assert(awdlIdx == 1);
-  assert(!t.canSubmitTx(awdlIdx));
+  assert(!t.readyForDelete(awdlIdx));
   assert(t.onPeerMap(1, macA, 2, 0x20, 0x3, true));
-  assert(t.canSubmitTx(awdlIdx));
-  t.onTxSubmit(2);
-  t.onTxSubmit(2);
+  assert(t.slots[awdlIdx].state == PeerState::Active);
   assert(t.beginFlush(1, macA));
-  assert(!t.canSubmitTx(awdlIdx));
-  assert(!t.readyForDelete(awdlIdx));
-  t.onTxComplete(2);
-  assert(!t.readyForDelete(awdlIdx));
-  t.onTxComplete(2);
   assert(t.readyForDelete(awdlIdx));
   assert(t.beginDelete(awdlIdx));
 
   // Arrival of only HTT_PEER_UNMAP2 does NOT free the slot yet.
   assert(!t.onPeerUnmap(2, macA));
-  assert(t.vdevCount(1) == 1u);
+  assert(t.findByMac(macA) == awdlIdx);
   // Arrival of WMI_PEER_DELETE_RESP completes teardown and frees the slot; STA peer untouched.
   assert(t.onPeerDeleteResp(1, macA));
-  assert(t.vdevCount(1) == 0u && t.vdevCount(0) == 1u);
+  assert(t.findByMac(macA) < 0 && t.findByMac(staAp) == staIdx);
 
   // Reverse arrival order (WMI_PEER_DELETE_RESP first, then HTT_PEER_UNMAP2) also frees cleanly.
   const int idx2 = t.beginCreate(1, macA);
@@ -1346,30 +1339,30 @@ static void testDeterministicPeerLifecycle()
   assert(t.beginFlush(1, macA) && t.beginDelete(idx2));
   assert(!t.onPeerDeleteResp(1, macA));
   assert(t.onPeerUnmap(3, macA));
-  assert(t.vdevCount(1) == 0u && t.usedCount() == 1u);
+  assert(t.findByMac(macA) < 0 && t.findByMac(staAp) == staIdx);
 
   // Late HTT_PEER_MAP arriving while Flushing must keep TX blocked and still wait for HTT_PEER_UNMAP.
   const uint8_t macB[6] = {0x02, 0xaa, 0x05, 0x06, 0x07, 0x08};
   const int idx3 = t.beginCreate(1, macB);
   assert(idx3 >= 0 && t.beginFlush(1, macB));
   assert(t.onPeerMap(1, macB, 4, 0x22, 0x5, true));
-  assert(!t.canSubmitTx(idx3));
+  assert(t.slots[idx3].state == PeerState::Flushing);
   assert(t.beginDelete(idx3));
   assert(!t.onPeerDeleteResp(1, macB));
-  assert(t.vdevCount(1) == 1u);
+  assert(t.findByMac(macB) == idx3);
   assert(t.onPeerUnmap(4, macB));
-  assert(t.vdevCount(1) == 0u && t.usedCount() == 1u);
+  assert(t.findByMac(macB) < 0 && t.findByMac(staAp) == staIdx);
 
   // Late HTT_PEER_MAP arriving after beginDelete() clears premature unmapSeen=true and waits for HTT_PEER_UNMAP.
   const uint8_t macC[6] = {0x02, 0xaa, 0x09, 0x0a, 0x0b, 0x0c};
   const int idx4 = t.beginCreate(1, macC);
   assert(idx4 >= 0 && t.beginFlush(1, macC) && t.beginDelete(idx4));
   assert(t.onPeerMap(1, macC, 5, 0x23, 0x6, true));
-  assert(!t.canSubmitTx(idx4));
+  assert(t.slots[idx4].state == PeerState::Deleting);
   assert(!t.onPeerDeleteResp(1, macC));
-  assert(t.vdevCount(1) == 1u);
+  assert(t.findByMac(macC) == idx4);
   assert(t.onPeerUnmap(5, macC));
-  assert(t.vdevCount(1) == 0u && t.usedCount() == 1u);
+  assert(t.findByMac(macC) < 0 && t.findByMac(staAp) == staIdx);
 }
 
 }  // namespace

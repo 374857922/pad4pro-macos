@@ -124,12 +124,6 @@ inline uint64_t translate(const Window &w, uint64_t iova)
   return (l2 & kOutMask & ~(uint64_t(kIovaBlockBytes) - 1)) | (iova & (kIovaBlockBytes - 1));
 }
 
-// The chip's address for an offset in the window (0 when it is outside what was mapped).
-inline uint64_t busOf(const Window &w, uint64_t offset)
-{
-  return offset < w.bytes ? uint64_t(w.base) + offset : 0;
-}
-
 // ---- the plan: a stream-match group and a context bank for the stream ----
 struct Plan {
   unsigned groups = 0, banks = 0, pages = 0, slot = ~0u, bank = ~0u, pasize = 0;

@@ -1009,7 +1009,7 @@ static void testLadder()
   h.begin(options);
   h.firmware.sendReady();
   CHECK(h.run() == kLinkHandOff);
-  CHECK(h.link.error == kLinkErrNone && linkFinished(h.link));
+  CHECK(h.link.error == kLinkErrNone);
   // The transport's handshake.
   CHECK(h.firmware.connectSeen && h.firmware.setupSeen);
   CHECK(h.link.htc.credits == h.firmware.credits && h.link.htc.creditSize == h.firmware.creditSize);
@@ -1352,7 +1352,7 @@ static void testHandOff()
   h.begin(options);
   h.firmware.sendReady();
   CHECK(h.run() == kLinkHandOff);
-  CHECK(linkFinished(h.link) && h.link.error == kLinkErrNone);
+  CHECK(h.link.step == kLinkHandOff && h.link.error == kLinkErrNone);
   // both rounds ran, nothing was deleted, and the device took the profile's address
   CHECK(h.firmware.scansSeen == 2 && !h.firmware.deleteSeen);
   CHECK(std::memcmp(h.firmware.vdevMac, own, 6) == 0 && std::string(h.link.vdevMacFrom) == "the owner");
@@ -1761,8 +1761,7 @@ static void testTransport()
   CHECK(htcParseConnectResp(htc, answer, sizeof answer, connect));
   CHECK(connect.endpoint == 2 && connect.maxMessage == 2048 && !connect.refused);
   CHECK(htcEndpointOpen(htc, connect, 3, 2, true, htc.credits));
-  CHECK(htcEndpointOf(htc, uint16_t(kSvcWmiControl)) == 2);
-  CHECK(htc.ep[2].credits == 4);
+  CHECK(htc.ep[2].service == uint16_t(kSvcWmiControl) && htc.ep[2].credits == 4);
   // A refused service, and an answer naming an endpoint this driver cannot use.
   uint8_t refused[12] = {};
   put32(refused, uint32_t(kHtcMsgConnectServiceResp) | uint32_t(kSvcWmiControl) << kHtcServiceShift);

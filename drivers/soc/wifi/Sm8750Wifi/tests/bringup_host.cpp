@@ -446,28 +446,18 @@ static void testBarArithmetic()
 static void testFirmwareLayout()
 {
   FwLayout out;
-  std::vector<uint8_t> head(kMhiSblBytes + 8, 0);
+  const uint8_t elf[4] = {0x7f, 'E', 'L', 'F'}, other[4] = {0, 0, 0, 0};
   // one image (WCN7850): nothing that looks like an ELF after the boot loader
-  CHECK(firmwareLayout(head.data(), uint32_t(head.size()), 2 * kMhiSblBytes, kMhiSblBytes, out));
+  CHECK(firmwareLayout(other, 2 * kMhiSblBytes, kMhiSblBytes, out));
   CHECK(!out.split && out.imageOffset == 0 && out.imageBytes == 2 * kMhiSblBytes && out.sblBytes == kMhiSblBytes);
   // a boot loader and a second ELF (peach)
-  head[kMhiSblBytes] = 0x7f;
-  head[kMhiSblBytes + 1] = 'E';
-  head[kMhiSblBytes + 2] = 'L';
-  head[kMhiSblBytes + 3] = 'F';
-  CHECK(firmwareLayout(head.data(), uint32_t(head.size()), 6930496, kMhiSblBytes, out));
+  CHECK(firmwareLayout(elf, 6930496, kMhiSblBytes, out));
   CHECK(out.split && out.imageOffset == kMhiSblBytes && out.imageBytes == 6930496 - kMhiSblBytes);
   // a file smaller than the boot loader: one image, no second part
-  CHECK(firmwareLayout(head.data(), uint32_t(head.size()), 1024, kMhiSblBytes, out));
+  CHECK(firmwareLayout(nullptr, 1024, kMhiSblBytes, out));
   CHECK(!out.split && out.sblBytes == 1024 && out.imageBytes == 1024);
-  CHECK(!firmwareLayout(nullptr, 0, 0, kMhiSblBytes, out));
-  CHECK(!firmwareLayout(head.data(), 16, 6930496, kMhiSblBytes, out));   // not enough of the head to judge
-  // the same from the four bytes alone
-  const uint8_t elf[4] = {0x7f, 'E', 'L', 'F'}, other[4] = {0, 0, 0, 0};
-  CHECK(firmwareLayoutFromMagic(elf, 6930496, kMhiSblBytes, out) && out.split);
-  CHECK(firmwareLayoutFromMagic(other, 6930496, kMhiSblBytes, out) && !out.split);
-  CHECK(!firmwareLayoutFromMagic(nullptr, 6930496, kMhiSblBytes, out));
-  CHECK(firmwareLayoutFromMagic(nullptr, 1024, kMhiSblBytes, out) && !out.split && out.sblBytes == 1024);
+  CHECK(!firmwareLayout(nullptr, 0, kMhiSblBytes, out));
+  CHECK(!firmwareLayout(nullptr, 6930496, kMhiSblBytes, out));   // the four bytes could not be read
 }
 
 static void testArena()

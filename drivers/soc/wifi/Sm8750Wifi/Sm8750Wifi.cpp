@@ -1634,7 +1634,7 @@ bool loadFirmware(FirmwarePlan &plan)
   uint8_t magic[kElfMagicBytes] = {};
   const bool haveMagic = plan.bytes > kMhiSblBytes &&
                          !sm8750_wifi_firmware_read(kAmssName, kMhiSblBytes, magic, sizeof magic);
-  if (!firmwareLayoutFromMagic(haveMagic ? magic : nullptr, plan.bytes, kMhiSblBytes, plan.layout)) {
+  if (!firmwareLayout(haveMagic ? magic : nullptr, plan.bytes, kMhiSblBytes, plan.layout)) {
     note("firmware: %s (%u bytes) has no usable layout", kAmssName, plan.bytes);
     return false;
   }
@@ -1648,7 +1648,7 @@ bool loadFirmware(FirmwarePlan &plan)
   }
   uint8_t *sbl = arenaAlloc(gArena, kMhiSblBytes, &plan.sblBus);
   if (!sbl) return note("firmware: the DMA window has no room for the boot loader"), false;
-  if (sm8750_wifi_firmware_read(kAmssName, plan.layout.sblOffset, sbl, plan.layout.sblBytes))
+  if (sm8750_wifi_firmware_read(kAmssName, 0, sbl, plan.layout.sblBytes))
     return note("firmware: the boot loader could not be read"), false;
   // The parts as the chip will read them, for the identity check below and the one after a failure: the boot loader's
   // buffer, then the segments. With peach's split the file is the buffer and the segments; with one image it is the segments.
@@ -3407,7 +3407,7 @@ sm8750_wifi_queue_handler gQueueHandler;
 bool gNetAttached, gNetToldAny;
 int gNetToldState = SM8750_WIFI_LINK_DOWN;
 NetQueue gTxQueue;       // frames of en0 and EAPOL frames of the port, for the ladder's thread to send
-uint32_t gNetSendDown, gNetSendFull, gNetSendSize, gNetSendOk;   // sm8750_wifi_net_send's answers (atomics)
+uint32_t gNetSendDown, gNetSendFull, gNetSendSize, gNetSendOk;   // sm8750_wifi_net_send_mbuf's answers (atomics)
 
 uint32_t netQueueAction(sm8750_wifi_queue_action action)
 {
@@ -3907,11 +3907,6 @@ void netTellLink(int state)
 
 }  // namespace
 
-extern "C" int sm8750_wifi_net_attach(const struct sm8750_wifi_net_client *client)
-{
-  return sm8750_wifi_net_attach_queue(client, nullptr);
-}
-
 extern "C" int sm8750_wifi_net_attach_queue(const struct sm8750_wifi_net_client *client, sm8750_wifi_queue_handler handler)
 {
   if (!client || client->version != SM8750_WIFI_NET_VERSION || !client->input || !client->flush || !client->link) return EINVAL;
@@ -3953,23 +3948,26 @@ extern "C" void sm8750_wifi_net_detach(void *ctx)
   IOLockUnlock(gNetCallLock);
 }
 
-template <class Copy>
-static int offerFrame(void *ctx, const uint8_t *header, uint32_t headerBytes, uint32_t length, bool retry,
-                      uint32_t csumFlags, Copy copy)
+extern "C" int sm8750_wifi_net_send_mbuf(void *ctx, mbuf_t packet, uint32_t length, int can_retry, uint32_t csum_flags)
 {
-  if (length < 14 || length > SM8750_WIFI_NET_FRAME_MAX) {
+  if (!ctx || !packet) return EINVAL;
+  uint8_t header[kNativeEapolHeaderBytes] = {};
+  const uint32_t headerBytes = length < sizeof header ? length : uint32_t(sizeof header);
+  if (length < 14 || length > SM8750_WIFI_NET_FRAME_MAX || mbuf_copydata(packet, 0, headerBytes, header) != 0) {
     __atomic_add_fetch(&gNetSendSize, 1u, __ATOMIC_RELAXED);
     return EMSGSIZE;
   }
   if (!gNetLock || !gTxLock) return ENETDOWN;
   IOLockLock(gTxLock);
   IOLockLock(gNetLock);
-  const bool allowed = gUserControl.allowed(gUserControl.read()) && (!ctx || (gNetAttached && gNetClient.ctx == ctx));
+  const bool allowed = gUserControl.allowed(gUserControl.read()) && gNetAttached && gNetClient.ctx == ctx;
   const NetInterfaceTx tx = allowed ? netInterfaceTx(gNetLink.enterprise, gNetLink.txData, gNetLink.txEapol, header,
                                                      headerBytes, length, gNetLink.own, gNetLink.bssid)
                                     : NetInterfaceTx{};
   IOLockUnlock(gNetLock);
-  const NetOffer result = netOffer(gTxQueue, tx.open, tx.traffic, retry, length, copy, csumFlags);
+  const NetOffer result = netOffer(gTxQueue, tx.open, tx.traffic, can_retry != 0, length, [&](NetFrame &f) {
+    return mbuf_copydata(packet, 0, length, f.bytes) == 0;
+  }, csum_flags);
   if (result == NetOffer::queued) wakeTx();
   IOLockUnlock(gTxLock);
   switch (result) {
@@ -3980,33 +3978,6 @@ static int offerFrame(void *ctx, const uint8_t *header, uint32_t headerBytes, ui
   case NetOffer::badFrame: __atomic_add_fetch(&gNetSendSize, 1u, __ATOMIC_RELAXED); return EMSGSIZE;
   }
   return EINVAL;
-}
-
-extern "C" int sm8750_wifi_net_send(const uint8_t *frame, uint32_t length)
-{
-  if (!frame) return EMSGSIZE;
-  return offerFrame(nullptr, frame, length, length, false, 0, [&](NetFrame &f) {
-    netdetail::copy(f.bytes, frame, length);
-    return true;
-  });
-}
-
-extern "C" int sm8750_wifi_net_send_mbuf(void *ctx, mbuf_t packet, uint32_t length, int can_retry, uint32_t csum_flags)
-{
-  if (!ctx || !packet) return EINVAL;
-  if (length < 14 || length > SM8750_WIFI_NET_FRAME_MAX) {
-    __atomic_add_fetch(&gNetSendSize, 1u, __ATOMIC_RELAXED);
-    return EMSGSIZE;
-  }
-  uint8_t header[kNativeEapolHeaderBytes] = {};
-  const uint32_t headerBytes = length < sizeof header ? length : uint32_t(sizeof header);
-  if (mbuf_copydata(packet, 0, headerBytes, header) != 0) {
-    __atomic_add_fetch(&gNetSendSize, 1u, __ATOMIC_RELAXED);
-    return EMSGSIZE;
-  }
-  return offerFrame(ctx, header, headerBytes, length, can_retry != 0, csum_flags, [&](NetFrame &f) {
-    return mbuf_copydata(packet, 0, length, f.bytes) == 0;
-  });
 }
 
 extern "C" void sm8750_wifi_enterprise_observe(uint32_t link_generation, uint64_t owner_id)

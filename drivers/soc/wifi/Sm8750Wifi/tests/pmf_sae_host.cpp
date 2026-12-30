@@ -35,6 +35,11 @@ static const uint8_t kOwn[6] = {0x02, 0x50, 0x49, 0x41, 0x4e, 0x04};
 static const uint8_t kAp[6] = {0x3c, 0x52, 0xa1, 0x10, 0x20, 0x30};
 static const uint8_t kBcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
+static void bipCmac(const uint8_t key[16], const uint8_t *data, uint32_t length, uint8_t tag[16])
+{
+  bipdetail::cmac(key, [data](uint32_t i) { return data[i]; }, length, tag);
+}
+
 static void testRfc4493Cmac()
 {
   // RFC 4493 Section 4 test vectors (key 2b7e151628aed2a6abf7158809cf4f3c).

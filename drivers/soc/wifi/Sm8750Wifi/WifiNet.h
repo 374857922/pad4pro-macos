@@ -444,13 +444,6 @@ inline NetOffer netOffer(NetQueue &q, bool open, NetTraffic traffic, bool canRet
   return NetOffer::queued;
 }
 
-template <class Copy>
-inline NetOffer netOffer(NetQueue &q, bool open, bool control, bool canRetry, uint32_t length, Copy copy,
-                         uint32_t csumFlags = 0)
-{
-  return netOffer(q, open, control ? NetTraffic::handshake : NetTraffic::data, canRetry, length, copy, csumFlags);
-}
-
 inline bool netQueuePut(NetQueue &q, const uint8_t *frame, uint32_t length, bool eapol)
 {
   return frame && netOffer(q, true, eapol ? NetTraffic::handshake : NetTraffic::data, false, length, [&](NetFrame &f) {
