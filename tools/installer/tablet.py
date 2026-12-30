@@ -5,8 +5,8 @@ steps (main.Installer) over the local backend (transport.LocalSerial, LocalFastb
 differently:
 
 - the backup (GPT, A-slot boot, init_boot and vendor_boot) and the resume state live in EFI/erhai-installer/ on the ESP,
-  which stays when the new GPT has it in the same place; before a GPT that takes the only backup away, the original
-  boot_a goes back to its partition;
+  which stays when the new GPT has it in the same place; before a GPT that takes the only backup away, Android's original
+  boot images go back to their partitions;
 - boot_a is not parked and nothing is trial-booted: the new boot_a is sealed with the AVB boot version of the boot_a ABL
   accepts now. An installation writes it last; a reset before then starts what boot_a held, and the installer, started
   again, carries on from the state on the ESP. An update writes it before the system and the ESP files change: a reset
@@ -751,7 +751,7 @@ class TabletInstaller(main.Installer):
             if f'assemble:{MACOS_NAME}' in self.state['completed'] and 'files:macos_esp' not in self.state['completed']:
                 self.state['completed'] = [k for k in self.state['completed'] if k != f'assemble:{MACOS_NAME}']
             new = self.table
-            cmd, stays, returns = None, True, False
+            cmd, stays, returns = None, True, []
             # This may be another version's environment than the one that stopped.
             self.state['completed'] = [key for key in self.state['completed'] if key != 'environment:macos_esp']
             if 'files:macos_esp' not in self.state['completed'] or self.state['region'] != self.region or \
@@ -777,10 +777,9 @@ class TabletInstaller(main.Installer):
             record = self.prepare_backup(esp)
             if 'android' in LAYOUT_SYSTEMS[self.args.layout] and record['android_source']:
                 self.check_aux_boot(record['current'], record)
-            # Only restore-android writes init_boot_a and vendor_boot_a: where they are not the original ones either, boot_a alone
-            # is no way back to Android.
-            changed = [name for name in main.TRIPLET if record['android'].get(name, record['current'][name]) != record['current'][name]]
-            returns = changed == ['boot_a'] and not (stays and esp.get('android'))
+            returns = [] if stays and esp.get('android') else [
+                name for name in ('init_boot_a', 'vendor_boot_a', 'boot_a')
+                if record['android'].get(name, record['current'][name]) != record['current'][name]]
             self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,
                               account=bool(self.account), table=asdict(new), completed=[], esp=False, keep_android_linux=keep,
                               debug_channel=bool(esp.get('debug')))
@@ -810,11 +809,13 @@ class TabletInstaller(main.Installer):
         self.finish()
 
     def repartition(self, original, new, cmd, returns):
-        """The GPT. With RETURNS, the original boot_a is only on what that takes away: it goes back to its partition first,
-        where the next start finds it if this one stops before the new ESP holds it."""
+        """The GPT. Android's original images of the partitions RETURNS are only on what that takes away: they go back first, where
+        the next start finds them if this one stops before the new ESP holds them; boot_a, which may start the boot menu, last, and
+        vendor_boot_a after init_boot_a, which original_android() has nothing to check against."""
         if returns:
             self.unchanged(original)
-            self.fb.flash('boot_a', self.work / 'backup/android/boot_a.img')
+        for name in returns:
+            self.fb.flash(name, self.work / f'backup/android/{name}.img')
         self.write_table(original, new, cmd)
 
     def format_esp(self, table, stays, keep):

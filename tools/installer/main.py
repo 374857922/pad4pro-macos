@@ -667,9 +667,8 @@ class Installer:
             if live_sizes[name]['sha256'] != record['android'][name]['sha256']
         ]
         need(not modified_aux,
-             f'Live {", ".join(modified_aux)} differ from stock Android; this installer does not write those '
-             'partitions. Restore stock Android first (e.g. tools/install restore-android or erhai-switch) before '
-             f'installing --layout {self.args.layout}')
+             f'Live {", ".join(modified_aux)} differ from stock Android. Restore stock Android first '
+             f'(e.g. tools/install restore-android or erhai-switch) before installing --layout {self.args.layout}')
 
     def unchanged(self, table):
         need(parse(self.channel.run('installer-device inspect')) == table, 'GPT changed since planning')

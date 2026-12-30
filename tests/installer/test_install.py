@@ -221,11 +221,11 @@ def sealed_boot(data, total_bytes=AUX_BYTES):
     return (data + bytes(total_bytes))[:total_bytes - 64] + b'AVBf' + bytes(60)
 
 
-def sealed_android(kernel, props):
+def sealed_android(kernel, props, **raw):
     """A stock boot_a holding KERNEL, with PROPS in its AVB footer."""
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'android.img'
-        HOOK['seal_boot_image'](make_v4_android_raw(kernel), BOOT_BYTES,
+        HOOK['seal_boot_image'](make_v4_android_raw(kernel, **raw), BOOT_BYTES,
                                 dict(rollback_index=3, rollback_index_location=0, flags=0, props=props), AVBTOOL, path)
         return path.read_bytes()
 

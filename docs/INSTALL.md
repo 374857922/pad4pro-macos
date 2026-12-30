@@ -114,8 +114,8 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 | `macos_nvram` | 清零 |
 | `macos` | 在分区上直接组装系统盘 |
 | `linux_rootfs`、`linux_data` | 含 Linux 的布局：重新建立并擦除，原有的 Ubuntu 数据会丢失；不写入系统 |
-| `boot_a` | 再次安装会移动 `macos_esp` 时，改分区表之前先写回备份里原厂的 `boot_a`；新的 `boot_a` 最后写入，写完整分区读回核对，随后在它所在磁盘的分区表里标记为“启动成功”，只改 `boot_a` 这一项的 A/B 属性位和校验值，改之前的扇区存进 ESP |
-| `init_boot_a`、`vendor_boot_a` | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
+| `boot_a` | 平板上已经不是原厂的 `boot_a`、分区表又要改动唯一一份备份所在的分区时，先写回备份里原厂的那份；新的 `boot_a` 最后写入，写完整分区读回核对，随后在它所在磁盘的分区表里标记为“启动成功”，只改 `boot_a` 这一项的 A/B 属性位和校验值，改之前的扇区存进 ESP |
+| `init_boot_a`、`vendor_boot_a` | 不写；只有 Ubuntu 换过它们、分区表又要改动唯一一份备份所在的分区时，才在 `boot_a` 之前先写回备份里原厂的那份。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
 | 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
 
 写盘之前，安装器把分区表和 A 槽的 `boot_a`、`init_boot_a`、`vendor_boot_a` 备份到 ESP 的 `EFI/erhai-installer/backup/`，“恢复 Android”用它。同一处的 `bootloader/` 目录另存这台平板自己的 `abl_a`、`abl_b`、`engineering_cdt_a`、`engineering_cdt_b`，只备份，安装器不写这几个分区，也不提供把它们写回的操作。以后再安装时保留第一次的备份；其间重新装过 Android 的，换成现在这份 Android 的。

@@ -28,6 +28,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 - **Updating on the desktop**: click Update in the panel of the menu bar. The download runs on the desktop, then the tablet restarts, installs and comes back to the desktop without another question. The update from 1.2.0 to this version still takes the earlier steps.
 - **Downloads** go on from where they broke off. Third-party mirrors of GitHub can be allowed, and the fastest is chosen; by default only GitHub is used. Every file is checked against the checksum from GitHub.
 - **Fresh installation**: on some tablets it stopped halfway and Android could only start its recovery, because of a wrong entry in the partition table they come with; fixed (#1283). On some tablets the installation environment had a dark screen; fixed (#1282).
+- **Installing again**: when the power goes during an installation over Ubuntu, the original boot images are still on the tablet, and Android can be restored afterwards.
 - **When a new version does not start**, the tablet stays on the previous one, and the menu bar says so, until the next update. A partition you added yourself no longer stops an update.
 
 **Display, graphics and touch**

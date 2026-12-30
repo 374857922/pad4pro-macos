@@ -88,6 +88,7 @@ class Tablet:
         self.mark_report = 'boot_a marked'
         self.failed_starts = 0   # what the boot guard counts
         self.slots = host.slots_line(aux[1])
+        self.archive = None    # Android's boot images as Ubuntu's switcher keeps them in linux_rootfs
         self.free = [48]       # the free runs of the macOS container, GiB
         self.at_commit = None  # the ESP as another macOS is committed
         self.checked = []      # the partitions fsck.fat ran on
@@ -205,7 +206,13 @@ class FakeShell(LocalSerial):
             return '\n'.join(f'{n} {len(self.read(n))}\n{host.sha(self.read(n))}  /dev/disk/by-partlabel/{n}'
                              for n in main.TRIPLET + main.BOOTLOADER if (t.root / 'dev/disk/by-partlabel' / n).is_file())
         if command == 'installer-device android-archive':
-            raise RuntimeError(f'mount: mounting {CFG["disk"]}16 on /run/linux failed: Invalid argument')
+            if not t.archive:
+                raise RuntimeError(f'mount: mounting {CFG["disk"]}16 on /run/linux failed: Invalid argument')
+            for name, data in t.archive.items():
+                path = self.path(f'/run/linux/var/lib/erhai/switch/android/{name.removesuffix("_a")}.img')
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            return ''
         if command == 'installer-device sensors':
             (self.root / 'run/sensors').mkdir(parents=True, exist_ok=True)
             (self.root / 'run/sensors/persist.tar').write_bytes(host.registry_tar())
@@ -227,8 +234,12 @@ class FakeShell(LocalSerial):
             fake.run(command)
             before, t.table = t.table, fake.table
             for p in before.parts:
-                if p.name == 'macos_esp' and not any((p.first, p.last) == (q.first, q.last) for q in t.table.parts):
+                if any((p.first, p.last) == (q.first, q.last) for q in t.table.parts):
+                    continue
+                if p.name == 'macos_esp':
                     shutil.rmtree(self.root / f'espfs/sda{p.number}')
+                if p.name == 'linux_rootfs':
+                    t.archive = None
             t.sysfs()
             t.events.append(('table', 'gpt'))
             return ''
@@ -250,6 +261,8 @@ class FakeShell(LocalSerial):
             return ''
         if words[0] == 'blkdiscard':
             t.events.append(('erase', t.name(words[1])))
+            if t.name(words[1]) == 'linux_rootfs':
+                t.archive = None
             return ''
         if words[:2] == ['resize2fs', '-P']:
             return f'Estimated minimum size of the filesystem: {t.ext4_least}'
@@ -599,7 +612,7 @@ class TabletFlows(unittest.TestCase):
         self.assertIn(f'args_file = "/{OWN_DIR}/cmdline"', menu)
         self.assertEqual(len(tomllib.loads(menu)['entry']), len(LAYOUT_SYSTEMS[layout]) + 4)
         self.assertIn(json.loads(files[tablet.BACKUP + '/backup.json'])['android_source'],
-                      ('current-stock-layout', 'earlier-backup'))
+                      ('current-stock-layout', 'earlier-backup', 'erhai-switch-android-archive'))
         self.assertEqual(files[tablet.BACKUP + '/android/boot_a.img'], self.android_boot)
         boot = self.boot_a(t)
         hooked = HOOK['inspect_hooked_boot'](boot)
@@ -1012,27 +1025,77 @@ class TabletFlows(unittest.TestCase):
                 self.run_installer(self.installer(t, 'install', 'macos', run=1))
                 self.assertEqual(self.backup(t), self.backup(first))
 
+    def boot_images(self, t):
+        return {name: (t.root / 'dev/disk/by-partlabel' / name).read_bytes() for name in main.TRIPLET}
+
+    def ubuntus_boot(self, t):
+        """Ubuntu's own boot images on T, as its switcher writes them."""
+        for name in ('init_boot_a', 'vendor_boot_a'):
+            (t.root / 'dev/disk/by-partlabel' / name).write_bytes(host.sealed_boot(b'ubuntu ' + name.encode()))
+        return t
+
+    def storage(self, t):
+        """What the backup of Android's boot images can come from after a power cut now: the table, the boot partitions, Ubuntu's
+        archive, and the installer's backup on the ESP (None without a file system there)."""
+        esp = next((t.root / f'espfs/sda{p.number}' for p in t.table.parts if p.name == 'macos_esp'), None)
+        return dict(table=t.table, boot=self.boot_images(t), archive=t.archive, esp={
+            name: data for name, data in t.esp().items() if name.startswith(tablet.BACKUP)} if esp and esp.is_dir() else None)
+
+    def kept_after_a_cut(self, state, name):
+        """Android's boot images as the installer, started again on a tablet with the storage STATE, finds and keeps them."""
+        t = self.tablet(state['table'], name=name)
+        for partition, data in state['boot'].items():
+            (t.root / 'dev/disk/by-partlabel' / partition).write_bytes(data)
+        t.archive = state['archive']
+        if state['esp'] is not None:
+            store = t.root / f'espfs/sda{t.table.part("macos_esp").number}'
+            store.mkdir()
+            for rel, data in state['esp'].items():
+                (store / rel).parent.mkdir(parents=True, exist_ok=True)
+                (store / rel).write_bytes(data)
+        app = self.installer(t, 'install', 'macos')
+        with contextlib.redirect_stdout(self.log):
+            app.connect()
+            app.prepare_backup(app.read_esp())
+        kept = {path.stem: path.read_bytes() for path in (app.backup_source / 'android').iterdir()}
+        shutil.rmtree(t.root)
+        shutil.rmtree(app.work)
+        return kept
+
     def test_a_cut_leaves_androids_boot_and_a_way_back_in(self):
-        """Before each write of an installation over an earlier one: Android's original boot image is on the tablet, and where the
-        ESP stays the boot menu starts the installer from it."""
-        for case, mode, layout, sizes, stays in (
-                ('in place', 'install', 'macos', None, True), ('another layout', 'install', 'android-linux-macos', None, False),
-                ('other sizes', 'install', 'android-macos', dict(android=96), False),
-                ('macOS again', 'reinstall-macos', None, None, True)):
+        """At each write of an installation, and half way through each boot image: the installer, started again, finds all of
+        Android's original boot images, and where the ESP stays the boot menu starts it."""
+        original = dict(zip(main.TRIPLET, (self.android_boot, *self.aux)))
+        installed = lambda name, layout='android-macos': self.install(layout, self.tablet(name=name))[0]
+        ubuntu = self.ubuntus_boot(self.tablet(
+            replace(host.original_table(), parts=host.original_table().parts[:17]),
+            host.sealed_android(host.make_arm64_image(b'ubuntu'), VERSION_PROPS, cmdline=b'erhai.boot=mainline'), 'ubuntu'))
+        switched = self.ubuntus_boot(self.tablet(ubuntu.table, name='switched'))   # Android's boot_a beside Ubuntu's other two
+        ubuntu.archive = switched.archive = original
+        for case, t, mode, layout, sizes, stays in (
+                ('stock', self.tablet(name='stock'), 'install', 'android-macos', None, False),
+                ('in place', installed('in-place'), 'install', 'macos', None, True),
+                ('another layout', installed('another'), 'install', 'android-linux-macos', None, False),
+                ('other sizes', installed('sizes'), 'install', 'android-macos', dict(android=96), False),
+                ('macOS again', installed('again'), 'reinstall-macos', None, None, True),
+                ('over Ubuntu', ubuntu, 'install', 'macos', None, False),
+                ('over Ubuntu, switched half way', switched, 'install', 'macos', None, False),
+                ('over Ubuntu and macOS', self.ubuntus_boot(installed('both', 'macos')), 'install', 'linux-macos', None, False)):
             with self.subTest(case):
-                t, _ = self.install('android-macos', self.tablet(name=case.replace(' ', '-')))
-                before = t.table.part('macos_esp')
+                place = lambda t=t: [(p.first, p.last) for p in t.table.parts if p.name == 'macos_esp']
+                before = place()
                 app = self.installer(t, mode, layout, run=1, sizes=sizes)
                 states = []
 
                 def watched(write, t=t, stays=stays, states=states):
                     def call(*args, **kwargs):
-                        files = t.esp()
-                        states.append(files)
-                        kept = tablet.BACKUP + '/android/boot_a.img', tablet.BACKUP + '/backup.json'
-                        self.assertTrue(self.boot_a(t) == self.android_boot or
-                                        kept[1] in files and files.get(kept[0]) == self.android_boot)
+                        states.append(self.storage(t))
+                        if args[0] in main.TRIPLET:
+                            half = len(states[-1]['boot'][args[0]]) // 2
+                            torn = Path(args[1]).read_bytes()[:half] + states[-1]['boot'][args[0]][half:]
+                            states.append(dict(states[-1], boot=states[-1]['boot'] | {args[0]: torn}))
                         if stays:
+                            files = t.esp()
                             directory = main.menu_config.installer_directory(files[main.MENU].decode())
                             self.assertEqual({name: files.get(f'{directory}/{name}') for name in tablet.ENV}, OWN_ENV)
                             self.assertIn('EFI/UniXNU/UniXNU.efi', files)
@@ -1042,21 +1105,16 @@ class TabletFlows(unittest.TestCase):
                 app.fb.flash, app.channel.simple = watched(app.fb.flash), watched(app.channel.simple)
                 self.run_installer(app)
                 self.assertGreater(len(states), 20)
+                distinct = []
+                for state in states:
+                    if state not in distinct:
+                        distinct.append(state)
+                for index, state in enumerate(distinct):
+                    self.assertEqual(self.kept_after_a_cut(state, f'{t.root.name}-cut-{index}') == original, True, index)
                 self.check_installed(t, layout or 'android-macos', **(sizes or {}))
-                after = t.table.part('macos_esp')
-                self.assertEqual((before.first, before.last) == (after.first, after.last), stays)
-
-    def test_an_installation_leaves_init_boot_and_vendor_boot_as_they_are(self):
-        """Ubuntu's here, with Android's on the ESP that the new GPT takes away: only restore-android writes them."""
-        t, _ = self.install('macos')
-        ubuntu = {name: host.sealed_boot(b'ubuntu ' + name.encode(), host.AUX_BYTES) for name in ('init_boot_a', 'vendor_boot_a')}
-        for name, data in ubuntu.items():
-            (t.root / 'dev/disk/by-partlabel' / name).write_bytes(data)
-        self.run_installer(self.installer(t, 'install', 'linux-macos', run=1))
-        self.check_installed(t, 'linux-macos')
-        self.assertEqual({name: (t.root / 'dev/disk/by-partlabel' / name).read_bytes() for name in ubuntu}, ubuntu)
-        for name, data in zip(('init_boot_a', 'vendor_boot_a'), self.aux):
-            self.assertEqual(self.esp_files(t)[f'{tablet.BACKUP}/android/{name}.img'], data)
+                self.assertEqual({name: self.boot_images(t)[name] for name in main.TRIPLET[1:]},
+                                 dict(zip(main.TRIPLET[1:], self.aux)))
+                self.assertEqual(before == place(), stays)
 
     def test_an_installation_stopped_between_the_gpt_and_the_backup_still_has_androids_boot(self):
         for index, (layout, sizes) in enumerate([('android-linux-macos', None), ('android-macos', dict(android=96)), ('macos', None)]):
