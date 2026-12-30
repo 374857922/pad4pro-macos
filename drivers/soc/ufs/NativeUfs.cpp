@@ -736,8 +736,8 @@ struct XnuResetPort {
   }
 };
 
-// Run by the thread that started the recovery (the engine's thread call, hostRecoverFault, the wake). Under gHost.lock throughout:
-// one UIC command at a time, and a system sleep's link steps wait for it.
+// Run by the engine's thread call, by hostRecoverFault and by the wake; the first of them resets the controller, the others wait for it
+// and return its result. Under gHost.lock: one UIC command at a time, and a system sleep's link steps wait for it.
 static bool hostRecoverRun (const char *reason)
 {
   const uint64_t t0 = mach_absolute_time ();
@@ -747,6 +747,11 @@ static bool hostRecoverRun (const char *reason)
     IOLockUnlock (gHost.lock);
     hostPowerLog ("recover: %s: the controller sleeps; the wake resets it", reason);
     return false;
+  }
+  if (!gAsyncEngine.takeReset ()) {
+    const bool up = !gHost.down;
+    IOLockUnlock (gHost.lock);
+    return up;
   }
   const uint32_t is = read32 (gHost.hc, 0x20), hcs = read32 (gHost.hc, 0x30), db = read32 (gHost.hc, 0x58);
   uint32_t uec[5];
@@ -778,11 +783,11 @@ static bool hostRecoverRun (const char *reason)
     ufsDmaWmb ();
   }
   gRecoverOwner = nullptr;
-  IOLockUnlock (gHost.lock);
   if (!ok) {
     gHost.down = true;
     gHost.ready = false;
   }
+  IOLockUnlock (gHost.lock);
   const unsigned rung = gAsyncEngine.finishRecovery (ok, stopped);
   __atomic_fetch_add (ok ? &native_ufs_recoveries : &native_ufs_recover_failures, 1, __ATOMIC_RELAXED);
   if (ok)
@@ -802,12 +807,11 @@ static void hostRecoverCall (thread_call_param_t, thread_call_param_t)
   hostRecoverRun ("a fatal status or a command timeout");
 }
 
-// A fault found in thread context: this thread runs the recovery. With one already running, false only when the transport is down:
-// the caller's next command is held by the engine until that recovery ends.
+// A fault found in thread context. With a recovery already running this joins it.
 static bool hostRecoverFault (const char *reason)
 {
-  if (gAsyncEngine.startRecovery ()) return hostRecoverRun (reason);
-  return !gHost.down && !gAsyncEngine.isDown ();
+  gAsyncEngine.startRecovery ();
+  return hostRecoverRun (reason);
 }
 
 static void hostRequeueCall (thread_call_param_t slot, thread_call_param_t)

@@ -203,6 +203,7 @@ class UfsAsyncEngine {
   uint64_t armedDeadline = 0;
   bool down = false;         // a recovery failed: the transport is down
   bool recovering = false;   // a recovery runs: the interrupt is masked, new commands are held
+  bool resetDue = false;     // and nobody has taken its reset yet
   bool autoHibern8 = false;  // AHIT != 0: monitor unexpected IS.UHES / IS.UHXS
   bool manualHibern8 = false; // manual DME_HIBERNATE_ENTER/EXIT UIC command in progress
   int8_t entryToSlot[32];
@@ -270,6 +271,7 @@ class UfsAsyncEngine {
   void beginRecoveryLocked (int cause, uint64_t reapTick, Deliveries &d, unsigned *cbCount)
   {
     queue.maskInterrupts ();
+    resetDue = true;
     recovering = true;
     ++recoveries;
     if (cause == kUfsAsyncTimeout) ++timeouts; else ++fatalCount;
@@ -576,8 +578,8 @@ public:
   }
 
   // A recovery for a reason found outside the interrupt (a register state before a command, a wake whose link did not come back).
-  // true: this call started it and the caller runs the error handler itself (then finishRecovery); false: one already runs (the
-  // caller waits for it) or the transport is down.
+  // true: this call started it and the caller runs the error handler itself; false: one already runs (the error handler waits for
+  // its reset) or the transport is down.
   bool startRecovery ()
   {
     Deliveries d;
@@ -595,6 +597,10 @@ public:
     deliver (d, cbCount);
     return true;
   }
+
+  // Under the error handler's lock. true once per recovery: the caller resets the controller and ends with finishRecovery. false: another
+  // thread has done both, or is about to do the second.
+  bool takeReset () { return __atomic_exchange_n (&resetDue, false, __ATOMIC_ACQ_REL); }
 
   // The error handler's end. ok: the controller is back; every held command is rung again with a fresh deadline (a taken-back one
   // after prepareRequeue, and failed instead once it has been requeued kUfsRequeueMax times). !ok: every held command fails and the

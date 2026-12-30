@@ -633,7 +633,42 @@ static void testFatalInterrupt ()
   // An externally started recovery (a register state before a command): the caller runs the handler itself.
   assert (engine.startRecovery () && !engine.startRecovery ());
   assert (port.recoveriesScheduled == 1 && engine.isRecovering ());
+  assert (engine.takeReset ());
   assert (engine.finishRecovery (true, true) == 0 && !engine.isRecovering ());
+}
+
+// The thread call of a recovery the controller's sleep put off, and the wake: whichever comes first resets the controller, and the
+// other leaves it as it is, during the recovery and after it.
+static void testOneResetPerRecovery ()
+{
+  FakeMmio mmio;
+  FakePort port { mmio };
+  UfsSdbQueue<FakeMmio> queue { mmio };
+  UfsAsyncEngine<UfsSdbQueue<FakeMmio>, FakePort> engine (queue, port);
+  engine.reset (32);
+  assert (!engine.takeReset ());
+  std::mutex handler;
+  std::atomic<unsigned> resets {0};
+  auto recover = [&] {
+    {
+      std::lock_guard<std::mutex> hold (handler);
+      if (!engine.takeReset ()) return;
+      ++resets;
+      mmio.write32 (0x24, 0);
+      mmio.is = 0;
+    }
+    std::this_thread::yield ();
+    engine.finishRecovery (true, true);
+  };
+  for (unsigned round = 1; round <= 200; ++round) {
+    mmio.is |= 0x10000U; // CONTROLLER_FATAL_ERROR
+    engine.handleInterrupt ();
+    assert (port.recoveriesScheduled == round && engine.isRecovering ());
+    std::thread call (recover), wake (recover);
+    call.join ();
+    wake.join ();
+    assert (resets == round && !engine.isRecovering () && mmio.ie != 0);
+  }
 }
 
 static void testRetryVerdict ()
@@ -964,6 +999,7 @@ int main ()
   testOcsInvalidReread ();
   testTimeoutRecoveryAndRequeue ();
   testFatalInterrupt ();
+  testOneResetPerRecovery ();
   testDisarmSubmitRace ();
   testMixedDeadlineNoLaterOverwrite ();
   testTimeoutStressConcurrency ();
