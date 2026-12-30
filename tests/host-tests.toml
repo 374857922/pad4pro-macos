@@ -1466,8 +1466,6 @@ git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_s2idle_policy.h \
   "$PWD/kernel/patches/xnu-12377.121.6/sm8750/k27/0064-k27-sm8750-llcc-island-live-1-and-sm8750-sleep-cancel-1.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pm_policy.h --include=osfmk/arm64/sm8750_s2idle_policy.h \
   "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-harden-s2idle-pon-kbd-wake-and-lid-reopen-cancel.patch"
-grep -q 'sm8750_kbd_status\[3\] = 0u' \
-  "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-harden-s2idle-pon-kbd-wake-and-lid-reopen-cancel.patch"
 grep -q 'cover reopened before lid sleep' \
   "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-harden-s2idle-pon-kbd-wake-and-lid-reopen-cancel.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_s2idle_policy.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-feed-the-s2idle-watchdog-from-the-PMIC-RTC-alarm.patch"

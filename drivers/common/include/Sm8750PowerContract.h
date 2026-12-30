@@ -132,10 +132,11 @@ cancelSystemSleep(const char *who, const char *why)
 	return root->callPlatformFunction("sm8750-sleep-cancel", false, const_cast<char *>(who), const_cast<char *>(why), nullptr, nullptr);
 }
 
-// The keyboard's wake line (ErhaiKeyboard; board.toml [sleep] kbd_gpio): a cover that is asleep with its supply on pulls it low at a
-// key. Before acknowledging kOff the driver leaves its TLMM INTR_CFG latching falling edges (raw status, bit 4, set; enable, bit 0,
-// clear) if a key may end this sleep, and with bit 4 clear if not. With bit 4 set, the cover open and sm8750-sleep-wake bit 16, the
-// kernel routes the line through the PDC for the suspend and wakes on an edge; it takes the line off the PDC again before kOn.
+// The keyboard's wake line (ErhaiKeyboard; board.toml [sleep] kbd_gpio): the cover's UART. A cover that is asleep with its supply on
+// sends on it at a key, and when its battery changes. Before acknowledging kOff the driver leaves the line's TLMM INTR_CFG latching
+// falling edges (raw status, bit 4, set; enable, bit 0, clear) if a key may end this sleep, and with bit 4 clear if not. With bit 4
+// set, the cover open and sm8750-sleep-wake bit 16, the kernel routes the line through the PDC for the suspend and wakes at a key,
+// which the cover sends twice (sm8750_pm_policy.h sm8750_pm_wake_key); it takes the line off the PDC again before kOn.
 
 } // namespace sm8750power
 

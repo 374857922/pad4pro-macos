@@ -12,9 +12,17 @@ A key is a burst of edges. What is left of the burst that woke the tablet, or
 an edge the PDC reports when its trigger type changes, must not stay pending
 and end the next suspend: the line stays on at the interrupt controller, where
 the empty handler takes such an edge, and the PDC's enable bit is the gate. It
-opens before the freeze, while the pin's latch still sees every key.
+opens before the freeze.
 
-[yzddmr6: a cover closed during the sleep takes the line off the PDC.]
+The line is the cover's UART, so it moves for a report of the cover's battery
+too. The cover's firmware (KA030 1.1.4) sends a key's press and release twice
+each, 55 ms apart while the tablet sleeps, and a battery report once; 13 ms
+after its last frame it lets go of the line. A second edge that far after the
+first is a key, and one alone is not. The pin's latch cannot tell them apart
+and is not read any more.
+
+[yzddmr6: a cover closed during the sleep takes the line off the PDC; a report
+of the cover's battery does not wake.]
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
@@ -39,7 +47,7 @@ index 1c0046e..7f13d3b 100644
  /* Hall switch contact bounce filter (drivers/input/keyboard/gpio_keys.c) */
  #define ERHAI_HALL_DEBOUNCE_US      5000u
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index 6aa9938..68e115b 100644
+index 84c33a1..a8d4032 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -1599,7 +1599,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
@@ -47,7 +55,7 @@ index 6aa9938..68e115b 100644
   *      poll clock (sm8750-sleep-poll ms), and reads the wake sources between polls (no driver code runs): the power key and
   *      volume-down (PMK8550 PON INT_RT_STS through the SPMI observer channel), the cover opening (TLMM gpio80 level), the
 - *      keyboard's status line (TLMM gpio95, latched by its owner), the USB-C port's power (the charger PMIC's Type-C block),
-+ *      keyboard cover's line (a key pulls it low: TLMM gpio96, latched by its owner, and the PDC), the USB-C port's power (the charger PMIC's Type-C block),
++ *      keyboard cover's line (its UART: TLMM gpio96 through the PDC), the USB-C port's power (the charger PMIC's Type-C block),
   *      sm8750-sleep-max seconds, or a peripheral interrupt;
   *   4. on wake: the power key's release, mach_absolute_time() moved back by the time asleep (it does not count sleep, as on a
   *      Mac; the calendar is advanced by clock_wakeup_calendar through sm8750_s2idle_take_wake_utc), the others released and
@@ -64,7 +72,7 @@ index 6aa9938..68e115b 100644
  
  static void
  sm8750_pdc_spi_handler(void *ctx __unused)
-@@ -2021,6 +2021,21 @@ sm8750_sleep_hw_setup(void)
+@@ -2020,6 +2020,21 @@ sm8750_sleep_hw_setup(void)
  		if (hall_pin != 0u && sm8750_pdc_pin_to_intid(hall_pin) == SM8750_PDC_HALL_INTID && erhai_hall != NULL) {
  			sm8750_pdc_hall_attached = sm8750_pdc_line_take(SM8750_PDC_HALL_INTID, true);
  		}
@@ -86,7 +94,7 @@ index 6aa9938..68e115b 100644
  		if (sm8750_spmi_intr != NULL && sm8750_pdc_pin_to_intid(SM8750_PDC_SPMI_PIN) == SM8750_PDC_SPMI_INTID) {
  			sm8750_pdc_spmi_attached = sm8750_pdc_line_take(SM8750_PDC_SPMI_INTID, false);
  		}
-@@ -2028,12 +2043,12 @@ sm8750_sleep_hw_setup(void)
+@@ -2027,12 +2042,12 @@ sm8750_sleep_hw_setup(void)
  	/* Pre-map SPMI SDAM2 channel while VM/MMU allocation is still legal (before s2idle masks IRQs). */
  	(void)sm8750_sdam2_ensure_ready();
  	printf("sm8750-sleep: wake sources: PON APID %d (ee0 %d), RTC r/a APID %d/%d (ee0 %d), cover gpio%u IO %#x, "
@@ -135,21 +143,31 @@ index 6aa9938..68e115b 100644
  	if (sm8750_pdc_spmi_attached) {
  		(void)armcpu_spi_set_enabled(SM8750_PDC_SPMI_INTID, false);
  		if (sm8750_pdc_ok) {
-@@ -2192,6 +2227,13 @@ sm8750_wake_baseline(struct sm8750_pm_wake *b)
+@@ -2190,11 +2225,9 @@ sm8750_wake_baseline(struct sm8750_pm_wake *b)
+ 	bool pon_ok = sm8750_pon_apid >= 0 && sm8750_spmi_read(sm8750_pon_apid, SM8750_PON_RT_STS, &pon, 1) == 0;
+ 	bool usb_ok = sm8750_typec_apid >= 0 && sm8750_spmi_read(sm8750_typec_apid, 0x0b, &misc, 1) == 0;
  	sm8750_pm_wake_arm(b, sm8750_sleep_wake, sm8750_pon_apid >= 0, pon_ok, pon, erhai_hall != NULL, erhai_hall ? erhai_hall[1] : 0,
- 	    sm8750_kbd_status != NULL, sm8750_kbd_status ? sm8750_kbd_status[2] : 0, usb_ok, misc);
- 	if (sm8750_kbd_status != NULL && (b->src & SM8750_SRC_KEYBOARD) != 0u) {
-+		/*
-+		 * Interrupts are still on: an edge of the arming itself goes to the empty handler. The cover moves its line once more
-+		 * on its way to sleep, which is no key: what the latch holds by now goes.
-+		 */
-+		if (sm8750_pdc_kbd_attached) {
-+			sm8750_pdc_kbd_arm(true);
-+		}
- 		/* SM8750 TLMM INTR_STATUS (+0x0c) clears on writing 0 (Linux pinctrl-msm.c / pinctrl-sm8750.c). */
- 		sm8750_kbd_status[3] = 0u;
- 		__builtin_arm_dsb(DSB_SY);
-@@ -2581,6 +2623,7 @@ sm8750_take_pending(bool *ipi)
+-	    sm8750_kbd_status != NULL, sm8750_kbd_status ? sm8750_kbd_status[2] : 0, usb_ok, misc);
+-	if (sm8750_kbd_status != NULL && (b->src & SM8750_SRC_KEYBOARD) != 0u) {
+-		/* SM8750 TLMM INTR_STATUS (+0x0c) clears on writing 0 (Linux pinctrl-msm.c / pinctrl-sm8750.c). */
+-		sm8750_kbd_status[3] = 0u;
+-		__builtin_arm_dsb(DSB_SY);
++	    sm8750_pdc_kbd_attached, sm8750_kbd_status ? sm8750_kbd_status[2] : 0, usb_ok, misc);
++	if ((b->src & SM8750_SRC_KEYBOARD) != 0u) {
++		sm8750_pdc_kbd_arm(true);       /* interrupts are still on: an edge of the arming itself goes to the empty handler */
+ 	}
+ }
+ 
+@@ -2209,7 +2242,7 @@ sm8750_wake_poll(struct sm8750_pm_wake *b)
+ 	bool usb_ok = (b->src & SM8750_SRC_USB) && sm8750_spmi_read(sm8750_typec_apid, 0x0b, &misc, 1) == 0;
+ 	return sm8750_pm_wake_check(b, pon_ok, pon,
+ 	    ((b->src & SM8750_SRC_LID) && !sm8750_pdc_hall_armed) ? erhai_hall[1] : !b->closed,
+-	    (b->src & SM8750_SRC_KEYBOARD) ? sm8750_kbd_status[3] : 0, usb_ok, misc);
++	    usb_ok, misc);
+ }
+ 
+ /* ---- the Gunyah watchdog across the suspend: a holder of k27 0063's owner (machine_routines.c sm8750_watchdog_*) ---- */
+@@ -2578,6 +2611,7 @@ sm8750_take_pending(bool *ipi)
  	uint32_t id = (uint32_t)(__builtin_arm_rsr64(ICC_HPPIR1_EL1) & 0xffffff);
  	const bool spmi_armed = sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed;
  	const bool pdc_spi = (id == SM8750_PDC_HALL_INTID && sm8750_pdc_hall_armed) ||
@@ -157,7 +175,7 @@ index 6aa9938..68e115b 100644
  	    (id == SM8750_PDC_SPMI_INTID && spmi_armed) ||
  	    (id == SM8750_IPCC_INTID && sm8750_ipcc != NULL);
  	if (id >= 1020 || (id != SM8750_INTID_VTIMER && !sm8750_intid_ipi(id) && !pdc_spi)) {
-@@ -2628,7 +2671,11 @@ sm8750_handle_hall_irq(struct sm8750_pm_wake *b)
+@@ -2625,7 +2659,11 @@ sm8750_handle_hall_irq(struct sm8750_pm_wake *b)
  	}
  	/* Hall switch contact bounce filter (drivers/input/keyboard/gpio_keys.c: 5 ms debounce). */
  	delay(ERHAI_HALL_DEBOUNCE_US);
@@ -170,30 +188,32 @@ index 6aa9938..68e115b 100644
  }
  
  static int
-@@ -2765,7 +2812,8 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
+@@ -2762,7 +2800,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
  	uint64_t wdt_abs = 0;
  	nanoseconds_to_absolutetime(10u * NSEC_PER_SEC, &wdt_abs);
  	/* The USB-C port's power is looked at when the loop runs anyway, for the watchdog: a charger may take 10 s to be seen. */
 -	const bool need_fast_poll = (b->src & (SM8750_SRC_KEYBOARD | SM8750_SRC_VOLUME_DOWN)) != 0u ||
 +	const bool need_fast_poll = (b->src & SM8750_SRC_VOLUME_DOWN) != 0u ||
-+	    ((b->src & SM8750_SRC_KEYBOARD) != 0u && !sm8750_pdc_kbd_armed) ||
  	    ((b->src & SM8750_SRC_POWER) != 0u && !sm8750_pdc_pon_armed) ||
  	    ((b->src & SM8750_SRC_LID) != 0u && !sm8750_pdc_hall_armed);
  	uint32_t rpmh0[3] = { 0u, 0u, 0u };
-@@ -2824,6 +2872,12 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
+@@ -2821,6 +2859,15 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
  				reason = wr;
  				break;
  			}
 +		} else if (id == SM8750_PDC_KBD_INTID && sm8750_pdc_kbd_attached) {
 +			sm8750_pdc_kbd_irqs++;
-+			if (sm8750_pm_wake_key(b, erhai_hall != NULL ? erhai_hall[1] : 0u)) {
++			if (sm8750_pdc_kbd_armed) {
++				sm8750_pdc_kbd_arm(true);       /* clears the PDC's status for the next edge, as for the hall sensor */
++			}
++			if (sm8750_pm_wake_key(b, erhai_hall != NULL ? erhai_hall[1] : 0u, sm8750_counter() / (frq / 1000))) {
 +				reason = SM8750_WAKE_KEYBOARD;
 +				break;
 +			}
  		} else if (id == SM8750_PDC_SPMI_INTID && (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed)) {
  			int wr = sm8750_handle_spmi_irq();
  			if (wr == SM8750_RTC_FEED) {
-@@ -3158,6 +3212,9 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
+@@ -3155,6 +3202,9 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
  		abandon_preemption_disable_measurement();
  		ml_set_interrupts_enabled(istate);
  		enable_preemption();
@@ -203,7 +223,7 @@ index 6aa9938..68e115b 100644
  		for (int i = 0; i < 10000 && os_atomic_load(&sm8750_parked, acquire) != 0; i++) {
  			delay(100);
  		}
-@@ -3386,10 +3443,10 @@ sm8750_sleep_format(char *buf, size_t len)
+@@ -3383,10 +3433,10 @@ sm8750_sleep_format(char *buf, size_t len)
  	}
  	if (n < len) {
  		sm8750_append_fmt(&n, len, snprintf(buf + n, len - n,
@@ -218,7 +238,7 @@ index 6aa9938..68e115b 100644
  	}
  	if (n < len) {
 diff --git a/osfmk/arm64/sm8750_pm.h b/osfmk/arm64/sm8750_pm.h
-index 87893b1..d54f08f 100644
+index 87893b1..7ebf380 100644
 --- a/osfmk/arm64/sm8750_pm.h
 +++ b/osfmk/arm64/sm8750_pm.h
 @@ -138,7 +138,7 @@ __END_DECLS
@@ -226,43 +246,87 @@ index 87893b1..d54f08f 100644
  #define SM8750_WAKE_TIMER        6   /* sm8750-sleep-max */
  #define SM8750_WAKE_IRQ          7   /* an interrupt other than the poll timer was pending */
 -#define SM8750_WAKE_KEYBOARD     8   /* the keyboard's status line (gpio95, latched by ErhaiKeyboard) */
-+#define SM8750_WAKE_KEYBOARD     8   /* a key of the keyboard cover on its line (gpio96, latched by ErhaiKeyboard) */
++#define SM8750_WAKE_KEYBOARD     8   /* a key of the keyboard cover on its line (gpio96) */
  #define SM8750_WAKE_CANCELLED    9   /* k27 0064: driver veto or stale lid sleep; nothing was suspended */
  
  #endif /* _ARM64_SM8750_PM_H_ */
 diff --git a/osfmk/arm64/sm8750_pm_policy.h b/osfmk/arm64/sm8750_pm_policy.h
-index 68f8c83..595f96e 100644
+index 0bcf049..1186499 100644
 --- a/osfmk/arm64/sm8750_pm_policy.h
 +++ b/osfmk/arm64/sm8750_pm_policy.h
-@@ -132,7 +132,7 @@ struct sm8750_pm_wake {
+@@ -129,12 +129,16 @@ struct sm8750_pm_wake {
+ 	bool     power_in, power_out;   /* the USB-C port takes or gives power */
+ 	bool     closed;                /* the cover, at the last reading */
+ 	uint32_t open_samples;
++	uint64_t kbd_first_ms;          /* the edge of the keyboard cover's line that the next ones are measured from */
+ };
  
- /* Arm the wanted sources from their first readings (an *_ok false: that source did not read). The cover (the
-  * hall line low: closed) wakes by opening, also when it closed after the suspend began; the keyboard's status line only with the cover open and its owner latching
+-/* Arm the wanted sources from their first readings (an *_ok false: that source did not read). The cover (the
+- * hall line low: closed) wakes by opening, also when it closed after the suspend began; the keyboard's status line only with the cover open and its owner latching
 - * rising edges (raw status), after clearing the previous epoch's latch; USB when power starts to come in, to be charged with, or
-+ * falling edges (raw status), after clearing the previous epoch's latch; USB when power starts to come in, to be charged with, or
-  * stops going out, to be turned off. */
+- * stops going out, to be turned off. */
++#define SM8750_KBD_RELEASE_MS    13     /* the cover's firmware, KA030 1.1.4: from its last frame until it lets go of the line */
++#define SM8750_KBD_REPEAT_MS     55     /* and from one frame to the next while the tablet sleeps */
++
++/* Arm the wanted sources from their first readings (an *_ok false: that source did not read). The cover (the hall line low: closed)
++ * wakes by opening, also when it closed after the suspend began; the keyboard cover's line only with the cover open and a cover
++ * that its driver left ready for a key (raw status set); USB when power starts to come in, to be charged with, or stops going
++ * out, to be turned off. */
  static inline void
  sm8750_pm_wake_usb(struct sm8750_pm_wake *b, uint8_t typec_misc)
-@@ -177,6 +177,13 @@ sm8750_pm_wake_cover(struct sm8750_pm_wake *b, uint32_t hall_io)
+ {
+@@ -151,6 +155,7 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present,
+ {
+ 	b->src = wanted;
+ 	b->open_samples = 0;
++	b->kbd_first_ms = 0;
+ 	b->pon_known = pon_ok;
+ 	b->power_down = pon_ok && (pon & SM8750_PON_KPDPWR) != 0;
+ 	b->volume_down = pon_ok && (pon & SM8750_PON_RESIN) != 0;
+@@ -179,6 +184,26 @@ sm8750_pm_wake_cover(struct sm8750_pm_wake *b, uint32_t hall_io)
  	return was_closed && !b->closed;
  }
  
-+/* A key of the keyboard cover on its wake line: only while the cover is open, as keys touch the screen of a closed one. */
++/*
++ * An edge of the keyboard cover's line at NOW_MS: is it a key? Only while the cover is open, as keys touch the screen of a closed
++ * one. The line is the cover's UART. The cover sends a key's press and release twice each and a change of its battery once, and
++ * letting go of the line may be an edge too. So a key is an edge that follows another by a repeat, not by a release: from halfway
++ * between the two to two repeats, in case the first was of something else.
++ */
 +static inline bool
-+sm8750_pm_wake_key(const struct sm8750_pm_wake *b, uint32_t hall_io)
++sm8750_pm_wake_key(struct sm8750_pm_wake *b, uint32_t hall_io, uint64_t now_ms)
 +{
-+	return (b->src & SM8750_SRC_KEYBOARD) != 0 && (hall_io & 1) != 0;
++	if ((b->src & SM8750_SRC_KEYBOARD) == 0 || (hall_io & 1) == 0) {
++		return false;
++	}
++	const uint64_t since = now_ms - b->kbd_first_ms;
++	if (since > 2 * SM8750_KBD_REPEAT_MS) {
++		b->kbd_first_ms = now_ms;
++		return false;
++	}
++	return since >= (SM8750_KBD_RELEASE_MS + SM8750_KBD_REPEAT_MS) / 2;
 +}
 +
  #define SM8750_PM_WAKE_POWER_KEY    2
  #define SM8750_PM_WAKE_LID          3
  #define SM8750_PM_WAKE_USB          4
-@@ -210,7 +217,7 @@ sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_
+@@ -188,8 +213,7 @@ sm8750_pm_wake_cover(struct sm8750_pm_wake *b, uint32_t hall_io)
+ /* One poll's readings of the armed sources (the others are not read and their values ignored): a wake reason, else 0. The power
+  * key and volume-down wake on their press (released -> pressed), the cover after two open readings in a row. */
+ static inline int
+-sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_t hall_io, uint32_t kbd_status, bool usb_ok,
+-    uint8_t typec_misc)
++sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_t hall_io, bool usb_ok, uint8_t typec_misc)
+ {
+ 	if ((b->src & (SM8750_SRC_POWER | SM8750_SRC_VOLUME_DOWN)) && pon_ok) {
+ 		bool power = (pon & SM8750_PON_KPDPWR) != 0, volume = (pon & SM8750_PON_RESIN) != 0;
+@@ -212,9 +236,6 @@ sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_
  			return SM8750_PM_WAKE_LID;
  		}
  	}
 -	if ((b->src & SM8750_SRC_KEYBOARD) && (kbd_status & 1)) {
-+	if ((kbd_status & 1) && sm8750_pm_wake_key(b, hall_io)) {
- 		return SM8750_PM_WAKE_KEYBOARD;
- 	}
+-		return SM8750_PM_WAKE_KEYBOARD;
+-	}
  	if ((b->src & SM8750_SRC_USB) && usb_ok) {
+ 		const bool in = b->power_in, out = b->power_out;
+ 		sm8750_pm_wake_usb(b, typec_misc);
