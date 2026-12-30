@@ -382,8 +382,9 @@ class KernelHw {
   }
   uint32_t surfaceCacheMode(void *cookie)
   {
-#if SM8750_DPU_IOSURFACE_CACHE_MODE
     const Cookie *c = static_cast<Cookie *>(cookie);
+    if (auto *own = OSDynamicCast(IOBufferMemoryDescriptor, c->surface)) return flip::bufferCacheMode(uint32_t(own->getFlags()));
+#if SM8750_DPU_IOSURFACE_CACHE_MODE
     const auto *surface = c->surface->metaCast("IOSurface");
     return surface ? ioSurfaceCacheMode(reinterpret_cast<const IOSurface *>(surface)) : 0;
 #else

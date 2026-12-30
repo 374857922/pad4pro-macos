@@ -204,8 +204,26 @@ static void testCursor()
     }
 }
 
+// A desktop of 2560 x 1440 in HiDPI on a display of just as many pixels, told as 5119 x 2880.
+static void testHalved()
+{
+    const Rect mode = panelRect(2560, 1440), whole = panelRect(5119, 2880);
+    const BaseGeometry base = gopscale::halved({whole, whole});
+    CHECK(base.destination == mode && gopscale::wholePixels(base).source == panelRect(5120, 2880));
+    const auto resolved = gopscale::wholePixels(gopscale::resolve(base, 5119, 2880, 2560, 1440));
+    CHECK(resolved.source == panelRect(5120, 2880) && !gopscale::identity(resolved, 5119, 2880, 2560, 1440));
+    CHECK(gopscale::wholePixels({mode, mode}).source == mode && gopscale::wholePixels({whole, whole}).source == whole);
+    // The pointer keeps its size at every place, off the edges too, and one that is not placed stays so.
+    for (int32_t at = -65; at < 5119; at += 3) {
+        const Rect d = gopscale::halved({panelRect(64, 64), {at, at, 64, 64}}).destination;
+        CHECK(d.w == 32 && d.h == 32 && d.x * 2 <= at && d.x * 2 >= at - 1 && d.x == d.y);
+    }
+    CHECK(gopscale::halved({}).destination.empty());
+}
+
 int main()
 {
+    testHalved();
     testPlanPolicy();
     testCursor();
     testBilinearScaler();

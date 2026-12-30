@@ -124,6 +124,7 @@ Video is 4:2:0 and progressive in both directions. The chip has no VP9 or AV1 en
 | Delay from touch to picture | 6.14 ms |
 | Mouse pointer | Drawn by the display hardware; moving it does not redraw the desktop |
 | External display | One, extended or mirrored; up to 5120 × 2880 at 60 Hz or 2560 × 1440 at 144 Hz uncompressed; Display Stream Compression (DSC) for more, such as 3840 × 2160 at 120 Hz |
+| Scaling on an external display | A desktop may have more pixels than the display: at 3840 × 2160 there are six HiDPI sizes, 1920 × 1080, 2048 × 1152, 2304 × 1296, 2560 × 1440, 3008 × 1692 and 3200 × 1800; a display less than 3840 wide has its own size in HiDPI, such as 2560 × 1440; the GPU scales them to the display's pixels, and a desktop that has just as many skips this step |
 | DisplayPort | 1, 2 or 4 lanes, up to 8.1 Gbit/s a lane |
 | Cover closed | With power and an external display connected, closing the keyboard cover turns off only the built-in screen |
 

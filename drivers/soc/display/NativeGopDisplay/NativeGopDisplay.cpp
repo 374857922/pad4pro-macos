@@ -64,6 +64,7 @@
 #include "CopyRows.h"
 #include "FrameTrace.h"                       // the frame timeline ring (machdep.erhai_trace_display_on, off by default)
 #include "GpuFrame.h"
+#include "Sm8750GpuScale.h"
 
 using gopcompose::Job;
 using gopcompose::Rect;
@@ -182,12 +183,17 @@ SurfacePixels planePixels(const IOSurface *surface, uint32_t plane)
                           ioSurfacePlaneElementWidth(surface, plane) * ioSurfacePlaneElementHeight(surface, plane),
                           ioSurfaceCompressionTypeOfPlane(surface, plane), ioSurfacePlaneCount(surface), ioSurfaceAllocSize(surface)});
 }
-// Only the GPU and the DPU read such a frame: compose() cannot.
-bool compressed(const IOSurface *surface)
+// Laid out as SurfacePixels.h says.
+bool ownLayout(const IOSurface *surface)
 {
-    return ioSurfacePixelFormat(surface) == gopcompose::kFormatBGRALossless && ioSurfacePlaneCount(surface) == 1 &&
-           planePixels(surface, 0).flagsBytesPerRow;
+    return ioSurfacePixelFormat(surface) == gopcompose::kFormatBGRALossless && ioSurfacePlaneCount(surface) == 1;
 }
+SurfacePixels framePixels(const IOSurface *surface)
+{
+    return ownLayout(surface) ? planePixels(surface, 0) : SurfacePixels{ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), 4, 0, 0};
+}
+// Only the GPU and the DPU read such a frame: compose() cannot.
+bool compressed(const IOSurface *surface) { return ownLayout(surface) && planePixels(surface, 0).flagsBytesPerRow; }
 // A cursor surface's glyph rectangle (x, y, width, height) and hot spot (x, y) as six words, returned through x8: AppleParavirtDisplay
 // zeroes 24 bytes and reads them so (program_hardware_cursor_gated +0xb8..+0x110). GopCompose.h's glyphRect checks them.
 struct IOSurfaceOriginAndExtents {
@@ -263,6 +269,8 @@ private:
     static bool displayPortFound(void *, void *, IOService *, IONotifier *);
     static void plugged(void *, const Sm8750DpDisplay *);
     static void unplugged(void *);
+    static void scans(void *, bool on);
+    bool fScans = false;         // the output takes frames; the copy thread reads it
     void plug_gated(const Sm8750DpDisplay &);
     void unplug_gated();
     void setExternalMode_gated();
@@ -411,6 +419,14 @@ private:
     // without it nothing waits. The GPU's own hang detection, not the display, ends a wait for work that never finishes.
     IOService *fGpu;                  // retained once found (written once, by the swap path)
     const OSSymbol *fGpuFrameSymbol;
+    const OSSymbol *fGpuScaleSymbol = nullptr;
+    // The copy thread's: what the GPU draws the external display's frames into while they have another size than the mode, and whether it
+    // drew the job's.
+    gopexternal::Pictures<IOBufferMemoryDescriptor> fPictures;
+    gopexternal::Picture fPicture = gopexternal::Picture::NotNeeded;
+    bool scaleRequest(const Job &job, GpuScale *request) const;
+    IOReturn scaleFrame(GpuScale &request);
+    void releasePictures();
     uint64_t fGpuLookupNext;          // mach time of the next lookup while none was found
     uint64_t fUnfinishedTotal = 0;
     // The display power for other drivers (docs/policy.md 5.6): every power change call publishes "sm8750-display-power" (boolean),
@@ -707,10 +723,11 @@ bool NativeGopDisplay::startExternal()
     fExternal = gopexternal::nothing(kTimingID);
     setExternalMode_gated();
     fGpuFrameSymbol = OSSymbol::withCStringNoCopy(kGpuFrameFunction);
+    fGpuScaleSymbol = OSSymbol::withCStringNoCopy(kGpuScaleFunction);
     fDpuVsyncSymbol = OSSymbol::withCStringNoCopy(kSm8750DpuVsyncFunction);
     fDpuFlipSymbol = OSSymbol::withCStringNoCopy(kSm8750DpuFlipFunction);
     fFlipMode = true;
-    return fGpuFrameSymbol && fDpuVsyncSymbol && fDpuFlipSymbol;
+    return fGpuFrameSymbol && fGpuScaleSymbol && fDpuVsyncSymbol && fDpuFlipSymbol;
 }
 
 bool NativeGopDisplay::start(IOService *provider)
@@ -804,6 +821,7 @@ void NativeGopDisplay::stop(IOService *provider)
     OSSafeReleaseNULL(fDisplayPort);
     OSSafeReleaseNULL(fGpu);
     OSSafeReleaseNULL(fGpuFrameSymbol);
+    OSSafeReleaseNULL(fGpuScaleSymbol);
     OSSafeReleaseNULL(fDpu);
     OSSafeReleaseNULL(fDpuFlipSymbol);
     OSSafeReleaseNULL(fDpuVsyncSymbol);
@@ -834,7 +852,7 @@ bool NativeGopDisplay::displayPortFound(void *target, void *, IOService *service
 
 IOReturn NativeGopDisplay::askDisplayPort(Sm8750DpDisplayOp op, bool on, const Sm8750DpuTiming *timing)
 {
-    static constexpr Sm8750DpClient client = {plugged, unplugged};
+    static constexpr Sm8750DpClient client = {plugged, scans, unplugged};
     if (!fDisplayPort || (op != kSm8750DpAttach && !fPlugged))
         return kIOReturnNotAttached;
     Sm8750DpDisplayRequest request = {};
@@ -871,13 +889,30 @@ void NativeGopDisplay::unplugged(void *context)
     }, self);
 }
 
+void NativeGopDisplay::scans(void *context, bool on)
+{
+    auto *self = static_cast<NativeGopDisplay *>(context);
+    self->getWorkLoop()->runAction([](OSObject *owner, void *started, void *, void *, void *) -> IOReturn {
+        auto *display = static_cast<NativeGopDisplay *>(owner);
+        __atomic_store_n(&display->fScans, started != nullptr, __ATOMIC_RELEASE);
+        if (!started) {   // wakes the copy thread, which gives up its pictures
+            Job black;
+            black.kind = Job::kFull;
+            black.refresh = true;
+            black.serial = ++display->fPipe.serial;
+            display->queueRefresh(black);
+        }
+        return kIOReturnSuccess;
+    }, self, reinterpret_cast<void *>(uintptr_t(on)));
+}
+
 void NativeGopDisplay::plug_gated(const Sm8750DpDisplay &display)
 {
     fExternal = display;
     const Sm8750DpDisplay::Mode &mode = fExternal.modes[fExternal.current];
     setExternalMode_gated();
     if (fPlugged) {
-        publishMode(mode.id);
+        publishMode(gopexternal::follow(fExternal, mode, fTimingID));
         iomfbSetDisplayRefreshProperties(this);
     } else {
         if (!createDisplayAttributes())
@@ -1070,8 +1105,10 @@ IOReturn NativeGopDisplay::swap_begin_gated()
     if (fFrames == frames && fPipe.refreshJob(&refresh))
         queueRefresh(refresh);
     // A swap's job left undrawn (its GPU fence had not passed): the whole panel again from the current state, once the GPU is done.
-    if (__atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE) && fPipe.retryJob(true, &refresh))
+    if (__atomic_load_n(&fUnfinished, __ATOMIC_ACQUIRE) && fPipe.retryJob(true, &refresh)) {
+        findGpu();
         queueRefresh(refresh);
+    }
     const bool vsyncClients = vsyncClientsWanted();
     const bool hasActivity = fFrames != frames ||
                              at<IOMFBSwapIORequest *>(this, kSwapQueueFirst) != nullptr ||
@@ -1742,10 +1779,14 @@ void NativeGopDisplay::program_hardware_gated()
     layers.mask = at<uint8_t>(swap, kSwapLayers) & ((1u << kSwapLayerCount) - 1);
     for (unsigned layer = 0; layer < kSwapLayerCount; layer++)
         layers.surface[layer] = (layers.mask >> layer & 1) ? at<IOSurface *>(swap, kSwapMainSurface + 8 * layer) : nullptr;
+    const auto geometry = [this, swap](unsigned layer) {
+        const gopcompose::BaseGeometry g = layerGeometry(swap, layer);
+        return fTimingID & gopexternal::kDoubled ? gopscale::halved(g) : g;
+    };
     if (layers.mask & 2)
-        layers.cursor = layerGeometry(swap, 1);
+        layers.cursor = geometry(1);
     if ((layers.mask & 1) && layers.surface[0])
-        layers.geometry = layerGeometry(swap, 0);
+        layers.geometry = geometry(0);
     fSequence.next(swapID);
     if ((layers.mask & 1) && layers.surface[0]) {   // a new frame: what of it changed, if the swap says (unaligned words)
         uint32_t dirty[4];
@@ -1868,10 +1909,24 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
     request->version = kSm8750DpuFlipVersion;
     request->output = fOutput;
     request->keepBase = keepBase ? 1u : 0u;
-    if (!keepBase && surface) {
+    const auto lies = [request](const SurfacePixels &pixels) {
+        request->offset = pixels.offset - pixels.flagsBytes;
+        request->rowBytes = pixels.bytesPerRow;
+        request->flagsBytes = pixels.flagsBytes;
+        request->flagsRowBytes = pixels.flagsBytesPerRow;
+    };
+    if (!keepBase && fPicture == gopexternal::Picture::Drawn) {
+        const gopexternal::Size size = fPictures.size;
+        request->surface = request->memory = fPictures.buffer[fPictures.next];
+        lies(gpuScalePixels(size.width, size.height));
+        request->width = size.width;
+        request->height = size.height;
+        request->format = gopcompose::kFormatBGRA;
+        request->planes = 1;
+    } else if (!keepBase && surface) {
         const uint32_t format = ioSurfacePixelFormat(surface), planes = ioSurfacePlaneCount(surface);
-        const bool own = format == gopcompose::kFormatBGRALossless && planes == 1;   // laid out as SurfacePixels.h says
-        const SurfacePixels pixels = own ? planePixels(surface, 0) : SurfacePixels{ioSurfaceBaseOffset(surface), ioSurfaceBytesPerRow(surface), 4, 0, 0};
+        const bool own = ownLayout(surface);
+        const SurfacePixels pixels = framePixels(surface);
         if (const uint64_t now = uint64_t(format) << 32 | pixels.flagsBytesPerRow; now != fLayout && fLayouts++ < 8) {
             fLayout = now;
             GOPLOG("%s frames: %llux%llu format %#x, compression type %u, %llu bytes: %s\n", isExternal() ? "external display" : "panel",
@@ -1880,10 +1935,7 @@ bool NativeGopDisplay::dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request
         }
         request->surface = surface;
         request->memory = ioSurfaceMemory(surface);
-        request->offset = pixels.offset - pixels.flagsBytes;
-        request->rowBytes = pixels.bytesPerRow;
-        request->flagsBytes = pixels.flagsBytes;
-        request->flagsRowBytes = pixels.flagsBytesPerRow;
+        lies(pixels);
         request->width = ioSurfaceWidth(surface);
         request->height = ioSurfaceHeight(surface);
         if (geometry) {
@@ -2287,7 +2339,10 @@ void NativeGopDisplay::flipExternal(const Job &job, bool finished, bool covered,
     IOSurface *base = static_cast<IOSurface *>(const_cast<void *>(job.base));
     Sm8750DpuFlipRequest request{};
     request.result = kSm8750DpuFlipPaused;
-    if (finished) {
+    const bool scans = __atomic_load_n(&fScans, __ATOMIC_ACQUIRE), scaled = fPicture == gopexternal::Picture::Drawn;
+    const gopexternal::Fate fate = gopexternal::fate(scans, finished, fPicture);
+    *settled = fate.settled;
+    if (fate.flips) {
         const gopexternal::Size mode = modeSize();
         const Pointer pointer = pointerOf(job);
         const auto geometry = base ? gopscale::resolve(job.geometry, uint32_t(ioSurfaceWidth(base)), uint32_t(ioSurfaceHeight(base)),
@@ -2298,8 +2353,63 @@ void NativeGopDisplay::flipExternal(const Job &job, bool finished, bool covered,
                 countShown(job, true, request.latchTimeAbs);
         }
         *settled = !base || !sm8750DpuFlipPasses(kSm8750DpuExternal, request.result);
+        if (scaled)
+            fPictures.offered(request.result);
     }
-    __atomic_store_n(&fUnfinished, !*settled, __ATOMIC_RELEASE);
+    // No picture is on the display any more: it is off, or shows a frame as it is, or black.
+    if (!scans || (fate.flips && request.result == kSm8750DpuFlipShown && !scaled && job.kind != Job::kCursor))
+        releasePictures();
+    if (gopexternal::tells(scans && job.kind == Job::kCursor, *settled))
+        __atomic_store_n(&fUnfinished, !*settled, __ATOMIC_RELEASE);
+}
+
+// Whether the GPU has to draw the job's frame at the size of the mode, and how.
+bool NativeGopDisplay::scaleRequest(const Job &job, GpuScale *request) const
+{
+    if (!isExternal() || !job.base || job.kind == Job::kCursor)
+        return false;
+    const auto *base = static_cast<const IOSurface *>(job.base);
+    const uint32_t width = uint32_t(ioSurfaceWidth(base)), height = uint32_t(ioSurfaceHeight(base));
+    const gopexternal::Size mode = modeSize();
+    const auto g = gopscale::wholePixels(gopscale::resolve(job.geometry, width, height, mode.width, mode.height));
+    if (gopscale::identity(g, width, height, mode.width, mode.height))
+        return false;
+    *request = {base, framePixels(base), width, height, {g.source.x, g.source.y, g.source.w, g.source.h}, nullptr, mode.width, mode.height,
+                {g.destination.x, g.destination.y, g.destination.w, g.destination.h}, 0, 0};
+    return true;
+}
+
+// The copy thread: the frame at the size of the mode.
+IOReturn NativeGopDisplay::scaleFrame(GpuScale &request)
+{
+    const auto *base = static_cast<const IOSurface *>(request.surface);
+    if (ioSurfacePixelFormat(base) != gopcompose::kFormatBGRA && !ownLayout(base)) {
+        fPicture = gopexternal::Picture::Never;
+        return kIOReturnBadArgument;
+    }
+    request.target = fPictures.take({request.targetWidth, request.targetHeight}, [&request](gopexternal::Size size) {
+        GOPLOG("external display: the GPU draws the frames of %ux%u at %ux%u\n", request.width, request.height, size.width, size.height);
+        // Write-combined, as WindowServer's frames are: the CPU has nothing of it in its caches.
+        return IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, IOOptionBits(kIODirectionInOut) | kIOMapWriteCombineCache,
+                                                           gpuScaleBytes(gpuScalePixels(size.width, size.height), size.height), PAGE_SIZE);
+    });
+    const IOReturn status = request.target ? fGpu->callPlatformFunction(fGpuScaleSymbol, false, &request, nullptr, nullptr, nullptr) : kIOReturnNoMemory;
+    fPicture = status == kIOReturnSuccess       ? gopexternal::Picture::Drawn
+               : status == kIOReturnBadArgument ? gopexternal::Picture::Never
+                                                : gopexternal::Picture::Later;
+    if (status != kIOReturnSuccess && fRefusals++ < 8)
+        GOPLOG("external display: a frame of %ux%u was not scaled (%#x)\n", request.width, request.height, status);
+    return status;
+}
+
+// The display's window keeps the one it still reads.
+void NativeGopDisplay::releasePictures()
+{
+    if (fPictures.size == gopexternal::Size{})
+        return;
+    fPictures.release();
+    if (fGpu)
+        fGpu->callPlatformFunction(fGpuScaleSymbol, false, nullptr, nullptr, nullptr, nullptr);
 }
 
 // The swap path only: looks Sm8750Gpu's service up, once a second until found.
@@ -2323,8 +2433,12 @@ void NativeGopDisplay::findGpu()
 
 // The copy thread: until the GPU wrote what the job reads, the pointer moving on meanwhile (showCursor). A refresh does not wait: the
 // frame it repeats was finished, or its retry comes at the next tick. fence: the frame's last job, 0 when unknown.
+// A frame that is scaled needs no wait of its own: the GPU does so behind what it writes there.
 IOReturn NativeGopDisplay::waitGpu(Job &job, uint32_t *fence)
 {
+    GpuScale scale;
+    const bool scales = scaleRequest(job, &scale);
+    fPicture = scales ? gopexternal::Picture::Later : gopexternal::Picture::NotNeeded;
     IOService *service = __atomic_load_n(&fGpu, __ATOMIC_ACQUIRE);
     if (!service)
         return kIOReturnNotReady;
@@ -2338,9 +2452,8 @@ IOReturn NativeGopDisplay::waitGpu(Job &job, uint32_t *fence)
         if (const NativeGopDisplay *display = __atomic_load_n(&sDisplays[i], __ATOMIC_ACQUIRE))
             lit[i] = display->litHz();
     const bool timed = goprefresh::setsGpuClock(lit, fOutput) && !__atomic_exchange_n(&gFrameTimed, true, __ATOMIC_ACQUIRE);
-    GpuFrame frame = {{job.base, job.overlay}, job.refresh ? start : UINT64_MAX,
-                      timed ? goprefresh::fenceDeadlineAbs(start, __atomic_load_n(&fVsyncAbs, __ATOMIC_ACQUIRE), period, marginAbs) : 0,
-                      period, 0, 0};
+    const uint64_t wanted = timed ? goprefresh::fenceDeadlineAbs(start, __atomic_load_n(&fVsyncAbs, __ATOMIC_ACQUIRE), period, marginAbs) : 0;
+    GpuFrame frame = {{scales && !job.refresh ? nullptr : job.base, job.overlay}, job.refresh ? start : UINT64_MAX, scales ? 0 : wanted, period, 0, 0};
     const bool moveCursor = !job.refresh && !job.ordered && !isExternal() && fPanel.flipped;
     IOReturn status;
     for (;;) {
@@ -2355,6 +2468,11 @@ IOReturn NativeGopDisplay::waitGpu(Job &job, uint32_t *fence)
         if (mach_absolute_time() < frame.deadline + flushAbs)
             showCursor(job);
         frame.surfaces[1] = job.overlay;
+    }
+    if (scales && status != kIOReturnTimeout && __atomic_load_n(&fScans, __ATOMIC_ACQUIRE)) {
+        scale.wanted = job.refresh ? 0 : wanted;   // the GPU drew that frame long ago
+        scale.period = period;
+        status = scaleFrame(scale);
     }
     if (timed)
         __atomic_store_n(&gFrameTimed, false, __ATOMIC_RELEASE);
@@ -2669,6 +2787,7 @@ void NativeGopDisplay::stopCopies()
     if (left)
         releaseJob(job);
     setFlippedSurface(nullptr, {});
+    releasePictures();
     IOLockFree(fCopyLock);
     fCopyLock = nullptr;
 }
@@ -3037,7 +3156,7 @@ static constexpr Primaries kSrgb = {41943, 21627, 19661, 39322, 9830, 3932, 2049
 // draws a display that is not the main one into two-plane 'b3a8' surfaces, which the DPU does not flip. ColorSync builds the display profile from DisplayAttributes.
 bool NativeGopDisplay::createDisplayAttributes()
 {
-    // IOMFBDisplayRefresh first: WindowServer reads it once (AppleDisplay::update_display_limits), before any timing.
+    // IOMFBDisplayRefresh first: WindowServer reads it (AppleDisplay::update_display_limits) before any timing.
     uint64_t words[goprefresh::kWords] = {};
     get_timing_attributes_gated(reinterpret_cast<IOMFB::RefreshTimingAttributes *>(words), false);
     if (!iomfbSetDisplayRefreshProperties(this)) {
@@ -3047,7 +3166,7 @@ bool NativeGopDisplay::createDisplayAttributes()
     const Sm8750DpuTiming &preferred = fExternal.modes[0].timing;
     const uint32_t width = isExternal() ? preferred.width : modeSize().width;
     const uint32_t height = isExternal() ? preferred.height : modeSize().height;
-    const gopexternal::Size source = isExternal() ? gopexternal::largest(fExternal)
+    const gopexternal::Size source = isExternal() ? gopexternal::sourceLimit(fExternal)
                                                   : gopexternal::Size{sm8750dpu::kRenderMaxWidth, sm8750dpu::kRenderMaxHeight};
     bool done = false;
     OSDictionary *attributes = OSDictionary::withCapacity(16), *product = OSDictionary::withCapacity(8);
@@ -3068,11 +3187,21 @@ bool NativeGopDisplay::createDisplayAttributes()
             break;
         if (isExternal()) {
             const Sm8750DpDisplay &d = fExternal;
-            uint32_t i = 0;
-            while (i < d.count && appendTiming(timings, timingColors, d.modes[i].id, goprefresh::timingScore(d.count, i), d.modes[i].timing,
-                                               d.modes[i].refresh, d.modes[i].timing.pixelKhz * 1000))
-                ++i;
-            if (i < d.count)
+            uint32_t place = 0;
+            const auto append = [&](const Sm8750DpDisplay::Mode &m, uint32_t twice) {
+                Sm8750DpuTiming t = m.timing;
+                const gopexternal::Size size = gopexternal::told(gopexternal::sizeOf(m), twice);
+                t.width = size.width;
+                t.height = size.height;
+                return appendTiming(timings, timingColors, m.id | twice, goprefresh::timingScore(2 * d.count, place++), t, m.refresh,
+                                    m.timing.pixelKhz * 1000);   // the link's clock, in either size
+            };
+            bool all = true;
+            for (uint32_t i = 0; i < d.count; ++i)
+                all = all && append(d.modes[i], 0);
+            for (uint32_t i = 0; i < d.count; ++i)
+                all = all && (!gopexternal::doubles(d, d.modes[i]) || append(d.modes[i], gopexternal::kDoubled));
+            if (!all)
                 break;
         } else {
             uint32_t i = 0;
@@ -3159,8 +3288,8 @@ bool NativeGopDisplay::createDisplayAttributes()
         OSSafeReleaseNULL(pipeHeights);
         if (!pipeLimits)
             break;
-        const uint32_t scale = isExternal() ? 1 : 4;   // the external output's pipes do not scale
-        if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", scale) && appendNumber(scalingLimits, "RGBLayer_MaxScale", scale)))
+        if (!(appendNumber(scalingLimits, "RGBLayer_MinScaleFraction", isExternal() ? gopexternal::kShrink : 4) &&
+              appendNumber(scalingLimits, "RGBLayer_MaxScale", isExternal() ? gopexternal::kEnlarge : 4)))
             break;
         // Expose Layer 1 for the hardware cursor (<= 512x512, matching DpuCursor::kMaxDim) while keeping general RGB/YUV multi-plane off.
         const uint32_t maxLayers = fFlipMode ? 2u : 1u;
@@ -3186,7 +3315,9 @@ bool NativeGopDisplay::createDisplayAttributes()
         setProperty("primary", 0ULL, 32);
         done = setProperty("DisplayAttributes", attributes) && setProperty("Transport", transport) &&
             setProperty("ColorElements", colors) && setProperty("TimingElements", timings) &&
-            setProperty("IOMFBMaxSrcPixels", sourceLimits) && setProperty("IOMFBScalingLimits", scalingLimits);
+            setProperty("IOMFBMaxSrcPixels", sourceLimits) && setProperty("IOMFBScalingLimits", scalingLimits) &&
+            // Without it WindowServer reads those limits and the refresh once, not at every plug (is_update_display_limits_requested).
+            setProperty("IOMFBHotplugKeysChangedKey", isExternal());
     } while (false);
     OSSafeReleaseNULL(attributes);
     OSSafeReleaseNULL(product);
@@ -3266,20 +3397,29 @@ IOReturn NativeGopDisplay::selectMode_gated(unsigned int timingID)
 IOReturn NativeGopDisplay::selectExternal(unsigned int timingID)
 {
     Sm8750DpuTiming timing;
-    const IOReturn asked = getWorkLoop()->runAction([](OSObject *owner, void *id, void *wanted, void *, void *) -> IOReturn {
-        const Sm8750DpDisplay &display = static_cast<NativeGopDisplay *>(owner)->fExternal;
-        const Sm8750DpDisplay::Mode *mode = gopexternal::findMode(display, unsigned(reinterpret_cast<uintptr_t>(id)));
-        if (!mode)
-            return kIOReturnBadArgument;
-        *static_cast<Sm8750DpuTiming *>(wanted) = mode->timing;
-        return mode == &display.modes[display.current] ? kIOReturnSuccess : kIOReturnNotReady;
-    }, this, reinterpret_cast<void *>(uintptr_t(timingID)), &timing);
-    return asked == kIOReturnNotReady ? askDisplayPort(kSm8750DpSelect, false, &timing) : asked;
+    const auto take = [&] {   // where the display runs in it
+        return getWorkLoop()->runAction([](OSObject *owner, void *id, void *wanted, void *, void *) -> IOReturn {
+            auto *self = static_cast<NativeGopDisplay *>(owner);
+            const uint32_t timingID = uint32_t(reinterpret_cast<uintptr_t>(id));
+            const Sm8750DpDisplay &display = self->fExternal;
+            const Sm8750DpDisplay::Mode *mode = gopexternal::findMode(display, timingID);
+            if (!mode)
+                return kIOReturnBadArgument;
+            *static_cast<Sm8750DpuTiming *>(wanted) = mode->timing;
+            if (mode != &display.modes[display.current])
+                return kIOReturnNotReady;
+            return timingID == self->fTimingID ? kIOReturnSuccess : self->publishMode(timingID);
+        }, this, reinterpret_cast<void *>(uintptr_t(timingID)), &timing);
+    };
+    IOReturn result = take();
+    if (result == kIOReturnNotReady && (result = askDisplayPort(kSm8750DpSelect, false, &timing)) == kIOReturnSuccess)
+        result = take();
+    return result;
 }
 
 IOReturn NativeGopDisplay::publishMode(unsigned int timingID)
 {
-    const gopexternal::Size mode = modeSize();
+    const gopexternal::Size mode = gopexternal::told(modeSize(), timingID);
     at<uint32_t>(this, kDisplayWidth) = mode.width;
     at<uint32_t>(this, kDisplayHeight) = mode.height;
     setProperty("DisplayWidth", mode.width, 32);
@@ -3316,7 +3456,7 @@ IOReturn NativeGopDisplay::get_block(task *, unsigned int block, unsigned int of
 // which this provider is not), in integer arithmetic.
 IOReturn NativeGopDisplay::get_dot_pitch(unsigned int *pitch)
 {
-    *pitch = gopdisplay::dotsPerInch(modeSize().width, fWidthMM);
+    *pitch = gopdisplay::dotsPerInch(gopexternal::told(modeSize(), fTimingID).width, fWidthMM);
     return *pitch ? kIOReturnSuccess : kIOReturnUnsupported;   // 0: an external display that names no size
 }
 

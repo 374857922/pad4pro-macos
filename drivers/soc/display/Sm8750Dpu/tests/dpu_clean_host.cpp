@@ -11,6 +11,8 @@ using Action = CleanEpoch::Action;
 
 int main()
 {
+  // XNU's kIOMapWriteCombineCache, kIOMapCopybackCache and kIOMapDefaultCache at kIOMemoryBufferCacheShift, among other flags.
+  static_assert(bufferCacheMode(0xc0000003) == kSurfaceWriteCombined && bufferCacheMode(0x30000003) == 0x300 && !bufferCacheMode(3));
   constexpr unsigned mask = 7, wc = 3;
   std::array<unsigned, 3> attrs{wc, wc | 8, wc};
   const auto inspect = [&](unsigned count) {

@@ -109,6 +109,7 @@ struct DpHost {
     bool power(bool on);
     bool prepare();
     void plugged(const Sm8750DpDisplay &display) { client.plugged(context, &display); }
+    void scans(bool on) { client.scans(context, on); }
     void unplugged()
     {
         client.unplugged(context);

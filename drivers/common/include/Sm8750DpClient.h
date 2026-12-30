@@ -49,6 +49,7 @@ struct Sm8750DpClient {
   // The stream started in modes[current] and is black until a flip. Without an `unplugged` since the last call it is the same display,
   // back from its sleep, a new training or another mode; asleep, it is to wake in modes[current].
   void (*plugged)(void *context, const Sm8750DpDisplay *display);
+  void (*scans)(void *context, bool on);   // as the stream starts, before `plugged`, and once it stopped: no frame is taken any more
   void (*unplugged)(void *context);
 };
 

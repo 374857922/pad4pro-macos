@@ -22,7 +22,7 @@ struct DpDemand {
 //   hold()                                        the display subsystem's power; false: not yet, another pass comes for it
 //   scanout(Sm8750DpuOutputOp, timing or null, compression)   the DPU's start, stop and release; false: it did not
 //   power(on)                                     the controller's
-//   plugged(display), unplugged()                 the client
+//   plugged(display), scans(on), unplugged()      the client
 //   served(asked, timing)                         a pass ended: what the client's display runs in, or will once awake; {}: it has none
 //   sound(Sm8750DpSound, display), soundAsked()   the client of its sound
 template <class Host>
@@ -128,7 +128,9 @@ class DpOutput {
   bool startStream(DpLink link, const DpExternalTiming &timing)
   {
     const Sm8750DpuTiming scanned = dpuTiming(timing);
-    return black_ = scanning_ = source_.videoOn(link, timing) && host_.scanout(kSm8750DpuOutputStart, &scanned, source_.dsc());
+    black_ = scanning_ = source_.videoOn(link, timing) && host_.scanout(kSm8750DpuOutputStart, &scanned, source_.dsc());
+    if (scanning_) host_.scans(true);
+    return scanning_;
   }
   // msm's order: the sound stopped while the link still takes it, the sink told, the DPU stopped at a frame's end, then the clocks it ran on.
   void teardown()
@@ -136,7 +138,10 @@ class DpOutput {
     if (sound_ > kSm8750DpSoundSilent) soundIs(kSm8750DpSoundSilent);
     source_.audioOff();
     source_.videoIdle();
-    if (scanning_) host_.scanout(kSm8750DpuOutputStop, nullptr);
+    if (scanning_) {
+      host_.scanout(kSm8750DpuOutputStop, nullptr);
+      host_.scans(false);
+    }
     scanning_ = false;
     source_.linkOff();
   }

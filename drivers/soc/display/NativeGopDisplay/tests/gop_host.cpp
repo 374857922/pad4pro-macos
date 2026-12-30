@@ -2319,7 +2319,7 @@ static void testExternal()
   CHECK(vendorNumber(d.vendor) == 0x10ac);
   CHECK(hertz(d.modes[0]) == 60);
   CHECK(findMode(d, 1002) == &d.modes[2] && !findMode(d, 999) && !findMode(d, 1003));
-  CHECK(largest(d).width == 3840 && largest(d).height == 1440);
+  CHECK((sourceLimit(d) == Size{5119, 2880}));
   char id[37], other[37];
   uuid(d, id);
   CHECK(!strcmp(id, "10ACA11E-004C-34B1-2B07-E30002580154"));
@@ -2340,6 +2340,202 @@ static void testExternal()
   CHECK(again.kind == Job::kFull && again.refresh && again.base == &pipe && again.content == first.content && again.serial > first.serial);
 }
 
+static Sm8750DpDisplay displayOf(std::initializer_list<gopexternal::Size> modes)
+{
+  Sm8750DpDisplay d;
+  for (const gopexternal::Size s : modes) {
+    Sm8750DpDisplay::Mode &m = d.modes[d.count];
+    m.timing.width = s.width;
+    m.timing.height = s.height;
+    m.id = 1000 + d.count++;
+  }
+  return d;
+}
+
+// What SkyLight (macOS 27.3, GenerateModeListForDisplay) makes of the timings. It takes the native size and frames at the native aspect,
+// above 2048 only for a display of 3840 or more, and offers each plain and in HiDPI; the frames twice as large as those it adds for
+// mirroring alone and hides otherwise. All of them keep to the source and the scaling limits. A timing of another size then gives a
+// desktop of its own frame, plain and in HiDPI, which is unusable when there is one of as many points already, be it a hidden one, and
+// so is what is too small. Of the others no larger than the native one, the default is as dense as the display, or half as dense if that
+// is nearer to 110 dots per inch; of two equally near the wider frame.
+struct SkyLight {
+  struct Desktop {
+    gopexternal::Size frame;
+    uint32_t density;
+    bool hidden, usable;
+    uint32_t width() const { return (frame.width + density - 1) / density; }
+    uint32_t height() const { return (frame.height + density - 1) / density; }
+  };
+  std::vector<Desktop> desktops;
+  gopexternal::Size native, limit;
+
+  explicit SkyLight(const Sm8750DpDisplay &d) : native(gopexternal::sizeOf(d.modes[0])), limit(gopexternal::sourceLimit(d))
+  {
+    using namespace gopexternal;
+    add(native, 1);
+    add(native, 2);
+    if (allows(native.width * 2)) add(at(native.width * 2), 2, true);
+    const uint32_t frames[] = {1600, 1920, 2048, 2560, 3200, 3840, 4096, 4608, 5120, 6016, 6400, 6720, 7680, 8192};
+    const auto tries = [&](uint32_t frame) { return (frame <= 2048 || native.width >= 3840) && allows(frame); };
+    for (uint32_t frame : frames)
+      for (uint32_t density : {1u, 2u})
+        if (tries(frame)) add(at(frame), density);
+    for (uint32_t frame : frames)
+      if (tries(frame) && allows(frame * 2)) add(at(frame * 2), 2, true);
+    for (uint32_t i = 0; i < d.count; ++i)
+      for (uint32_t id : {d.modes[i].id, d.modes[i].id | kDoubled})
+        if (const Size s = told(sizeOf(d.modes[i]), id); findMode(d, id) && !(s == native))
+          for (uint32_t density : {1u, 2u})
+            if (!add(s, density)) desktops.push_back({s, density, false, false});
+  }
+  gopexternal::Size at(uint32_t frame) const { return {frame, uint32_t(uint64_t(frame) * native.height / native.width)}; }
+  bool allows(uint32_t frame) const
+  {
+    return frame <= limit.width && at(frame).height <= limit.height && frame <= native.width * gopexternal::kShrink &&
+           frame * gopexternal::kEnlarge >= native.width;
+  }
+  // False when there is one of as many points.
+  bool add(gopexternal::Size frame, uint32_t density, bool hidden = false)
+  {
+    Desktop n{frame, density, hidden, true};
+    for (const Desktop &d : desktops)
+      if (d.density == density && d.width() == n.width() && d.height() == n.height()) return false;
+    const uint32_t large = std::max(n.width(), n.height()), small = std::min(n.width(), n.height());
+    n.usable = std::max(frame.width, frame.height) >= 800 && std::min(frame.width, frame.height) >= 450 && (density == 1 || (large >= 800 && small > 524));
+    desktops.push_back(n);
+    return true;
+  }
+  bool hidpi(uint32_t width) const
+  {
+    for (const Desktop &d : desktops)
+      if (d.density == 2 && d.width() == width && d.usable && !d.hidden) return true;
+    return false;
+  }
+  // The default's frame and density.
+  std::pair<uint32_t, uint32_t> standard(double inches) const
+  {
+    const double dense = native.width / inches, target = std::fabs(dense - 110) < std::fabs(dense / 2 - 110) ? dense : dense / 2;
+    std::pair<uint32_t, uint32_t> best{};
+    double least = 1e9;
+    for (const Desktop &d : desktops) {
+      const double off = std::fabs(double(d.frame.width) / d.density / inches - target);
+      if (d.hidden || !d.usable || d.width() > native.width || off > least || (off == least && d.frame.width <= best.first)) continue;
+      least = off;
+      best = {d.frame.width, d.density};
+    }
+    return best;
+  }
+};
+
+static void testExternalDesktops()
+{
+  using namespace gopexternal;
+  const SkyLight uhd(displayOf({{3840, 2160}, {2560, 1440}}));
+  for (uint32_t width : {1920u, 2048u, 2304u, 2560u, 3008u, 3200u}) CHECK(uhd.hidpi(width));
+  CHECK(!uhd.hidpi(3360) && !uhd.hidpi(3840));
+  // A smaller display has its own size in HiDPI, by nothing but the timing it has twice, and still starts as before.
+  using Default = std::pair<uint32_t, uint32_t>;
+  const Sm8750DpDisplay qhd = displayOf({{2560, 1440}, {2560, 1440}, {1920, 1080}});
+  CHECK(SkyLight(qhd).hidpi(2560) && !SkyLight(qhd).hidpi(3008));
+  CHECK((SkyLight(qhd).standard(23.5) == Default{2560, 1}) && (SkyLight(qhd).standard(12) == Default{2560, 2}));
+  for (const Size s : {Size{1280, 720}, Size{1680, 1050}, Size{1920, 1080}, Size{1920, 1200}, Size{2560, 1080}, Size{3440, 1440}, Size{1440, 2560}}) {
+    const SkyLight small(displayOf({s}));
+    CHECK(small.hidpi(s.width) && (small.standard(s.width / 100.0) == Default{s.width, 1}));
+  }
+  CHECK(doubles(qhd, qhd.modes[1]) && !doubles(qhd, qhd.modes[2]) && !doubles(displayOf({{3840, 2160}}), displayOf({{3840, 2160}}).modes[0]));
+
+  // The frames of every timing are within the limits, and a mode's own are.
+  CHECK((sourceLimit(displayOf({{3840, 2160}})) == Size{6400, 3600}) && (sourceLimit(displayOf({{7680, 4320}})) == Size{7680, 4320}));
+  CHECK((sourceLimit(displayOf({{1440, 2560}, {2560, 1440}})) == Size{2879, 5120}));
+
+  // Both IDs are one mode of the hardware, which another rate or a new start leaves at its size.
+  CHECK(findMode(qhd, 1001) == &qhd.modes[1] && findMode(qhd, 1001 | kDoubled) == &qhd.modes[1] && !findMode(qhd, 1002 | kDoubled));
+  CHECK((told({2560, 1440}, 1000) == Size{2560, 1440}) && (told({2560, 1440}, 1000 | kDoubled) == Size{5119, 2880}));
+  CHECK(follow(qhd, qhd.modes[1], 1000 | kDoubled) == (1001 | kDoubled) && follow(qhd, qhd.modes[1], 1000) == 1001);
+  CHECK(follow(qhd, qhd.modes[2], 1000 | kDoubled) == 1002);
+}
+
+// A frame the GPU did not draw at the size of the mode: the one before stays, and without another swap this one is drawn at a later tick.
+static void testUndrawnFrame()
+{
+  using namespace gopexternal;
+  Pipeline pipe;
+  LayerChange change;
+  SwapLayers swap;
+  swap.mask = 1;
+  swap.surface[0] = &pipe;
+  bool unfinished = false;
+  unsigned flips = 0;
+  const auto run = [&](const Job &job, bool scans, Picture picture) {
+    const Fate f = fate(scans, true, picture);
+    flips += f.flips;
+    const bool settled = f.settled || f.flips;   // the display takes what it is offered
+    if (tells(scans && job.kind == Job::kCursor, settled)) unfinished = !settled;
+  };
+  run(pipe.swapJob(swap, true, &change), true, Picture::Later);
+  CHECK(!flips && unfinished);
+  Job pointer, again;
+  pointer.kind = Job::kCursor;
+  run(pointer, true, Picture::NotNeeded);
+  CHECK(flips == 1 && unfinished);   // the pointer moves on over the frame before
+  CHECK(pipe.retryJob(unfinished, &again) && again.kind == Job::kFull && again.base == &pipe);
+  run(again, true, Picture::Later);
+  CHECK(flips == 1 && pipe.retryJob(unfinished, &again));
+  run(again, true, Picture::Drawn);
+  CHECK(flips == 2 && !unfinished && !pipe.retryJob(unfinished, &again));
+
+  run(again, true, Picture::Never);
+  CHECK(flips == 2 && !unfinished);
+  // Nothing is offered to an output that is off, nor asked for again: its start brings the frame.
+  for (Picture p : {Picture::NotNeeded, Picture::Drawn, Picture::Later}) run(again, false, p);
+  CHECK(flips == 2 && !unfinished && pipe.currentJob(&again) && again.base == &pipe);
+  unfinished = true;
+  run(pointer, false, Picture::NotNeeded);
+  CHECK(!unfinished);
+  CHECK(!fate(true, false, Picture::NotNeeded).flips && !fate(true, false, Picture::NotNeeded).settled);
+}
+
+// The frames of another size than the mode: the GPU never draws into what the display reads, or may still turn to.
+static void testScaledPictures()
+{
+  using namespace gopexternal;
+  struct Buffer {
+    int references = 1;
+    void release() { --references; }
+  };
+  std::deque<Buffer> all;
+  unsigned made = 0;
+  const auto make = [&](Size) { ++made; return &all.emplace_back(); };
+  Pictures<Buffer> pictures;
+  const Size mode = {3840, 2160};
+  Buffer *shown = nullptr, *late = nullptr;
+  const auto frame = [&](uint32_t result) {
+    Buffer *b = pictures.take(mode, make);
+    CHECK(b && b != shown && b != late && b->references == 1);
+    pictures.offered(result);
+    if (result == kSm8750DpuFlipShown) { shown = b; late = nullptr; }
+    if (result == kSm8750DpuFlipLatch) late = b;
+    return b;
+  };
+  Buffer *const first = frame(kSm8750DpuFlipShown), *const second = frame(kSm8750DpuFlipShown);
+  CHECK(first != second && frame(kSm8750DpuFlipShown) == first && made == 2);
+  CHECK(frame(kSm8750DpuFlipSlots) == second && frame(kSm8750DpuFlipShown) == second && made == 2);   // refused: drawn again
+  Buffer *const missed = frame(kSm8750DpuFlipLatch);
+  CHECK(missed == first && !first->references && second->references == 1);
+  shown = late;   // it came after all
+  late = second;
+  Buffer *const fresh = pictures.take(mode, make);
+  CHECK(fresh != first && fresh != second && made == 3);
+  pictures.offered(kSm8750DpuFlipShown);
+  CHECK(pictures.take(mode, make) == second && made == 3);
+  CHECK(pictures.take({2560, 1440}, make) && made == 4 && !second->references && !fresh->references);
+  pictures.release();
+  CHECK(pictures.size == Size{} && !all.back().references);
+  CHECK(!pictures.take(mode, [](Size) -> Buffer * { return nullptr; }));   // no memory: the next frame asks again
+  CHECK(pictures.take(mode, make));
+  pictures.release();
+}
+
 int main()
 {
     testPresentationContent();
@@ -2351,6 +2547,9 @@ int main()
     testColorLog();
     testFrameInfo();
     testExternal();
+    testExternalDesktops();
+    testUndrawnFrame();
+    testScaledPictures();
   testGeometry();
   testParallelRows();
   testPixels();

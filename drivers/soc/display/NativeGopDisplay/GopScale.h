@@ -22,6 +22,20 @@ inline BaseGeometry resolve(BaseGeometry g, uint32_t sw, uint32_t sh, uint32_t d
   return g;
 }
 
+// Layer 0 or 1 of a desktop told at twice the mode's size (GopExternal.h), where the mode has it: its size does not change as it moves.
+constexpr BaseGeometry halved(BaseGeometry g)
+{
+  Rect &d = g.destination;
+  d = {d.x >> 1, d.y >> 1, (d.w + 1) >> 1, (d.h + 1) >> 1};
+  return g;
+}
+// Such a frame is a column short of twice its place. Its last one counts twice, so that every pixel is made of its own two.
+constexpr BaseGeometry wholePixels(BaseGeometry g)
+{
+  if (g.source.w + 1 == int64_t(g.destination.w) * 2) ++g.source.w;
+  return g;
+}
+
 inline bool identity(const BaseGeometry &g, uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh)
 {
   // Allocation padding beyond an unshifted native ROI is not a scale operation.

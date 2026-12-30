@@ -124,6 +124,7 @@ struct Model {
   std::map<std::pair<DpBlock, uint32_t>, uint32_t> regs;
   Log log;
   bool held = false, powered = false, scanning = false, announced = false;
+  bool told = false;   // the client, that it scans
   Sm8750PortDisplay port{};   // what the port's owner made of the pins, AUX on the SBU pair with it
   bool holdFails = false, startFails = false;
   uint32_t refused = 0;         // the width of a stream that does not start
@@ -462,12 +463,18 @@ struct Model {
   }
   void plugged(const Sm8750DpDisplay &display)
   {
+    CHECK(told == scanning);
     CHECK(display.count && (scanning ? display.modes[display.current].timing == scanned : announced && !held));   // or it sleeps
     shown.current = display.current;
     CHECK(!announced || display == shown);
     log.push_back("plugged");
     announced = true;
     shown = display;
+  }
+  void scans(bool on)
+  {
+    CHECK(on == scanning && on != told);
+    told = on;
   }
   void unplugged()
   {
@@ -535,6 +542,7 @@ struct Rig {
     const DpDemand taken = d;
     d.mode = {};
     out.reconcile(taken);
+    CHECK(m.told == m.scanning);
   }
   void ask(const Sm8750DpuTiming &timing)
   {
