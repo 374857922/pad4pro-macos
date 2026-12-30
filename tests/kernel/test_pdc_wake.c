@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "sm8750_ipcc.h"
 #include "sm8750_pdc.h"
 
 static void
@@ -93,9 +94,21 @@ test_rtc_wraparound_and_spmi_dispatch(void)
 	assert(!rtc_hit && pon_hit && !foreign);
 }
 
+/* What a suspend acknowledges by hand it ends too: the PMIC arbiter's line waits for its handler, a doorbell never does. */
+static void
+test_taken_by_hand(void)
+{
+	for (uint32_t intid = 0u; intid < 1020u; intid++) {
+		assert(!sm8750_irq_left_open(intid, false));
+		assert(sm8750_irq_left_open(intid, true) == (intid == SM8750_PDC_SPMI_INTID));
+	}
+	assert(!sm8750_irq_left_open(SM8750_IPCC_INTID, true));
+}
+
 int
 main(void)
 {
+	test_taken_by_hand();
 	test_pdc_ranges_and_spicfg();
 	test_tlmm_wakeup_present_gating();
 	test_keyboard_line();

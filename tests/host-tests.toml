@@ -1393,6 +1393,7 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 name = "kernel-pdc-wake"
 paths = [
   "kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch",
+  "kernel/patches/xnu-12377.121.6/local/arm64-drain-IPCC-doorbell-in-s2idle-without-waking-and-count.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch",
   "kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch",
   "tests/kernel/test_pdc_wake.c",
@@ -1401,6 +1402,7 @@ run = '''
 git init -q "$OUT/xnu"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h \
   "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch"
+git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h --include=osfmk/arm64/sm8750_ipcc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-drain-IPCC-doorbell-in-s2idle-without-waking-and-count.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-cover-that-closed-during-sleep-opens.patch"
 git -C "$OUT/xnu" apply --include=osfmk/arm64/sm8750_pdc.h "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-wake-when-a-key-of-the-keyboard-cover-is-pressed.patch"
 ! grep -qiE '^\+.*(0x16000000|GICD|sm8750-rtc-wake)' "$PWD/kernel/patches/xnu-12377.121.6/local/arm64-add-unified-PDC-wakeup-for-Hall-GPIO-PMK8550-RTC-and-P.patch" || exit 1

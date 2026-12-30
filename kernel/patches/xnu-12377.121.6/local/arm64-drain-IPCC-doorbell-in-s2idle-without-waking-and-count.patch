@@ -5,17 +5,24 @@ Subject: [PATCH] arm64: drain IPCC doorbell in s2idle without waking and count
  it
 
 SPI 229 (INTID 261, SM8750 APPS IPCC mailbox@406000) is an ADSP/AOP
-doorbell, not a system wakeup source. In sm8750_s2idle_loop, acknowledge
-INTID 261, clear pending signals via RECV_ID -> RECV_SIGNAL_CLEAR
-(Linux drivers/mailbox/qcom-ipcc.c qcom_ipcc_irq_fn), EOI the level
-line, increment sm8750_sleep_last_ipcc, and remain in s2idle. Report
-the IPCC count on the sleep-end log line.
+doorbell, not a system wakeup source. When a suspend takes INTID 261 by
+hand, clear the pending signals via RECV_ID -> RECV_SIGNAL_CLEAR (Linux
+drivers/mailbox/qcom-ipcc.c qcom_ipcc_irq_fn), end the interrupt and
+increment sm8750_sleep_last_ipcc; the loop stays in s2idle. Report the
+IPCC count on the sleep-end log line.
+
+sm8750_take_pending does all of that itself, because it has two callers:
+the loop, and the wait for the power key's release after a wake. An
+interrupt that was acknowledged and not ended keeps the boot CPU, which
+takes every peripheral interrupt, from taking any other. That wait goes by
+the clock, as an interrupt left pending for its driver ends each WFI.
 
 Co-Authored-By: Gemini 4 Carbon <noreply@google.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/osfmk/arm64/sm8750_ipcc.h b/osfmk/arm64/sm8750_ipcc.h
 new file mode 100644
-index 0000000..8fc80ef
+index 0000000..abaace9
 --- /dev/null
 +++ b/osfmk/arm64/sm8750_ipcc.h
 @@ -0,0 +1,58 @@
@@ -77,8 +84,29 @@ index 0000000..8fc80ef
 +}
 +
 +#endif /* _ARM64_SM8750_IPCC_H_ */
+diff --git a/osfmk/arm64/sm8750_pdc.h b/osfmk/arm64/sm8750_pdc.h
+index 7e9a48c..442dc0e 100644
+--- a/osfmk/arm64/sm8750_pdc.h
++++ b/osfmk/arm64/sm8750_pdc.h
+@@ -206,6 +206,16 @@ sm8750_rtc_needs_retry(const uint8_t first_read[4], uint8_t verify_lsb)
+ 	return verify_lsb < first_read[0];
+ }
+ 
++/*
++ * A CPU that acknowledged an interrupt takes no other until it ends it, so whoever takes one by hand ends it there. Only the
++ * PMIC arbiter's stays open, while a wake source of it is armed: its line has to drop first (sm8750_handle_spmi_irq).
++ */
++static inline bool
++sm8750_irq_left_open(uint32_t intid, bool spmi_armed)
++{
++	return intid == SM8750_PDC_SPMI_INTID && spmi_armed;
++}
++
+ /*
+  * Linux drivers/spmi/spmi-pmic-arb.c pmic_arb_chained_irq:
+  * match owned RTC alarm and PON APIDs in OWNER_ACC_STATUS without clearing or claiming foreign APIDs.
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index d7352d1..541ee5d 100644
+index d404653..0aca137 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -64,6 +64,7 @@
@@ -115,29 +143,8 @@ index d7352d1..541ee5d 100644
  	if (sm8750_pdc_base != NULL) {
  		sm8750_pdc_version = sm8750_pdc_rd32(SM8750_PDC_VERSION_REG);
  		sm8750_pdc_ok = sm8750_pdc_version != 0xffffffffu && sm8750_pdc_version >= SM8750_PDC_MIN_VERSION &&
-@@ -2193,7 +2195,8 @@ sm8750_take_pending(bool *ipi)
- {
- 	uint32_t id = (uint32_t)(__builtin_arm_rsr64(ICC_HPPIR1_EL1) & 0xffffff);
- 	const bool pdc_spi = (id == SM8750_PDC_HALL_INTID && sm8750_pdc_hall_armed) ||
--	    (id == SM8750_PDC_SPMI_INTID && (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed));
-+	    (id == SM8750_PDC_SPMI_INTID && (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed)) ||
-+	    (id == SM8750_IPCC_INTID && sm8750_ipcc != NULL);
- 	if (id >= 1020 || (id != SM8750_INTID_VTIMER && !sm8750_intid_ipi(id) && !pdc_spi)) {
- 		return id;
- 	}
-@@ -2205,8 +2208,8 @@ sm8750_take_pending(bool *ipi)
- 		__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_ENABLE | CNTV_CTL_EL0_IMASKED);
- 		__builtin_arm_isb(ISB_SY);
- 	}
--	if (id != SM8750_PDC_SPMI_INTID) {
--		/* SPMI (level) is EOI'd only after owned latches clear or the line is disabled. */
-+	if (id != SM8750_PDC_SPMI_INTID && !(id == SM8750_IPCC_INTID && sm8750_ipcc != NULL)) {
-+		/* Level-triggered SPMI and IPCC SPIs are EOI'd only after their latches clear. */
- 		__builtin_arm_wsr64(ICC_EOIR1_EL1, id);
- 		__builtin_arm_isb(ISB_SY);
- 	}
-@@ -2217,6 +2220,35 @@ sm8750_take_pending(bool *ipi)
- 	return id;
+@@ -2185,6 +2187,20 @@ sm8750_intid_ipi(uint32_t id)
+ 	return id < 16 || (id >= SM8750_INTID_SPI_IPI && id < SM8750_INTID_SPI_IPI + 8);
  }
  
 +static uint32_t
@@ -154,25 +161,38 @@ index d7352d1..541ee5d 100644
 +	base[off >> 2] = val;
 +}
 +
-+/*
-+ * IPCC SPI 229 (INTID 261) is not a system wakeup source: clear pending doorbell
-+ * signals in place following Linux drivers/mailbox/qcom-ipcc.c (qcom_ipcc_irq_fn),
-+ * count them, and return to s2idle. ErhaiAdsp drains the GLINK FIFO unconditionally
-+ * on wake so no messages are lost.
-+ */
-+static void
-+sm8750_handle_ipcc_irq(void)
-+{
-+	uint32_t cleared = sm8750_ipcc_drain_signals(sm8750_ipcc_mmio_rd, sm8750_ipcc_mmio_wr, (void *)(uintptr_t)sm8750_ipcc);
-+	sm8750_sleep_last_ipcc += cleared ? cleared : 1u;
-+	__builtin_arm_wsr64(ICC_EOIR1_EL1, SM8750_IPCC_INTID);
-+	__builtin_arm_isb(ISB_SY);
-+}
-+
- static int
- sm8750_handle_hall_irq(void)
+ /* The pending interrupt after a wake from the state (the highest one, ICC_HPPIR1): the poll timer is acknowledged and quietened
+  * here (XNU never sees it) and an IPI acknowledged (its signal bits wait for the release); a peripheral's SPI (every SPI goes
+  * to the boot CPU) is left pending, so its driver's handler takes it after the wake. 1023: none. */
+@@ -2192,8 +2208,10 @@ static uint32_t
+ sm8750_take_pending(bool *ipi)
  {
-@@ -2372,7 +2404,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle_cp
+ 	uint32_t id = (uint32_t)(__builtin_arm_rsr64(ICC_HPPIR1_EL1) & 0xffffff);
++	const bool spmi_armed = sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed;
+ 	const bool pdc_spi = (id == SM8750_PDC_HALL_INTID && sm8750_pdc_hall_armed) ||
+-	    (id == SM8750_PDC_SPMI_INTID && (sm8750_pdc_pon_armed || sm8750_pdc_rtc_armed));
++	    (id == SM8750_PDC_SPMI_INTID && spmi_armed) ||
++	    (id == SM8750_IPCC_INTID && sm8750_ipcc != NULL);
+ 	if (id >= 1020 || (id != SM8750_INTID_VTIMER && !sm8750_intid_ipi(id) && !pdc_spi)) {
+ 		return id;
+ 	}
+@@ -2205,8 +2223,13 @@ sm8750_take_pending(bool *ipi)
+ 		__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_ENABLE | CNTV_CTL_EL0_IMASKED);
+ 		__builtin_arm_isb(ISB_SY);
+ 	}
+-	if (id != SM8750_PDC_SPMI_INTID) {
+-		/* SPMI (level) is EOI'd only after owned latches clear or the line is disabled. */
++	if (id == SM8750_IPCC_INTID && sm8750_ipcc != NULL) {
++		/* A coprocessor's doorbell wakes nobody: ErhaiAdsp reads its FIFO at the wake whatever rang. */
++		const uint32_t cleared = sm8750_ipcc_drain_signals(sm8750_ipcc_mmio_rd, sm8750_ipcc_mmio_wr,
++		    (void *)(uintptr_t)sm8750_ipcc);
++		sm8750_sleep_last_ipcc += cleared ? cleared : 1u;
++	}
++	if (!sm8750_irq_left_open(id, spmi_armed)) {
+ 		__builtin_arm_wsr64(ICC_EOIR1_EL1, id);
+ 		__builtin_arm_isb(ISB_SY);
+ 	}
+@@ -2372,7 +2395,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
  	sm8750_rpmh_read_counts(rpmh0);
  	uint64_t pinged = start;
  	int reason = 0;
@@ -181,16 +201,26 @@ index d7352d1..541ee5d 100644
  	sm8750_sdam2_write_forensics(0u, 0u, 0u, 0, sm8750_sdam2_collapse_flags(rpmh0, false));
  	for (;;) {
  		int r = sm8750_wake_poll(b);
-@@ -2424,6 +2456,8 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle_cp
+@@ -2424,7 +2447,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
  			}
  			reason = wr;
  			break;
-+		} else if (id == SM8750_IPCC_INTID && sm8750_ipcc != NULL) {
-+			sm8750_handle_ipcc_irq();
- 		} else {
+-		} else {
++		} else if (id != SM8750_IPCC_INTID || sm8750_ipcc == NULL) {
  			sm8750_sleep_last_irq = id;
  			reason = SM8750_WAKE_IRQ;
-@@ -2805,15 +2839,15 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
+ 			break;
+@@ -2441,7 +2464,8 @@ static void
+ sm8750_wait_power_release(bool *ipi)
+ {
+ 	const uint64_t step = __builtin_arm_rsr64("CNTFRQ_EL0") / 50;   /* 20 ms */
+-	for (int i = 0; i < 150; i++) {
++	/* By the clock: an interrupt that stays pending for its driver ends every WFI at once. */
++	for (const uint64_t until = sm8750_counter() + 150 * step; sm8750_counter() < until;) {
+ 		uint8_t pon = 0;
+ 		if (sm8750_spmi_read(sm8750_pon_apid, SM8750_PON_RT_STS, &pon, 1) != 0 || (pon & SM8750_PON_KPDPWR) == 0) {
+ 			return;
+@@ -2805,15 +2829,15 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
  	sm8750_sleep_last_reason = reason;
  	sm8750_sleep_reasons[reason]++;
  	if (reason == SM8750_WAKE_IRQ) {

@@ -13,7 +13,7 @@ may report an edge of a line that is high when it is armed.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/osfmk/arm64/sm8750_pdc.h b/osfmk/arm64/sm8750_pdc.h
-index 7e9a48c..920c93d 100644
+index 442dc0e..1c0046e 100644
 --- a/osfmk/arm64/sm8750_pdc.h
 +++ b/osfmk/arm64/sm8750_pdc.h
 @@ -31,6 +31,7 @@
@@ -25,7 +25,7 @@ index 7e9a48c..920c93d 100644
  #define SM8750_PDC_GPIO_MASK         (1u << 4)     /* pdc_cfg_v3_2.gpio_irq_mask */
  #define SM8750_PDC_GPIO_STS          (1u << 5)     /* pdc_cfg_v3_2.gpio_irq_sts */
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index 10d48b6..d20ea7d 100644
+index 94a62f1..f9d3786 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -1582,7 +1582,6 @@ static uint32_t sm8750_pdc_version;
@@ -63,8 +63,8 @@ index 10d48b6..d20ea7d 100644
  	    (b->src & SM8750_SRC_KEYBOARD) ? sm8750_kbd_status[3] : 0, usb_ok, misc);
  }
  
-@@ -2526,8 +2524,9 @@ sm8750_handle_ipcc_irq(void)
- 	__builtin_arm_isb(ISB_SY);
+@@ -2517,8 +2515,9 @@ sm8750_take_pending(bool *ipi)
+ 	return id;
  }
  
 +/* Either edge, or none: the PDC may report one as it is armed (Linux qcom-pdc.c). The line decides. */
@@ -74,7 +74,7 @@ index 10d48b6..d20ea7d 100644
  {
  	sm8750_pdc_hall_irqs++;
  	if (erhai_hall != NULL) {
-@@ -2538,14 +2537,11 @@ sm8750_handle_hall_irq(void)
+@@ -2529,14 +2528,11 @@ sm8750_handle_hall_irq(void)
  	if (sm8750_pdc_ok && pin != 0u) {
  		uint32_t pcfg = sm8750_pdc_rd32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin);
  		sm8750_pdc_wr32(SM8750_PDC_IRQ_CFG_BASE + 4u * pin,
@@ -91,7 +91,7 @@ index 10d48b6..d20ea7d 100644
  }
  
  static int
-@@ -2736,7 +2732,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
+@@ -2727,7 +2723,7 @@ sm8750_s2idle_loop(struct sm8750_pm_wake *b, cpu_data_t *cdp, struct sm8750_idle
  		} else if (sm8750_intid_ipi(id)) {
  			sm8750_sleep_last_ipis++;
  		} else if (id == SM8750_PDC_HALL_INTID && sm8750_pdc_hall_armed) {
@@ -100,7 +100,7 @@ index 10d48b6..d20ea7d 100644
  			if (wr != 0) {
  				reason = wr;
  				break;
-@@ -2995,7 +2991,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
+@@ -2985,7 +2981,7 @@ sm8750_s2idle_enter(void (*quiesce)(void), void (*active)(void))
  	sm8750_wake_baseline(&base);
  	/* An open raw Hall baseline can precede the debounced notification.
  	 * After a closed baseline, the normal lid wake detector stays armed. */
@@ -110,7 +110,7 @@ index 10d48b6..d20ea7d 100644
  	}
  	sm8750_wdt_arm();
 diff --git a/osfmk/arm64/sm8750_pm_policy.h b/osfmk/arm64/sm8750_pm_policy.h
-index 8b27322..0f78b5a 100644
+index 501550c..1e5a850 100644
 --- a/osfmk/arm64/sm8750_pm_policy.h
 +++ b/osfmk/arm64/sm8750_pm_policy.h
 @@ -126,11 +126,12 @@ struct sm8750_pm_wake {
@@ -128,7 +128,7 @@ index 8b27322..0f78b5a 100644
   * rising edges (raw status), after clearing the previous epoch's latch; USB when power starts to come in, to be charged with, or
   * stops going out, to be turned off. */
  static inline void
-@@ -153,11 +154,11 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present,
+@@ -155,11 +156,11 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present,
  	if (!pon_present) {
  		b->src &= ~(uint32_t)(SM8750_SRC_POWER | SM8750_SRC_VOLUME_DOWN);
  	}
@@ -143,7 +143,7 @@ index 8b27322..0f78b5a 100644
  		b->src &= ~(uint32_t)SM8750_SRC_KEYBOARD;
  	}
  	if (!usb_ok) {
-@@ -165,6 +166,15 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present,
+@@ -167,6 +168,15 @@ sm8750_pm_wake_arm(struct sm8750_pm_wake *b, uint32_t wanted, bool pon_present,
  	}
  }
  
@@ -159,7 +159,7 @@ index 8b27322..0f78b5a 100644
  #define SM8750_PM_WAKE_POWER_KEY    2
  #define SM8750_PM_WAKE_LID          3
  #define SM8750_PM_WAKE_USB          4
-@@ -193,12 +203,9 @@ sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_
+@@ -195,12 +205,9 @@ sm8750_pm_wake_check(struct sm8750_pm_wake *b, bool pon_ok, uint8_t pon, uint32_
  		}
  	}
  	if (b->src & SM8750_SRC_LID) {
