@@ -22,11 +22,11 @@ while IFS="$tab" read -r old new; do
 done < "$list"
 # A link to a program that a newer image no longer has.
 for entry in "$root"/usr/local/bin/* "$root"/usr/local/lib/* "$root"/usr/local/share/*/* "$root"/Applications/* \
-             "$root/Library/Input Methods"/* "$root/Library/Audio/Plug-Ins/HAL"/*; do
+             "$root/Library/Input Methods"/*; do
     [ -L "$entry" ] || continue
     target=$(/usr/bin/readlink "$entry")
     case $target in
-    /opt/erhai/*) [ -e "$root$target" ] || { /bin/rm -f "$entry"; printf 'project-links: removed %s\n' "$entry"; } ;;
+    /opt/erhai/* | /System/Library/TextInput/*) [ -e "$root$target" ] || { /bin/rm -f "$entry"; printf 'project-links: removed %s\n' "$entry"; } ;;
     esac
 done
 [ -z "$root" ] || exit 0

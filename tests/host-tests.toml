@@ -2164,8 +2164,31 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 '''
 
 [[test]]
+name = "sandbox-readable-bundles"
+paths = ["userland/aop-audio-plugin/build.py", "userland/osk/build.py", "tools/build-support/desktop.py"]
+run = '''
+python3 - "$OUT" <<'PY'
+# coreaudiod loads the audio plug-in, and every application the input method. A sandbox lets them read the system's folders, but not
+# /opt/erhai, not even through a link in /Library.
+import runpy, sys
+from pathlib import Path
+out, desktop = Path(sys.argv[1]), runpy.run_path('tools/build-support/desktop.py')
+app, plugin = runpy.run_path('userland/osk/build.py')['APP'], runpy.run_path('userland/aop-audio-plugin/build.py')['BUNDLE']
+(out / 'file').write_bytes(b'')
+files = [dict(source=str(out / 'file'), path=f'{bundle}/Contents/{name}', volume='Project', mode=0o644)
+         for bundle in (app, plugin) for name in ('Info.plist', 'MacOS/program')]
+links = desktop['relocate'](files, out).read_text()
+folders = {str(Path(item['path'].split('/Contents/')[0]).parent) for item in files if item['volume'] == 'Project'}
+assert all(folder.startswith('System/') and folder in desktop['PROJECT_MOUNTS'] for folder in folders), folders
+# The system takes in an input method of /Library whenever it looks, one of its own folder only with a new cache, and then both.
+assert links == f'{app}\t{files[0]["path"].split("/Contents/")[0]}\n' and app.startswith('Library/Input Methods/'), links
+assert 'System/Library/Input Methods' not in folders
+PY
+'''
+
+[[test]]
 name = "aop-audio-plugin"
-paths = ["userland/aop-audio-plugin/", "drivers/soc/audio/Sm8750Audio/AudioTiming.h", "tools/build-support/desktop.py"]
+paths = ["userland/aop-audio-plugin/", "drivers/soc/audio/Sm8750Audio/AudioTiming.h"]
 run = '''
 p=userland/aop-audio-plugin
 grep -q '(s == kProp_AVTC || s == kProp_AVTE) && !erhai_aop_platform_client(inClientPID)' "$p/ErhaiAOPAudioPlugin.m"
@@ -2173,16 +2196,6 @@ for t in aop_ring_host platform_client; do
     cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I"$p" -Idrivers/soc/audio/Sm8750Audio "$p/tests/$t.c" -lm -o "$OUT/$t"
     "$OUT/$t"
 done
-python3 - "$OUT" <<'PY'
-# The image links the bundle, not its files, from the folder that coreaudiod looks in.
-import runpy, sys
-from pathlib import Path
-out, bundle = Path(sys.argv[1]), 'Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver'
-(out / 'file').write_bytes(b'')
-files = [dict(source=str(out / 'file'), path=f'Library/{bundle}/Contents/{name}', volume='Project', mode=0o644) for name in ('Info.plist', 'MacOS/ErhaiAOPAudioPlugin')]
-listing = runpy.run_path('tools/build-support/desktop.py')['relocate'](files, out)
-assert listing.read_text() == f'Library/{bundle}\topt/erhai/{bundle}\n', listing.read_text()
-PY
 '''
 
 [[test]]

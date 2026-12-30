@@ -249,16 +249,16 @@ class Links(unittest.TestCase):
             keyboard, mine = (root / 'Library/Input Methods' / name for name in ('Ours.app', 'Mine.app'))
             gone = [root / old / ('gone/file' if old == 'usr/local/share/' else 'gone')
                     for old, _, link in runpy.run_path(str(DESKTOP))['RELOCATED'] if link and old != 'Library/Displays/']
-            tree(root, {'opt/erhai/Applications/Ours.app/x': '', 'Library/Input Methods/Mine.app/x': 'the user\'s'})
+            tree(root, {'System/Library/TextInput/Ours.app/x': '', 'Library/Input Methods/Mine.app/x': 'the user\'s'})
             for link in gone:
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to('/opt/erhai/gone')
-            (Path(tmp) / 'list').write_text('Library/Input Methods/Ours.app\topt/erhai/Applications/Ours.app\n')
+            (Path(tmp) / 'list').write_text('Library/Input Methods/Ours.app\tSystem/Library/TextInput/Ours.app\n')
             text = SCRIPT.read_text()
             for tool in ('/usr/bin/readlink', '/usr/bin/dirname', '/bin/mkdir', '/bin/ln', '/bin/rm'):
                 text = text.replace(tool, shutil.which(Path(tool).name))
             subprocess.run(['sh', '-c', text, 'project-links', f'{tmp}/list', str(root)], check=True, capture_output=True)
-            self.assertEqual(str(keyboard.readlink()), '/opt/erhai/Applications/Ours.app')
+            self.assertEqual(str(keyboard.readlink()), '/System/Library/TextInput/Ours.app')
             self.assertEqual([link for link in gone if link.is_symlink()], [])
             self.assertTrue((mine / 'x').is_file())
 

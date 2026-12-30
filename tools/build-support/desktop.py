@@ -30,14 +30,18 @@ PROJECT_MOUNTS = (
     'Library/Firmware/Sm8750Video',
     'Library/Firmware/WCN7860',
     'Library/Firmware/novatek',
+    'System/Library/Audio/Plug-Ins/HAL',
     'System/Library/Extensions',
     'System/Library/LaunchAgents',
     'System/Library/LaunchDaemons',
+    'System/Library/TextInput',
     'System/Library/Video/Plug-Ins',
     'opt/erhai',
 )
 # Shared Data directories stay writable: a component staged in one goes to the image's tree, and the paths text files name are
 # rewritten. The third field keeps a link at the old path, for programs run by name or seen in the Finder and the display override.
+# The input method's link stays because the system looks in its own Input Methods folder only when it builds the cache for it anew
+# (TISFileInterrogator in HIToolbox); the bundle is in a folder that a sandboxed application can follow the link to (system.sb).
 RELOCATED = (
     ('usr/local/bin/', 'opt/erhai/bin/', True),
     ('usr/local/lib/', 'opt/erhai/lib/', True),
@@ -45,8 +49,7 @@ RELOCATED = (
     ('usr/local/share/', 'opt/erhai/share/', True),
     ('Library/PrivilegedHelperTools/', 'opt/erhai/libexec/', False),
     ('Applications/', 'opt/erhai/Applications/', True),
-    ('Library/Input Methods/', 'opt/erhai/Applications/', True),
-    ('Library/Audio/Plug-Ins/HAL/', 'opt/erhai/Audio/Plug-Ins/HAL/', True),
+    ('Library/Input Methods/', 'System/Library/TextInput/', True),
     ('Library/LaunchDaemons/', 'System/Library/LaunchDaemons/', False),
     ('Library/LaunchAgents/', 'System/Library/LaunchAgents/', False),
     ('Library/Displays/', 'opt/erhai/share/Displays/', True),
@@ -59,7 +62,7 @@ DRIVER_UTILITIES = {
     'Sm8750Torch': ('usr/local/bin/erhai-torch',),
     'ErhaiKeyboard': ('usr/local/libexec/erhai-cover', 'Library/LaunchAgents/org.erhai.cover.plist'),
     'ErhaiPenCharger': ('usr/local/bin/erhai-pen', 'Applications/ErhaiPen.app/', 'Library/LaunchAgents/org.erhai.pen.plist'),
-    'ErhaiAudio': ('Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/',),
+    'ErhaiAudio': ('System/Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/',),
 }
 
 
@@ -81,9 +84,9 @@ def relocate(files, work):
                 moved['/' + item['path']] = '/' + target
                 if link:
                     kept.add('/' + item['path'])
-                    # An application or a HAL plug-in is one entry, its bundle. It cannot be a mount of its own: the system takes the
-                    # root of a mount for a volume, not for an application.
-                    parts = old.count('/') + 1 if new in ('opt/erhai/Applications/', 'opt/erhai/Audio/Plug-Ins/HAL/') else None
+                    # An application is one entry, its bundle. It cannot be a mount of its own: the system takes the root of a mount
+                    # for a volume, not for an application.
+                    parts = old.count('/') + 1 if new in ('opt/erhai/Applications/', 'System/Library/TextInput/') else None
                     head = '/'.join(item['path'].split('/')[:parts])
                     links[head] = new + head[len(old):]
                 item['path'] = target
