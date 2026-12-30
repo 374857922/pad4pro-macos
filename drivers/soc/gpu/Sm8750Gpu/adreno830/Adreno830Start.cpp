@@ -26,7 +26,6 @@
 #include "A830Idle.h"
 #include "A830Suspend.h"
 #include "Sm8750BandwidthVotes.h"
-#include "A830Trace.h"
 #include "GpuUserClient.h"
 #include "NativeAdrenoFirmware.h"
 #include "NativeAdrenoGmuContext.h"
@@ -62,9 +61,6 @@ static A830IdleConfig gIdle;   /* sm8750-gpu-idle and its knobs (the board's), f
  * no-op without the board (the host tests). Held around every yielding SCM request and once around the ZAP's PAS sequence. */
 extern "C" __attribute__((weak)) void adreno830_board_scm_hold(int) {}
 
-/* An A830Irq window the bring-up trace forwards to (A830Trace.h): the window as bound, and its id for the lines. */
-struct A830TraceMmio {A830Mmio raw;unsigned window;};
-
 /* ===== The device object (ARCHITECTURE 2.3) ======================================================================== */
 struct Adreno830Device {
     const Adreno830Board *board;
@@ -94,7 +90,6 @@ struct Adreno830Device {
     /* S3 */
     A830SmmuMmio smmu_mmio;
     ArmSmmu4KIo smmu_io;
-    ArmSmmu4KIo smmu_raw;               /* pagani-gpu-trace: the io A830SmmuBindMmio bound, which smmu_io forwards to */
     A830Smmu smmu;
     void *smmu_fault_call;
     uint32_t fault_lines;               /* the bottom half's: A830SmmuFaultLine this boot */
@@ -107,7 +102,6 @@ struct Adreno830Device {
     /* S4/S5 */
     A830GmuMmio gmu_mmio;
     A830GmuIo gmu_io;
-    A830GmuIo gmu_raw;                  /* pagani-gpu-trace: the io A830GmuBindMmio bound, which gmu_io forwards to */
     A830GmuOs gmu_os;
     A830GmuIrqOps gmu_irq_ops;
     A830GmuHooks gmu_hooks;
@@ -128,7 +122,6 @@ struct Adreno830Device {
     A830Zap zap;
     /* S8 */
     A830Irq irq;
-    A830TraceMmio irq_windows[3];       /* pagani-gpu-trace: the GPU, GMU and CX_MISC windows A830Irq gets, as bound */
     A830Fence fence;
     GpuMemory probe;                    /* the self-test's page */
     GpuRange probe_range;
@@ -270,8 +263,7 @@ void kIrqRestore(uintptr_t state) {ml_set_interrupts_enabled(boolean_t(state));}
 const Adreno830Os kernelOs={kNowUs,kDelayUs,kSleepUs,kMap,Sm8750ScmSmcInstruction,kMutexAlloc,kMutexLock,kMutexUnlock,
     kWait,kWake,kWaitUntil,kThreadStart,kCallAllocate,kCallEnter,armcpu_spi_attach,armcpu_spi_disable,armcpu_spi_enable,
     kCounter,kIrqDisable,kIrqRestore};
-const Adreno830Os *const osTable=&kernelOs;
-const Adreno830Os &os() {return *osTable;}
+const Adreno830Os &os() {return kernelOs;}
 
 /* ===== Small helpers ================================================================================================ */
 /* The DDR level's kBps of the board's bus table (0 above the table). */
@@ -280,342 +272,12 @@ uint32_t ddrKbps(unsigned level)
     const Adreno830Board *b=g830.board;
     return b && b->ddr_kbps && level<b->ddr_levels?b->ddr_kbps[level]:0;
 }
-uint64_t nowUs() {return osTable && osTable->now_us?osTable->now_us():0;}
+uint64_t nowUs() {return os().now_us();}
 
-/* ===== Bring-up register trace (pagani-gpu-trace, A830Trace.h, ARCHITECTURE 8.7) ====================================
- * Every table the orchestrator binds for the modules ends in rd/wr below, in the SMMU, GMU and A830Irq windows it wraps
- * when the trace may run, or in the SMC it wraps: while a scope is open (adreno830_start, a power or recovery operation)
- * each access gets its line before it is made. Outside a scope an access costs one relaxed load more; with the trace off
- * for the boot (pagani-gpu-trace=0, or no ramoops log) the SMMU, GMU, A830Irq and SMC tables are bound as before. */
-const char *const traceNames[A830WinCount+1]={"GPU","RSCC","DBGC","CXM","GMU","GMUAO","GPUCC","GCC","SMMU","CMDDB","SMEM",
-    "ZAP","QFP","DRV2","AOSS","IPCC","TSNS","SCM"};
-static_assert(A830WinCount==17 && A830WinTsensTm==16,"one line name per window, in Adreno830WindowId order");
-constexpr unsigned TraceScm=A830WinCount;
-/* Memory-like inputs of S0 (cmd-db and SMEM copied word by word, qfprom read once) and the ZAP region get no lines. */
-constexpr uint32_t TraceQuietWindows=1u<<A830WinCmdDb|1u<<A830WinSmem|1u<<A830WinQfprom|1u<<A830WinZap;
-constexpr int TraceStatusStep=-1;   /* a line carries adreno830_status.step */
-A830Trace tracer;
-bool traceAllowed;          /* adreno830_start: pagani-gpu-trace 1 or 2 and BootProgress's ramoops log runs */
-uint32_t traceDepth;        /* open scopes (the bring-up, power and recovery operations): lines only while non-zero */
-uint32_t traceLockWord;     /* serialises the tracer (thread context only, interrupts off while held) */
-uint32_t traceQuiet;        /* non-zero: a timing-critical window, its accesses get no line (a note says so) */
-uint32_t traceDrops;        /* lines lost to the lock */
-uint64_t traceOpened;       /* nowUs() when adreno830_start opened the trace */
-
-bool traceLive() {return __atomic_load_n(&traceDepth,__ATOMIC_RELAXED)!=0;}
-/* Lines come from thread context only (the GMU, SMMU and GPU top halves and the SCM wait-queue interrupt use the same
- * tables) and never from a quiet window. */
-bool traceHere()
-{
-    if(ml_at_interrupt_context())return false;
-    return !__atomic_load_n(&traceQuiet,__ATOMIC_RELAXED);
-}
-void traceSink(const char *line) {boot_progress_trace(line);}
-/* UniXNU-piano: the board's synchronous trace (sm8750-gpu-trace=3, board/Sm8750Gpu.cpp) prints the lines the sink took here, after the
- * tracer's lock is given back (interrupts as the caller had them) and before the access is made. Weak no-op without a board. */
-extern "C" __attribute__((weak)) void boot_progress_trace_sync(void) {}
-/* The tracer's lock: interrupts off on this CPU (the holder is never preempted), a bounded spin, the line dropped after. */
-class TraceLock {
-    uintptr_t irq_;
-    bool held_;
-public:
-    TraceLock():irq_(osTable && osTable->irq_disable?osTable->irq_disable():0),held_(false)
-    {
-        for(uint32_t spin=0;spin<(1u<<20);++spin)
-            if(!__atomic_exchange_n(&traceLockWord,1u,__ATOMIC_ACQUIRE)) {held_=true;return;}
-        __atomic_fetch_add(&traceDrops,1u,__ATOMIC_RELAXED);
-    }
-    ~TraceLock()
-    {
-        if(held_)__atomic_store_n(&traceLockWord,0u,__ATOMIC_RELEASE);
-        if(osTable && osTable->irq_restore)osTable->irq_restore(irq_);
-    }
-    TraceLock(const TraceLock &)=delete;
-    TraceLock &operator=(const TraceLock &)=delete;
-    bool held() const {return held_;}
-};
-/* An access of block (a window id, or TraceScm) about to be made: its line, unless counted in a run. The token goes to
- * traceValue once a read or an SMC returned. step: the status step, or the power-up step of Sm8750GpuPowerOn/Off. */
-A830TraceToken traceAccess(unsigned block,char op,uint64_t address,uint64_t value,int step=TraceStatusStep,uint64_t arg2=0,
-                           uint64_t arg3=0)
-{
-    if((block<A830WinCount && (TraceQuietWindows>>block&1u)) || !traceHere())return {};   /* cmd-db: 32768 reads in S0 */
-    A830TraceToken token={};
-    {
-        TraceLock lock;
-        if(!lock.held())return {};
-        const uint8_t stage=adreno830_status.stage;
-        const uint16_t now=step<0?adreno830_status.step:uint16_t(step);
-        token=tracer.access(stage,now,uint8_t(block),op,address,value,arg2,arg3);
-    }
-    if(token.logged)boot_progress_trace_sync();   /* UniXNU-piano: the access's line on the console before the access */
-    return token;
-}
-void traceValue(const A830TraceToken &token,uint64_t value,uint64_t result1=0,uint64_t result2=0)
-{
-    if(!token.op)return;
-    TraceLock lock;
-    if(lock.held())tracer.value(token,value,result1,result2);
-}
-/* g<S>.<step> note <text>[ <v1>[ <v2>]]. */
-void traceNote(const char *text,unsigned values=0,uint64_t v1=0,uint64_t v2=0)
-{
-    if(!traceLive() || !traceHere())return;
-    TraceLock lock;
-    if(lock.held())tracer.note(adreno830_status.stage,adreno830_status.step,text,values,v1,v2);
-}
-/* g3.<step> note gpu aperture <state> x0=<x0>: the CP_SMMU_APERTURE outcome (A830Smmu::apertureState: 0 not run, 1 granted, 2
- * refused) and the x0 the SMC returned (hex, as every trace value), once per boot at the end of S3 (M14 P0). */
-void traceAperture(uint32_t state,int64_t x0)
-{
-    char text[40]="gpu aperture ";
-    unsigned n=13;
-    text[n++]=char('0'+(state<9?state:9));
-    for(const char *p=" x0=";*p;)text[n++]=*p++;
-    char digits[16];
-    unsigned count=0;
-    uint64_t value=uint64_t(x0);
-    do {digits[count++]="0123456789abcdef"[value&15];value>>=4;} while(value);
-    while(count)text[n++]=digits[--count];
-    text[n]=0;
-    traceNote(text);
-}
-void traceStageBegin(uint8_t stage)
-{
-    if(!traceLive() || !traceHere())return;
-    const uint64_t now=nowUs();
-    TraceLock lock;
-    if(lock.held())tracer.stageBegin(stage,adreno830_stage_name(stage),now);
-}
-void traceStageEnd(uint8_t stage,IOReturn result,const Adreno830Failure &failure,uint64_t elapsed_us,bool stopped)
-{
-    if(!traceLive() || !traceHere())return;
-    TraceLock lock;
-    if(!lock.held())return;
-    const uint8_t outcome=result!=kIOReturnSuccess?A830TraceFail:stopped?A830TraceStop:A830TraceOk;
-    tracer.stageEnd(stage,adreno830_stage_name(stage),outcome,uint32_t(result),failure.step,failure.reason,failure.reg,
-                    failure.value,elapsed_us);
-}
-/* adreno830_start: the trace runs for this boot when the board asks for it (pagani-gpu-trace 1, or 2 for a line per
- * access) and BootProgress's ramoops log runs; the bring-up is the first scope. */
-void traceOpen(const Adreno830Board *board)
-{
-    const bool known=board && board->magic==Adreno830BoardMagic && board->version==Adreno830BoardVersion;
-    const uint32_t level=known?board->knobs.trace:0;
-    traceAllowed=(level==1 || level==2) && boot_progress_trace_enabled()!=0;
-    if(!traceAllowed)return;
-    traceOpened=nowUs();
-    {
-        TraceLock lock;
-        tracer.begin(traceSink,traceNames,A830WinCount+1,level==2);
-        if(lock.held())tracer.opened(0,board->knobs.stop,traceOpened);
-    }
-    __atomic_fetch_add(&traceDepth,1u,__ATOMIC_ACQ_REL);
-}
-void traceClose(IOReturn result)
-{
-    if(!traceAllowed)return;
-    const uint64_t now=nowUs();
-    {
-        TraceLock lock;
-        if(lock.held())tracer.closed(uint32_t(result),now-traceOpened,__atomic_load_n(&traceDrops,__ATOMIC_RELAXED));
-    }
-    __atomic_fetch_sub(&traceDepth,1u,__ATOMIC_ACQ_REL);
-}
-/* A scope of its own after the bring-up ("g op <name> begin/end"): open returns its start time; every open is closed once. */
-uint64_t traceOpOpen(const char *name)
-{
-    __atomic_fetch_add(&traceDepth,1u,__ATOMIC_ACQ_REL);
-    const uint64_t begin=nowUs();
-    if(traceHere()) {
-        TraceLock lock;
-        if(lock.held())tracer.operation(name,true,0,0);
-    }
-    return begin;
-}
-void traceOpClose(const char *name,uint64_t begin,IOReturn result)
-{
-    const uint64_t now=nowUs();
-    if(traceHere()) {
-        TraceLock lock;
-        if(lock.held())tracer.operation(name,false,uint32_t(result),now-begin);
-    }
-    __atomic_fetch_sub(&traceDepth,1u,__ATOMIC_ACQ_REL);
-}
-/* A power or recovery operation re-running a stage body (A830PowerOps, A830RecoveryOps). */
-class TraceScope {
-    const char *name_;
-    uint64_t begin_;
-    bool open_;
-public:
-    explicit TraceScope(const char *name):name_(name),begin_(0),open_(traceAllowed)
-    {
-        if(open_)begin_=traceOpOpen(name_);
-    }
-    TraceScope(const TraceScope &)=delete;
-    TraceScope &operator=(const TraceScope &)=delete;
-    IOReturn end(IOReturn result)
-    {
-        if(open_) {open_=false;traceOpClose(name_,begin_,result);}
-        return result;
-    }
-    ~TraceScope() {end(kIOReturnSuccess);}
-};
-/* A whole recovery (A830Recovery, under the power mutex): from its gate going to Recovering to Open or Lost, so its own
- * accesses between the operations (the hang capture, RBBM_INT_0_MASK, the GBIF halt) get lines too. */
-bool traceRecovering;
-uint64_t traceRecoveryBegin;
-void traceRecoveryGate(uint8_t gate)
-{
-    if(!traceAllowed)return;
-    if(gate==A830GateRecovering) {
-        if(!traceRecovering) {traceRecovering=true;traceRecoveryBegin=traceOpOpen("recovery");}
-    } else if(traceRecovering) {
-        traceRecovering=false;
-        traceOpClose("recovery",traceRecoveryBegin,gate==A830GateOpen?kIOReturnSuccess:kIOReturnNotResponding);
-    }
-}
-/* A timing-critical window (the CX timer seed measures its own writes with interrupts off): a note, no lines inside, a
- * note with what it returned. */
-class TraceQuiet {
-public:
-    explicit TraceQuiet(const char *what)
-    {
-        traceNote(what);
-        __atomic_fetch_add(&traceQuiet,1u,__ATOMIC_ACQ_REL);
-    }
-    TraceQuiet(const TraceQuiet &)=delete;
-    TraceQuiet &operator=(const TraceQuiet &)=delete;
-    ~TraceQuiet() {__atomic_fetch_sub(&traceQuiet,1u,__ATOMIC_ACQ_REL);}
-};
-
-/* The board windows, 32-bit (Device-nGnRE; a write is completed with dsb sy). step: see traceAccess. */
-uint32_t rd(unsigned id,uint32_t offset,int step=TraceStatusStep)
-{
-    const Adreno830Mmio *window=&g830.win[id];
-    if(!traceLive())return adreno830_read32(window,offset);
-    const A830TraceToken token=traceAccess(id,A830TraceRead,window->phys+offset,0,step);
-    const uint32_t value=adreno830_read32(window,offset);
-    traceValue(token,value);
-    return value;
-}
-void wr(unsigned id,uint32_t offset,uint32_t value,int step=TraceStatusStep)
-{
-    const Adreno830Mmio *window=&g830.win[id];
-    if(traceLive())traceAccess(id,A830TraceWrite,window->phys+offset,value,step);
-    adreno830_write32(window,offset,value);
-}
+/* The board windows, 32-bit (Device-nGnRE; a write is completed with dsb sy). */
+uint32_t rd(unsigned id,uint32_t offset) {return adreno830_read32(&g830.win[id],offset);}
+void wr(unsigned id,uint32_t offset,uint32_t value) {adreno830_write32(&g830.win[id],offset,value);}
 bool mapped(unsigned id) {return g830.win[id].base!=nullptr;}
-
-/* The SMMU io (A830Smmu, its VM table io, the orchestrator's own reads) over the one A830SmmuBindMmio bound. */
-int smmuTraceRead32(void *,size_t offset,uint32_t *value)
-{
-    const ArmSmmu4KIo &raw=g830.smmu_raw;
-    if(!traceLive())return raw.read32(raw.cookie,offset,value);
-    const A830TraceToken token=traceAccess(A830WinSmmu,A830TraceRead,g830.win[A830WinSmmu].phys+offset,0);
-    const int failed=raw.read32(raw.cookie,offset,value);
-    traceValue(token,failed || !value?0xffffffffull:*value);
-    return failed;
-}
-int smmuTraceRead64(void *,size_t offset,uint64_t *value)
-{
-    const ArmSmmu4KIo &raw=g830.smmu_raw;
-    if(!traceLive())return raw.read64(raw.cookie,offset,value);
-    const A830TraceToken token=traceAccess(A830WinSmmu,A830TraceRead64,g830.win[A830WinSmmu].phys+offset,0);
-    const int failed=raw.read64(raw.cookie,offset,value);
-    traceValue(token,failed || !value?~0ull:*value);
-    return failed;
-}
-int smmuTraceWrite32(void *,size_t offset,uint32_t value)
-{
-    const ArmSmmu4KIo &raw=g830.smmu_raw;
-    if(traceLive())traceAccess(A830WinSmmu,A830TraceWrite,g830.win[A830WinSmmu].phys+offset,value);
-    return raw.write32(raw.cookie,offset,value);
-}
-int smmuTraceWrite64(void *,size_t offset,uint64_t value)
-{
-    const ArmSmmu4KIo &raw=g830.smmu_raw;
-    if(traceLive())traceAccess(A830WinSmmu,A830TraceWrite64,g830.win[A830WinSmmu].phys+offset,value);
-    return raw.write64(raw.cookie,offset,value);
-}
-void traceBindSmmu(Adreno830Device *d)
-{
-    if(!traceAllowed)return;
-    d->smmu_raw=d->smmu_io;
-    ArmSmmu4KIo &io=d->smmu_io;
-    io.read32=io.read32?smmuTraceRead32:nullptr;
-    io.read64=io.read64?smmuTraceRead64:nullptr;
-    io.write32=io.write32?smmuTraceWrite32:nullptr;
-    io.write64=io.write64?smmuTraceWrite64:nullptr;
-}
-/* The GMU io (A830Gmu, A830GmuFirmware, the CX timer and AHB timeouts) over the one A830GmuBindMmio bound. */
-unsigned gmuTraceWindow(unsigned window)
-{
-    switch(window) {
-    case A830GmuWindowGmuAo: return A830WinGmuAo;
-    case A830GmuWindowRscc: return A830WinRscc;
-    case A830GmuWindowGpu: return A830WinGpu;
-    case A830GmuWindowCxMisc: return A830WinCxMisc;
-    default: return A830WinGmu;
-    }
-}
-int gmuTraceRead(void *,unsigned window,uint32_t offset,uint32_t *value)
-{
-    const A830GmuIo &raw=g830.gmu_raw;
-    if(!traceLive())return raw.read32(raw.cookie,window,offset,value);
-    const unsigned id=gmuTraceWindow(window);
-    const A830TraceToken token=traceAccess(id,A830TraceRead,g830.win[id].phys+offset,0);
-    const int failed=raw.read32(raw.cookie,window,offset,value);
-    traceValue(token,failed || !value?0xffffffffull:*value);
-    return failed;
-}
-int gmuTraceWrite(void *,unsigned window,uint32_t offset,uint32_t value)
-{
-    const A830GmuIo &raw=g830.gmu_raw;
-    if(traceLive()) {
-        const unsigned id=gmuTraceWindow(window);
-        traceAccess(id,A830TraceWrite,g830.win[id].phys+offset,value);
-    }
-    return raw.write32(raw.cookie,window,offset,value);
-}
-void traceBindGmu(Adreno830Device *d)
-{
-    if(!traceAllowed)return;
-    d->gmu_raw=d->gmu_io;
-    d->gmu_io.read32=d->gmu_io.read32?gmuTraceRead:nullptr;
-    d->gmu_io.write32=d->gmu_io.write32?gmuTraceWrite:nullptr;
-}
-/* A830Irq's windows (a830MmioDirect). Its top halves run in interrupt context and get no lines (traceHere). */
-uint32_t irqTraceRead(void *cookie,uint32_t offset)
-{
-    const A830TraceMmio &m=*static_cast<const A830TraceMmio *>(cookie);
-    if(!traceLive())return m.raw.read32(m.raw.cookie,offset);
-    const A830TraceToken token=traceAccess(m.window,A830TraceRead,g830.win[m.window].phys+offset,0);
-    const uint32_t value=m.raw.read32(m.raw.cookie,offset);
-    traceValue(token,value);
-    return value;
-}
-void irqTraceWrite(void *cookie,uint32_t offset,uint32_t value)
-{
-    const A830TraceMmio &m=*static_cast<const A830TraceMmio *>(cookie);
-    if(traceLive())traceAccess(m.window,A830TraceWrite,g830.win[m.window].phys+offset,value);
-    m.raw.write32(m.raw.cookie,offset,value);
-}
-A830Mmio traceIrqWindow(unsigned slot,unsigned window,const A830Mmio &raw)
-{
-    if(!traceAllowed || !raw.valid() || slot>=3)return raw;
-    g830.irq_windows[slot]={raw,window};
-    return {&g830.irq_windows[slot],irqTraceRead,irqTraceWrite};
-}
-/* The SMC instruction (Sm8750ScmOps, also A830Zap's and the SMMU aperture's calls): x0..x3 before, x0..x2 after. */
-int scmTraceSmc(void *cookie,uint64_t regs[8])
-{
-    if(!traceLive())return osTable->smc(cookie,regs);
-    const A830TraceToken token=traceAccess(TraceScm,A830TraceCall,regs[0],regs[1],TraceStatusStep,regs[2],regs[3]);
-    const int failed=osTable->smc(cookie,regs);
-    traceValue(token,regs[0],regs[1],regs[2]);
-    return failed;
-}
 
 IOReturn refuse(Adreno830Failure *failure,uint16_t step,uint16_t reason,uint64_t reg,uint64_t value,uint64_t expect=0,
                 IOReturn result=kIOReturnBadArgument)
@@ -676,19 +338,19 @@ int socRead(void *cookie,uint32_t offset,uint32_t *value)
     *value=adreno830_read32(&w,offset);
     return 0;
 }
-/* GCC and GPU_CC (Sm8750GpuPowerIo). The trace lines carry the power-up step (Sm8750GpuPowerTrace, the S1 failure step). */
+/* GCC and GPU_CC (Sm8750GpuPowerIo). */
 int powerRead(void *,unsigned block,uint32_t offset,uint32_t *value)
 {
     const unsigned id=block==Sm8750GpuGcc?A830WinGcc:A830WinGpuCc;
     if(!mapped(id) || uint64_t(offset)+4>g830.win[id].bytes)return 1;
-    *value=rd(id,offset,int(g830.power.step&0xffff));
+    *value=rd(id,offset);
     return 0;
 }
 int powerWrite(void *,unsigned block,uint32_t offset,uint32_t value)
 {
     const unsigned id=block==Sm8750GpuGcc?A830WinGcc:A830WinGpuCc;
     if(!mapped(id) || uint64_t(offset)+4>g830.win[id].bytes)return 1;
-    wr(id,offset,value,int(g830.power.step&0xffff));
+    wr(id,offset,value);
     return 0;
 }
 int powerDelay(void *,unsigned us) {os().delay_us(us);return 0;}
@@ -786,7 +448,7 @@ uint32_t smmuRead(uint32_t offset)
     return v;
 }
 void smmuWrite(uint32_t offset,uint32_t value) {if(g830.smmu_io.write32)g830.smmu_io.write32(g830.smmu_io.cookie,offset,value);}
-/* A context bank's 64-bit FAR, low word first (one deterministic order for the trace). */
+/* A context bank's 64-bit FAR, low word first. */
 uint64_t smmuFar(uint64_t bank)
 {
     const uint64_t low=smmuRead(uint32_t(bank+A830_SMMU_CB_FAR));
@@ -913,7 +575,6 @@ IOReturn validateBoard(const Adreno830Board *board,Adreno830Failure *failure)
         {Adreno830KnobQmp,knobs.qmp,1},
         {Adreno830KnobSlumber,knobs.slumber,2},{Adreno830KnobIfpc,knobs.ifpc,1},{Adreno830KnobAhbTimeout,knobs.ahbto,1},
         {Adreno830KnobHfi,knobs.hfi,3},   /* bit0: Linux dependency vote, bit1: START after OOB; nothing else exists */
-        {Adreno830KnobTrace,knobs.trace,2},   /* 0 off, 1 runs counted, 2 a line per access (A830Trace.h) */
         {Adreno830KnobIrq,knobs.irq,1},
         {Adreno830KnobStop,knobs.stop==Adreno830StopNever?0:knobs.stop,A830SDcvs}};
     for(const auto &limit:knobLimits)
@@ -1130,8 +791,8 @@ IOReturn stageSecureCx(Adreno830Device *d,Adreno830Failure *f)
     const Adreno830Board *b=d->board;
     Adreno830Status &s=adreno830_status;
     if(!d->scm_mutex)d->scm_mutex=os().mutex_alloc?os().mutex_alloc():nullptr;
-    /* Every SMC of the boot (this stage, the ZAP of S7, the SMMU aperture) goes through this table; the trace wraps it. */
-    d->scm_ops={nullptr,traceAllowed && os().smc?scmTraceSmc:os().smc,scmNow,scmSleep,d->scm_mutex?scmLock:nullptr,
+    /* Every SMC of the boot (this stage, the ZAP of S7, the SMMU aperture) goes through this table. */
+    d->scm_ops={nullptr,os().smc,scmNow,scmSleep,d->scm_mutex?scmLock:nullptr,
                 d->scm_mutex?scmUnlock:nullptr,scmWait,scmWake};
     Sm8750ScmInit(&d->scm,&d->scm_ops);
     /* The TZ wait-queue interrupt before the first SMC (4.12.2, optional: without it GET_WQ_CTX is polled every 1 ms). */
@@ -1168,7 +829,7 @@ IOReturn stageSecureCx(Adreno830Device *d,Adreno830Failure *f)
         return refuse(f,A830S2StepDdr,A830ReasonRpmh,d->host.last.step,uint64_t(int64_t(rc)),kbps,kIOReturnIOError);
     /* The software fuses (a non-zero value also shows TZ ran INIT_REGS, 4.4.2). TCM_RET_CNTL read only. */
     adreno830_status_step(A830S2StepFuse);
-    d->fuses=dwordOr(A8XX_CX_MISC_SW_FUSE_VALUE,0);              /* in this order (the trace shows it) */
+    d->fuses=dwordOr(A8XX_CX_MISC_SW_FUSE_VALUE,0);
     s.aux[4]=d->fuses|uint64_t(dwordOr(A8XX_CX_MISC_SW_FUSE_FREQ_LIMIT_STATUS,0))<<32;
     (void)dwordOr(A8XX_CX_MISC_TCM_RET_CNTL,0);
     return kIOReturnSuccess;
@@ -1200,7 +861,6 @@ IOReturn stageSmmu(Adreno830Device *d,Adreno830Failure *f)
     d->smmu_mmio={d->win[A830WinSmmu].base,size_t(d->win[A830WinSmmu].bytes)};
     IOReturn r=A830SmmuBindMmio(&d->smmu_mmio,&d->smmu_io);
     if(r!=kIOReturnSuccess)return refuse(f,A830S3StepIds,A830ReasonArgument,b->smmu.phys,b->smmu.bytes,0,r);
-    traceBindSmmu(d);   /* A830Smmu copies the io in init: every SMMU access of the boot is traced from here on */
     if(!d->smmu_fault_call && os().call_allocate)d->smmu_fault_call=os().call_allocate(smmuFaultWork,nullptr);
     A830SmmuConfig config={};
     config.io=&d->smmu_io;config.phys=b->smmu.phys;
@@ -1255,14 +915,10 @@ IOReturn stageSmmu(Adreno830Device *d,Adreno830Failure *f)
     }
     if((r=d->gpu_context.buffers(d->buffers))!=kIOReturnSuccess)
         return refuse(f,A830S3StepContext+A830S3Cb0,A830ReasonNoMemory,NativeAdrenoGpuContext::Ready,r,0,r);
-    /* 4.5.6: CP_SMMU_APERTURE for CB0, recorded only: on the S3 page (" AP<state>"), in one note per boot ("gpu aperture <state>
-     * x0=<x0>"). */
+    /* 4.5.6: CP_SMMU_APERTURE for CB0, recorded only: on the S3 page (" AP<state>"). */
     adreno830_status_step(A830S3StepAperture);
     d->smmu.grantAperture(b->cb_gpu);
     d->smmu.fillStatus(&s);
-    int64_t x0=0;
-    const uint32_t aperture=d->smmu.apertureState(&x0);
-    traceAperture(aperture,x0);
     return kIOReturnSuccess;
 }
 
@@ -1273,7 +929,6 @@ void bindGmuServices(Adreno830Device *d)
     const unsigned ids[A830GmuWindows]={A830WinGmu,A830WinGmuAo,A830WinRscc,A830WinGpu,A830WinCxMisc};
     for(unsigned i=0;i<A830GmuWindows;++i) {d->gmu_mmio.base[i]=d->win[ids[i]].base;d->gmu_mmio.bytes[i]=uint32_t(d->win[ids[i]].bytes);}
     A830GmuBindMmio(&d->gmu_mmio,&d->gmu_io);
-    traceBindGmu(d);
     d->gmu_os={nullptr,gmuNow,gmuSleep,gmuDelay,gmuCounter,gmuIrqDisable,gmuIrqRestore};
     d->gmu_irq_ops={spiAttach,spiDisable,spiEnable,gmuWorkAllocate,gmuWorkKick};
     d->cx_timer.io=&d->gmu_io;d->cx_timer.os=&d->gmu_os;
@@ -1286,12 +941,7 @@ IOReturn stageFirmware(Adreno830Device *d,Adreno830Failure *f)
     /* 4.4.2: the CX always-on counter seeded from the CPU counter, before the GMU firmware is loaded; once per boot (a830CxTimerSeed
      * is a no-op once seeded, so a recovery with CX up never reseeds it). */
     adreno830_status_step(A830S4StepTimer);
-    IOReturn r;
-    {   /* the seed times its own AO_COUNTER writes with interrupts off: no lines inside */
-        TraceQuiet quiet("cx timer seed: AO_COUNTER 3d9e200/204 writes not logged");
-        r=a830CxTimerSeed(d->cx_timer);
-    }
-    traceNote("cx timer seed",2,uint32_t(r),d->cx_timer.seeds);
+    IOReturn r=a830CxTimerSeed(d->cx_timer);
     if(r!=kIOReturnSuccess)return refuse(f,A830S4StepTimer,A830ReasonUnexpectedState,A830_CX_MISC_PHYS+0x200,r,0,r);
     s.aux[0]=d->cx_timer.seed;s.aux[1]=d->cx_timer.skew;
     /* The DDR blocks of the GMU image into the regions CB2 maps; the log and HFI regions zeroed (the persistent one only at
@@ -1677,9 +1327,9 @@ IOReturn stageFence(Adreno830Device *d,Adreno830Failure *f)
     const Adreno830Board *b=d->board;
     adreno830_status_step(A830S8StepStart);
     A830IrqConfig irq={};
-    irq.gpu=traceIrqWindow(0,A830WinGpu,a830MmioDirect(d->win[A830WinGpu].base));
-    irq.gmu=traceIrqWindow(1,A830WinGmu,a830MmioDirect(d->win[A830WinGmu].base));
-    irq.cx_misc=traceIrqWindow(2,A830WinCxMisc,a830MmioDirect(d->win[A830WinCxMisc].base));
+    irq.gpu=a830MmioDirect(d->win[A830WinGpu].base);
+    irq.gmu=a830MmioDirect(d->win[A830WinGmu].base);
+    irq.cx_misc=a830MmioDirect(d->win[A830WinCxMisc].base);
     irq.platform=nullptr;irq.fence=&d->fence;
     irq.hooks={nullptr,d->mmio_mutex?mmioLock:nullptr,d->mmio_mutex?mmioUnlock:nullptr,irqRetire,irqDeviceLost,irqSmmuSnapshot,
                irqErrorNoted};
@@ -1795,12 +1445,9 @@ void keepPowerUpWords()
     (void)Sm8750GpuPowerReadDiag(&g830.power_io,&gDiagAfterPowerUp);
 }
 
-/* A830PowerOps (ARCHITECTURE 4.17 P1, 4.13.4): the stage bodies again, without their once-per-boot parts. The ones that
- * re-run a stage body open a trace scope ("g op <name>", A830Trace.h): their accesses get lines as the bring-up's did. The
- * OOB, interrupt-line and counter operations (P2 calls them around GX accesses) do not. */
+/* A830PowerOps (ARCHITECTURE 4.17 P1, 4.13.4): the stage bodies again, without their once-per-boot parts. */
 IOReturn opCxPowerOn(void *)
 {
-    TraceScope scope("cxPowerOn");
     const bool first=gCxWakeArmed;
     if(first) {
         const A830CxWakeReading last=gCxWake;
@@ -1836,10 +1483,10 @@ IOReturn opCxPowerOn(void *)
             gCxWake.aonOffFail=aonOff(diag);gCxWake.ahbOffFail=diag.gcc_ahb>>31;
             gCxWakeArmed=false;
         }
-        return scope.end(kIOReturnIOError);
+        return kIOReturnIOError;
     }
     keepPowerUpWords();
-    return scope.end(kIOReturnSuccess);
+    return kIOReturnSuccess;
 }
 /* A830PowerOps::gxSupply: the APPS gfx/gmxc votes around the CX GDSC (Sm8750RpmhHostGx); the send waits for both to complete. */
 IOReturn opGxSupply(void *,bool on)
@@ -1863,38 +1510,29 @@ bool opCxLostFound(void *)
 }
 IOReturn opCxPowerOff(void *,uint32_t *warnings)
 {
-    TraceScope scope("cxPowerOff");
     gCxWakeArmed=true;
     g830.power={};
     const Sm8750GpuPowerStatus status=Sm8750GpuPowerOff(&g830.power_io,&g830.power);
     (void)Sm8750GpuPowerReadGdsc(&g830.power_io,gGdscAfterPowerOff);
     if(warnings)*warnings=g830.power.warnings;
-    return scope.end(status==Sm8750GpuPowerOk?kIOReturnSuccess:kIOReturnIOError);
+    return status==Sm8750GpuPowerOk?kIOReturnSuccess:kIOReturnIOError;
 }
 IOReturn opSmmuRestore(void *)
 {
-    TraceScope scope("smmuRestore");
-    return scope.end(g830.smmu.restore());
+    return g830.smmu.restore();
 }
 void opCxTimerSeed(void *)
 {
-    TraceScope scope("cxTimerSeed");
     a830CxTimerLost(g830.cx_timer);
-    IOReturn r;
-    {
-        TraceQuiet quiet("cx timer seed: AO_COUNTER 3d9e200/204 writes not logged");
-        r=a830CxTimerSeed(g830.cx_timer);
-    }
-    traceNote("cx timer seed",2,uint32_t(r),g830.cx_timer.seeds);
+    (void)a830CxTimerSeed(g830.cx_timer);
 }
 IOReturn opGmuStart(void *,const A830GmuStartArgs *args,uint16_t *step)
 {
-    TraceScope scope("gmuStart");
     Adreno830Failure f={};
     /* S4 reload: the DDR blocks again only after CX lost power (the TCM blocks are written by B4 of every boot). */
     if(args->cxLost) {
         const IOReturn r=A830GmuFirmware::load(g830.gmu_blocks,g830.gmu_io,g830.gmu_memory,A830GmuLoadDdr);
-        if(r!=kIOReturnSuccess) {if(step)*step=A830S4StepGmuFirmware;return scope.end(r);}
+        if(r!=kIOReturnSuccess) {if(step)*step=A830S4StepGmuFirmware;return r;}
     }
     g830.gmu_memory.clear(1u<<NativeAdrenoGmuRegionLog|1u<<NativeAdrenoGmuRegionHfi);
     Adreno830Failure ignored={};
@@ -1904,12 +1542,12 @@ IOReturn opGmuStart(void *,const A830GmuStartArgs *args,uint16_t *step)
     if(r!=kIOReturnSuccess) {
         if(step)*step=f.step;
         g830.failure=f;g830.failure.stage=A830SGmu;
-        return scope.end(r);
+        return r;
     }
     g830.level=args->level;g830.bus=args->bus;
     /* P2: with IFPC on (FEATURE_CTRL{IFPC,1,0x1680}) the GPU top half keeps GX up and polls the AHB fence (4.12.1, 4.17). */
     g830.irq.setIfpc(args->ifpc);
-    return scope.end(kIOReturnSuccess);
+    return kIOReturnSuccess;
 }
 /* The last CX gate check's words, for the low-failed console line (the exit journal holds them too, but it dies with a reset;
  * gpu-r3d-c's console delivered lines at +1.9 and +2.8 ms after the expiry). flags (A830CxGate.h): bit0 cxOn, bit1 the three
@@ -1950,10 +1588,9 @@ bool cxAccessible()
 
 IOReturn opGmuForceOff(void *)
 {
-    TraceScope scope("gmuForceOff");
     const IOReturn r=g830.gmu.forceOff();
     g830.hfi.stop();
-    return scope.end(r);
+    return r;
 }
 bool opRecoveryCxAccessible(void *) {return cxAccessible();}
 
@@ -1972,12 +1609,11 @@ IOReturn quiesceForRecovery()
 
 IOReturn opPrepareCxCollapse(void *)
 {
-    TraceScope scope("prepareCxCollapse");
     const IOReturn quiesced=quiesceForRecovery();
-    if(quiesced!=kIOReturnSuccess)return scope.end(quiesced);
+    if(quiesced!=kIOReturnSuccess)return quiesced;
     uint32_t gdsc=0;
     if(powerRead(nullptr,Sm8750GpuGpuCc,SM8750_GPUCC_CX_CFG_GDSCR,&gdsc) || gdsc==UINT32_MAX)
-        return scope.end(kIOReturnIOError);
+        return kIOReturnIOError;
     if(gdsc&SM8750_GDSC_CFG_POWER_UP_COMPLETE) {
         bool reset=false;
         if(cxAccessible()) {
@@ -1998,58 +1634,54 @@ IOReturn opPrepareCxCollapse(void *)
             uint32_t value=0;
             const uint32_t reg=SM8750_GPUCC_GMU_BCR;
             if(powerRead(nullptr,Sm8750GpuGpuCc,reg,&value) || value==UINT32_MAX ||
-               powerWrite(nullptr,Sm8750GpuGpuCc,reg,value|1u))return scope.end(kIOReturnIOError);
+               powerWrite(nullptr,Sm8750GpuGpuCc,reg,value|1u))return kIOReturnIOError;
             powerWinBarrier(nullptr);
             if(powerRead(nullptr,Sm8750GpuGpuCc,reg,&value) || value==UINT32_MAX || !(value&1u))
-                return scope.end(kIOReturnIOError);
+                return kIOReturnIOError;
         }
         IOReturn result=g830.gmu.collapseGxForCxOff();
         if(g830.gx_voter.held || g830.gx_voter.gfx_hlvl || g830.gx_voter.gmxc_hlvl)
             if(A830GmuGxVote(&g830.gx_voter,0))result=kIOReturnIOError;
-        if(result!=kIOReturnSuccess)return scope.end(result);
+        if(result!=kIOReturnSuccess)return result;
     }
-    return scope.end(kIOReturnSuccess);
+    return kIOReturnSuccess;
 }
 
 IOReturn opRsccSleep(void *)
 {
-    TraceScope scope("rsccSleep");
-    return scope.end(g830.gmu.rsccSleep());
+    return g830.gmu.rsccSleep();
 }
 IOReturn opOobSet(void *) {uint32_t ack=0;return g830.gmu.oobSet(&ack);}
 void opOobClear(void *) {g830.gmu.oobClear();}
 IOReturn opHfiSend(void *,uint8_t id,const uint32_t *payload,uint8_t dwords)
 {
-    TraceScope scope("hfiSend");
-    return scope.end(g830.hfi.send(id,payload,dwords,nullptr));
+    return g830.hfi.send(id,payload,dwords,nullptr);
 }
 IOReturn opCpStart(void *,uint16_t *step)
 {
-    TraceScope scope("cpStart");
     Adreno830Failure f={};
     IOReturn r=cpStartOnce(&g830,&f);
     if(r!=kIOReturnSuccess) {
         if(step)*step=f.step;
         g830.failure=f;g830.failure.stage=A830SCp;
-        return scope.end(r);
+        return r;
     }
     g830.fence.wakeAll();
-    return scope.end(kIOReturnSuccess);
+    return kIOReturnSuccess;
 }
 IOReturn opSecureResume(void *,uint16_t *step)
 {
-    TraceScope scope("secureResume");
     IOReturn r=g830.zap.resume(A830ZapResumeSecureMode);
-    if(r!=kIOReturnSuccess) {if(step)*step=A830ZapStepRemoteState;return scope.end(r);}
+    if(r!=kIOReturnSuccess) {if(step)*step=A830ZapStepRemoteState;return r;}
     if((r=g830.cp.finishSecure(nullptr,A830_T_CP_IDLE_US))!=kIOReturnSuccess) {
         if(step)*step=g830.cp.failure().step;
-        return scope.end(r);
+        return r;
     }
     A830ClockPair clocks{};
-    if((r=pairClocks(&clocks))!=kIOReturnSuccess) {if(step)*step=A830S8StepTimer;return scope.end(r);}
+    if((r=pairClocks(&clocks))!=kIOReturnSuccess) {if(step)*step=A830S8StepTimer;return r;}
     g830.gpu.setClock(clocks.gpu,clocks.cpu);
     g830.gmu.oobClear();
-    return scope.end(kIOReturnSuccess);
+    return kIOReturnSuccess;
 }
 void opIrqEnable(void *,uint32_t lines,bool enable)
 {
@@ -2067,15 +1699,13 @@ uint32_t opLastSubmitted(void *) {return g830.rings.submitted();}
 uint32_t opRetired(void *) {return g830.rings.retired();}
 void ropGate(void *,uint8_t gate)
 {
-    if(gate==A830GateRecovering) {traceRecoveryGate(gate);g830.gpu.halt(true);return;}
+    if(gate==A830GateRecovering) {g830.gpu.halt(true);return;}
     if(gate==A830GateLost)g830.gpu.lose();
     else {g830.gpu.halt(false);g830.irq.kickRetire();}
-    traceRecoveryGate(gate);
 }
 uint32_t ropPlan(void *,bool blame,uint32_t *replayed) {g830.rings.wipe();return g830.gpu.rewind(blame,replayed);}
 void ropIrqRestore(void *)
 {
-    TraceScope scope("irqRestore");
     g830.irq.restore();
     g830.gmu.reenableInterrupts();
 }
@@ -2084,7 +1714,6 @@ IOReturn ropReadPipe(void *,uint8_t pipe,uint32_t reg,uint32_t *value) {return g
  * bank registers when CX is powered. */
 void ropSnapshot(void *,A830HangSnapshot *snapshot)
 {
-    TraceScope scope("snapshot");
     if(snapshot->cxOn) {
         const uint8_t banks[2]={g830.board->cb_gpu,g830.board->cb_gmu};
         for(unsigned i=0;i<2;++i) {
@@ -2273,19 +1902,17 @@ void rollbackStreams(uint8_t stage)
 }
 
 /* S0..S10 in order: the first failure stops the bring-up (written once the late GMU report and the stream rollback are
- * done), pagani-gpu-stop stops after its stage, else the GPU runs. Each stage gets its begin and end trace lines. */
+ * done), pagani-gpu-stop stops after its stage, else the GPU runs. */
 IOReturn runStages(const Adreno830Board *board)
 {
     for(uint8_t stage=A830SInputs;stage<A830StageCount;++stage) {
         adreno830_status_begin(stage);
-        traceStageBegin(stage);
         const uint64_t begin=nowUs();
         Adreno830Failure failure={};
         const IOReturn result=stages[stage](&g830,&failure);
         const uint64_t elapsed=nowUs()-begin;
         adreno830_status_end(stage,uint32_t(elapsed>UINT32_MAX?UINT32_MAX:elapsed));
         const bool stop=result==kIOReturnSuccess && stopAfter(board,stage);
-        traceStageEnd(stage,result,failure,elapsed,stop);
         if(result!=kIOReturnSuccess) {
             failure.stage=stage;failure.ior=result;
             g830.failure=failure;
@@ -2314,11 +1941,7 @@ extern "C" IOReturn adreno830_start(const Adreno830Board *board)
     adreno830_status_reset();
     const bool known=board && board->magic==Adreno830BoardMagic && board->version==Adreno830BoardVersion;
     adreno830_status_mode(known?board->knobs.status:1);
-    /* pagani-gpu-trace: the bring-up is the first trace scope (A830Trace.h); its last line names the outcome. */
-    traceOpen(board);
-    const IOReturn result=runStages(board);
-    traceClose(result);
-    return result;
+    return runStages(board);
 }
 
 const Sm8750CmdDb *adreno830_cmd_db(void) {return cmdDbHeap && cmdDbSnapshot.bytes?&cmdDbSnapshot:nullptr;}

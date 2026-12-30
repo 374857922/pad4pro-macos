@@ -28,11 +28,7 @@ generated device-tree constants and the embedded gen80000 firmware, parses the `
 | S10 | `DCVS` | power state machine, recovery and the DCVS service thread (`pagani-gpu-dcvs=0`: one fixed vote) |
 
 A failure stops at its stage with step, reason code, IOReturn and register (no retry but the S5 cold boot, no publication);
-`pagani-gpu-stop=N` stops after S_N. With `pagani-gpu-trace=1` (the default while the bring-up runs on hardware;
-`A830Trace.h`, ARCHITECTURE 8.7) every register access and SMC of S0-S10, of the power operations that re-run a stage body
-and of a recovery is written to BootProgress's ramoops log before it is made (`g<S>.<step> <block> w|r <phys> ...`, polls
-and long sequential blocks counted), so after a hang and a manual reset the last access line names the register that hung
-the bus; `=2` writes every access, `=0` turns it off, and nothing is written while the ramoops log is off. The status block `adreno830_status` (`Adreno830Status.h`, ARCHITECTURE 8) is written
+`pagani-gpu-stop=N` stops after S_N. The status block `adreno830_status` (`Adreno830Status.h`, ARCHITECTURE 8) is written
 by the stages and modules, laid out as overlay rows (BootProgress, text rows 10-13; `pagani-gpu-status=0..2`) and, after
 S9, the registry property `Adreno830Status` of `NativeAdrenoGpuPublished`. After the bring-up the power state machine
 (`A830PowerState`) and the recovery (`A830Recovery`) re-run the stage bodies through the operations the orchestrator binds.

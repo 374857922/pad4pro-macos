@@ -20,10 +20,6 @@ IOReturn GpuPublish(GpuDevice *,const GpuDeviceConfig &);
  * time); S0 hands it to the status block (adreno830_status_knobs): the RUN row ends with " i1" (" i0" polled).
  * pagani-gpu-hwsched is reserved: anything but 0 stops S0 with reason 24.
  *
- * Bring-up register trace (pagani-gpu-trace, A830Trace.h, ARCHITECTURE 8.7): while adreno830_start runs, a power operation
- * re-runs a stage body or a recovery runs, every access through the tables bound here (rd/wr, the wrapped SMMU, GMU and
- * A830Irq windows, the SMC) is written to BootProgress's ramoops log before it is made, with begin/end lines per stage.
- *
  * Step numbers (ARCHITECTURE 8.3) are what a failure stores in adreno830_status.step, with reg/value/expect as listed. */
 
 /* S0: board inputs. */
@@ -46,7 +42,7 @@ enum : uint16_t {
     A830S0StepVotes=0x65,      /* the GX/CX/dependency, bandwidth and ACD tables (A830Votes): value = error step << 16 | value */
     A830S0StepGmuImage=0x66,   /* gen80000_gmu.bin block parse (A830GmuFirmware): value = IOReturn */
 };
-/* S1: power. 1..7 are Sm8750GpuPowerStep (reg = block base + offset, value = the trace value); QMP is 0 and never fails
+/* S1: power. 1..7 are Sm8750GpuPowerStep (reg = block base + offset, value = the last value); QMP is 0 and never fails
  * the stage. */
 enum : uint16_t {
     A830S1StepQmp=0x00,

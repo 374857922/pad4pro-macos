@@ -137,15 +137,7 @@ bool bootArgument(void *, const char *name, uint32_t *value)
     *value = 0;
     return true;
   }
-  if (PE_parse_boot_argn(name, value, sizeof *value)) {
-    // sm8750-gpu-trace=3 is the board's synchronous printing (Sm8750Gpu.cpp); the driver's trace counts runs as with 1.
-    if (!strcmp(name, "sm8750-gpu-trace") && *value == 3) *value = 1;
-    return true;
-  }
-  if (!strcmp(name, "sm8750-gpu-trace")) {
-    *value = 0;
-    return true;
-  }
+  if (PE_parse_boot_argn(name, value, sizeof *value)) return true;
   if (!strcmp(name, "sm8750-gpu-speedbin") || !strcmp(name, "sm8750-gpu-acd") || !strcmp(name, "sm8750-gpu-irq")) {
     *value = 1;   // Fuse-selected OPPs, AOSS/GMU ACD handshake, interrupt-driven fences.
     return true;
@@ -197,10 +189,10 @@ extern "C" IOReturn sm8750_a830_board_start(unsigned level)
   sm8750_a830_note("board: SMEM socinfo id %u, board soc_id %u (boot DT %u, DT SoCs " SM8750_GPU_SOC_IDS_TEXT ")", smemId, board.soc_id,
                   SM8750_GPU_SOC_ID);
   Adreno830ParseKnobs(&board, bootArgument, nullptr);
-  sm8750_a830_note("board: knobs stop=%d status=%u trace=%u irq=%u dcvs=%u actlr=%#x, GPU memory %u MiB of %llu, %u MiB kept for the render server",
-                  int(board.knobs.stop), board.knobs.status, board.knobs.trace, board.knobs.irq, board.knobs.dcvs, board.knobs.actlr,
+  sm8750_a830_note("board: knobs stop=%d status=%u irq=%u dcvs=%u actlr=%#x, GPU memory %u MiB of %llu, %u MiB kept for the render server",
+                  int(board.knobs.stop), board.knobs.status, board.knobs.irq, board.knobs.dcvs, board.knobs.actlr,
                   board.memory_mib, (unsigned long long)(max_mem >> 20), board.render_reserve_mib);
-  sm8750_a830_note("board: adreno830_start (S0%s; the trace's lines follow as \"t ...\", printed by the logger thread)",
+  sm8750_a830_note("board: adreno830_start (S0%s)",
                   level < 2 ? " only" : board.knobs.stop == Adreno830StopNever ? "..S10" : "..S<sm8750-gpu-stop>");
   const IOReturn result = adreno830_start(&board);
   sm8750_a830_note("board: adreno830_start returned %#x", result);

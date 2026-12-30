@@ -136,16 +136,10 @@ extern Adreno830Status adreno830_status;
 /* The overlay hooks of PD/drivers/BootProgress; this repository links weak empty defaults. */
 void boot_progress_gpu_rows(const char (*rows)[Adreno830StatusRowBytes],unsigned count);
 void boot_progress_display_status(const char *detail,uint64_t value);
-/* BootProgress's persistent log (RamoopsLog.c, pagani-ramoops=1; PeripheralStatus.h): one line into the Android ramoops
- * region, in DRAM when the call returns; interrupt safe; a no-op while the log is off. The bring-up register trace
- * (A830Trace.h) writes through it only while boot_progress_trace_enabled() says the log runs. Weak defaults here: no line,
- * log off. */
-void boot_progress_trace(const char *text);
-int boot_progress_trace_enabled(void);
 /* The registry property Adreno830Status of the published service, refreshed whenever the rows change (a weak no-op here). */
 void adreno830_board_status(const Adreno830Status *status);
 /* UniXNU-piano (macOS 27): hooks of the kext's board glue (board/Sm8750Gpu.cpp), weak defaults in Adreno830Status.cpp.
- * boot_progress_gpu_event: one line of an event the session's console must show whatever the trace and status settings are (a call
+ * boot_progress_gpu_event: one line of an event the session's console must show whatever the status setting is (a call
  * that failed, an open refused, a recovery and its snapshot, a page fault, the device lost, the clients); the board prints it as
  * "Sm8750Gpu: gpu <text>", and the callers rate-limit. Any context but a primary interrupt handler: the board only copies the line
  * into its ring. */

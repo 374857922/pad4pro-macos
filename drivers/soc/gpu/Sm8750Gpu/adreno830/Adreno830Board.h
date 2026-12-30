@@ -35,11 +35,6 @@ enum Adreno830Knob : uint32_t {
     Adreno830KnobSlumber,Adreno830KnobIfpc,Adreno830KnobAhbTimeout,
     /* HWSCHED is reserved: 0 only, S0 refuses anything else (reason 24) until the GMU hardware scheduler is built. */
     Adreno830KnobHwsched,
-    /* The bring-up register trace (A830Trace.h, ARCHITECTURE 8.7): 1 (default while the bring-up runs) every register
-     * access and SMC of the bring-up and of the power/recovery operations goes to the ramoops log before it is made, polls
-     * and sequential blocks counted; 2 the same with a line for every access; 0 off. Nothing is written while BootProgress's
-     * log is off (pagani-ramoops=0) or absent. */
-    Adreno830KnobTrace,
     /* pagani-gpu-irq=1: fence waits wake on GPU interrupt 332; a refused attach or a fence interrupt that never arrives leaves
      * polled fences (irq_off bit 0), never a failure. */
     Adreno830KnobIrq,
@@ -81,7 +76,6 @@ struct Adreno830Board {
                            qmp,
                            slumber,ifpc,ahbto,          /* slumber 0 off, 1 P1 full, 2 P1 keeping CX; ifpc 0/1 (P2); ahbto 0/1 */
                            hwsched,                     /* 0 (reserved) */
-                           trace,                       /* 0 off, 1 bring-up trace (default), 2 every access */
                            irq,                         /* 0 polled fences, 1 interrupt 332 */
                            screenoff;} knobs;           /* pagani-screenoff bits (the GPU's: 1 slumber while dark, 3 full) */
 };
@@ -109,20 +103,18 @@ inline constexpr struct {const char *name;Adreno830KnobField field;} Adreno830Kn
     {"pagani-gpu-ifpc",&Adreno830Board::Adreno830Knobs::ifpc},
     {"pagani-gpu-ahbto",&Adreno830Board::Adreno830Knobs::ahbto},
     {"pagani-gpu-hwsched",&Adreno830Board::Adreno830Knobs::hwsched},
-    {"pagani-gpu-trace",&Adreno830Board::Adreno830Knobs::trace},
     {"pagani-gpu-irq",&Adreno830Board::Adreno830Knobs::irq},
     {"pagani-screenoff",&Adreno830Board::Adreno830Knobs::screenoff}};
 
 /* Defaults of ARCHITECTURE 3.6: the host rail and DDR votes the author's build was measured with (rails 1, DDR level 11,
- * floor = the boot level), the fixed GMU level 2 (222 MHz) of pagani-gpu-dcvs=0. The register trace is on while the bring-up
- * runs on hardware (it writes nothing unless BootProgress's ramoops log runs). pagani-gpu-irq 0: polled fences (the erhai board
- * passes 1). */
+ * floor = the boot level), the fixed GMU level 2 (222 MHz) of pagani-gpu-dcvs=0. pagani-gpu-irq 0:
+ * polled fences (the erhai board passes 1). */
 static inline void Adreno830KnobDefaults(Adreno830Board::Adreno830Knobs *knobs)
 {
     *knobs={};
     knobs->stop=Adreno830StopNever;knobs->status=1;knobs->rails=1;knobs->ddr_boot=11;knobs->ddr_floor=11;knobs->actlr=0x303;
     knobs->dcvs=1;knobs->dcvs_min_mhz=160;knobs->perf=2;
-    knobs->hwsched=0;knobs->trace=1;
+    knobs->hwsched=0;
 }
 
 /* Fill board->knobs and board->flags from a boot-argument getter (PE_parse_boot_argn on the device, a table in

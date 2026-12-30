@@ -18,8 +18,6 @@ Adreno830Status adreno830_status=initialStatus();
 /* Weak empty defaults for a build without the board (the host tests). */
 __attribute__((weak)) void boot_progress_gpu_rows(const char (*)[Adreno830StatusRowBytes],unsigned) {}
 __attribute__((weak)) void boot_progress_display_status(const char *,uint64_t) {}
-__attribute__((weak)) void boot_progress_trace(const char *) {}
-__attribute__((weak)) int boot_progress_trace_enabled(void) {return 0;}
 __attribute__((weak)) void adreno830_board_status(const Adreno830Status *) {}
 __attribute__((weak)) void boot_progress_gpu_event(const char *) {}
 }
