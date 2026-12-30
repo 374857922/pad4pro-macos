@@ -11,7 +11,8 @@ and the boot guard's resets write it just before they reset, with bit 7 set once
 an orderly restart had begun. The boot reads it into machdep.sm8750_last_reset
 and clears it. For a reset that this kernel did not make, that sysctl and the
 boot log add the last three resets of the PMIC's own log, with the records that
-say who made them.
+say who made them and what started the tablet when it had been off, and where that
+log begins, as it is taken to do after the PMIC had no supply at all.
 
 erhai-panic-record=<physical address> names 126 KiB of memory that nothing else
 writes. First in the panic flow, before the panic log, the panic string goes
@@ -31,7 +32,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/bsd/dev/arm64/sysctl.c b/bsd/dev/arm64/sysctl.c
-index ac280ca..3242b05 100644
+index ac280ca..2e2d936 100644
 --- a/bsd/dev/arm64/sysctl.c
 +++ b/bsd/dev/arm64/sysctl.c
 @@ -4,6 +4,7 @@
@@ -53,7 +54,7 @@ index ac280ca..3242b05 100644
 +sysctl_erhai_last_reset SYSCTL_HANDLER_ARGS
 +{
 +#pragma unused(arg1, arg2, oidp)
-+	char buf[512];
++	char buf[768];
 +	size_t n = erhai_reset_cause_format(buf, sizeof(buf));
 +	return SYSCTL_OUT(req, buf, n + 1);
 +}
@@ -390,16 +391,18 @@ index 0000000..13d4278
 +#endif /* ERHAI_PANIC_RECORD_H */
 diff --git a/osfmk/arm64/erhai_pmic_log.h b/osfmk/arm64/erhai_pmic_log.h
 new file mode 100644
-index 0000000..194b842
+index 0000000..917ab3b
 --- /dev/null
 +++ b/osfmk/arm64/erhai_pmic_log.h
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,195 @@
 +/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 +/*
 + * What the PMIC's sequencer logged about the tablet's resets: a ring of 4-byte records (state, event, data high, data low) over
 + * bytes 0x4b..0xbf of PMK8550's SDAM5 and SDAM6, with its push position in SDAM5 0x45..0x47. Every start ends with a "power-on
-+ * complete" record, so the records between two of those belong to one reset. Layout and codes: the OnePlus kernel's
-+ * drivers/soc/qcom/pmic-pon-log.c. Plain inline C, so host tests compile the same bytes.
++ * complete" record, so the records between two of those are one reset and the start after it. Records not yet used are 0, so a
++ * ring that has not come round shows where the log begins. That it begins anew once the PMIC had no supply is inferred from that,
++ * not recorded. Layout and codes: the OnePlus kernel's drivers/soc/qcom/pmic-pon-log.c. Plain inline C, so host tests compile the
++ * same bytes.
 + */
 +#ifndef ERHAI_PMIC_LOG_H
 +#define ERHAI_PMIC_LOG_H
@@ -468,11 +471,13 @@ index 0000000..194b842
 +/* Who reset the tablet, the strongest record of a reset first. */
 +enum {
 +	ERHAI_PMIC_BY_VOLTAGE,
++	ERHAI_PMIC_BY_CURRENT,
 +	ERHAI_PMIC_BY_HEAT,
 +	ERHAI_PMIC_BY_FAULT,
 +	ERHAI_PMIC_BY_KEYS,
 +	ERHAI_PMIC_BY_SOFTWARE,
 +	ERHAI_PMIC_BY_NOBODY,
++	ERHAI_PMIC_LOG_BEGINS,   /* no reset: the oldest start of a ring that has not come round */
 +};
 +
 +static inline unsigned
@@ -487,8 +492,9 @@ index 0000000..194b842
 +	case ERHAI_PMIC_FAULT3:
 +		return r.data ? ERHAI_PMIC_BY_FAULT : ERHAI_PMIC_BY_NOBODY;
 +	case ERHAI_PMIC_FUNDAMENTAL:
-+		return r.data & 0xc000u ? ERHAI_PMIC_BY_VOLTAGE : r.data & 0x0060u ? ERHAI_PMIC_BY_FAULT :
-+		       r.data & 0x0080u ? ERHAI_PMIC_BY_KEYS : ERHAI_PMIC_BY_NOBODY;
++		/* the stage 3 reset's reason; the PMIC's own supplies (XVDD, DVDD) go down in one too */
++		return r.data & 0x0080u ? ERHAI_PMIC_BY_KEYS : r.data & 0x0060u ? ERHAI_PMIC_BY_FAULT :
++		       r.data & 0xc000u ? ERHAI_PMIC_BY_VOLTAGE : ERHAI_PMIC_BY_NOBODY;
 +	case ERHAI_PMIC_PON_TRIGGER:
 +		return r.data == 0x0640u ? ERHAI_PMIC_BY_VOLTAGE : ERHAI_PMIC_BY_NOBODY;   /* SMPL: a short loss of power */
 +	case ERHAI_PMIC_RESET_TRIGGER:
@@ -499,23 +505,45 @@ index 0000000..194b842
 +			return ERHAI_PMIC_BY_SOFTWARE;
 +		case 0x21e3u: case 0x31f5u:   /* the battery current limiter's alarm */
 +			return ERHAI_PMIC_BY_VOLTAGE;
-+		default:
-+			return ERHAI_PMIC_BY_FAULT;   /* a PMIC's over-current (0x?1d0) among them */
++		default:   /* 0x?1d0: the over-current of the PMIC that the top digit names */
++			return (r.data & 0x0fffu) == 0x01d0u ? ERHAI_PMIC_BY_CURRENT : ERHAI_PMIC_BY_FAULT;
 +		}
 +	default:
 +		return ERHAI_PMIC_BY_NOBODY;
 +	}
 +}
 +
++/* What started a tablet that was off, from the data of a PON_TRIGGER record; NULL for the reset's own. */
++static inline const char *
++erhai_pmic_started_by(uint16_t trigger)
++{
++	switch (trigger) {
++	case 0x0084u: case 0x0085u: case 0x0640u:
++		return NULL;
++	case 0x0086u:
++		return "a volume key";
++	case 0x0087u:
++		return "the power key";
++	case 0x0621u:
++		return "the clock's alarm";
++	case 0x71c2u:   /* USB power, seen by the charger's PMIC (SID 7) */
++		return "a charger";
++	default:
++		return "another source";
++	}
++}
++
 +/*
-+ * The last resets, newest first, each as who made it and the records that say so ("06:0084 07:0007"). Another system started since
-+ * macOS last ran adds its own, so the reset that ended macOS can be the second or the third.
++ * The last resets, newest first, each as who made it, the records that say so ("06:0084 07:0007") and what started a tablet that
++ * was off after it. Another system started since macOS last ran adds its own, so the reset that ended macOS can be the second or
++ * the third.
 + */
 +static inline size_t
 +erhai_pmic_log_format(const struct erhai_pmic_log *log, char *buf, size_t len)
 +{
-+	static const char *const who[] = {"a drop of the supply voltage", "overheating", "a PMIC fault", "the keys held down",
-+		                          "software or a watchdog", "no reset logged"};
++	static const char *const who[] = {"a drop of the supply voltage", "an over-current", "overheating", "a PMIC fault",
++		                          "the keys held down", "software or a watchdog", "no reset logged",
++		                          "the log begins here, as after a battery cut off or empty"};
 +	unsigned size, end, on = 0, listed = 0;
 +	struct erhai_pmic_record r;
 +	size_t n = 0;
@@ -528,13 +556,20 @@ index 0000000..194b842
 +	}
 +	while (listed < ERHAI_PMIC_LOG_RESETS) {
 +		unsigned by = ERHAI_PMIC_BY_NOBODY, before = on + 1;
++		uint16_t trigger = 0;   /* the first, or the reset's own: a connected cable is logged beside that one */
 +		while (erhai_pmic_log_record(log, size, end, before, &r) && r.event != ERHAI_PMIC_ON) {
 +			const unsigned one = erhai_pmic_record_by(r);
 +			by = one < by ? one : by;
++			if (r.event == ERHAI_PMIC_PON_TRIGGER && erhai_pmic_started_by(trigger)) {
++				trigger = r.data;
++			}
 +			before++;
 +		}
 +		if (!erhai_pmic_log_record(log, size, end, before, &r)) {
-+			break;   /* the ring begins inside this one */
++			if (before == on + 1 || (before + 1) * 4 > size) {
++				break;   /* nothing older, or a full ring begins inside this one */
++			}
++			by = by == ERHAI_PMIC_BY_NOBODY ? ERHAI_PMIC_LOG_BEGINS : by;
 +		}
 +		n += (size_t)scnprintf(buf + n, len - n, "%s %s", listed++ ? ";" : "", who[by]);
 +		for (unsigned age = before - 1, shown = 0; age > on; age--) {
@@ -545,6 +580,9 @@ index 0000000..194b842
 +			if (age == on + 1 && shown) {
 +				n += (size_t)scnprintf(buf + n, len - n, ")");
 +			}
++		}
++		if (trigger && erhai_pmic_started_by(trigger)) {
++			n += (size_t)scnprintf(buf + n, len - n, ", started by %s (01:%04x)", erhai_pmic_started_by(trigger), trigger);
 +		}
 +		on = before;
 +	}
@@ -672,7 +710,7 @@ index 0000000..317cba5
 +
 +#endif /* ERHAI_RESET_CAUSE_H */
 diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
-index 2abd564..23182c0 100644
+index 2abd564..46416d7 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
 @@ -1418,6 +1418,269 @@ sm8750_sdam_update8_now(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val)
@@ -779,7 +817,7 @@ index 2abd564..23182c0 100644
 +	printf("erhai-reset-cause: the last session ended with %s%s (SDAM2 %#x bits 4..7 = 0x%02x)%s\n", erhai_reset_cause_text(last),
 +	    erhai_reset_cause_during(last), reg, last, err == 0 ? "" : ": the cause did not clear");
 +	erhai_pmic_log_read();
-+	char line[240];
++	char line[480];
 +	erhai_pmic_log_format(&erhai_pmic_log, line, sizeof(line));
 +	printf("erhai-reset-cause: %s\n", line);
 +}

@@ -251,7 +251,7 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 - **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。
 - **应用崩溃**：崩溃报告在 `/Library/Logs/DiagnosticReports` 和 `~/Library/Logs/DiagnosticReports`。
 - **内核日志**：`sudo dmesg > ~/Desktop/kernel-log.txt`。
-- **平板自己重启了**：重启后尽快运行 `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` 和 `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt`，附上这两个文件：前者写明上一次是怎么结束的（正常重启、内核 panic、启动守卫的复位），以及电源芯片记下的最近三次复位（软件或看门狗、供电电压下降、过温、电源故障、长按按键），后者是重启前的内核日志。
+- **平板自己重启或关机了**：再开机后尽快运行 `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` 和 `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt`，附上这两个文件：前者写明上一次是怎么结束的（正常重启、内核 panic、启动守卫的复位），以及电源芯片记下的最近三次复位（软件或看门狗、供电电压下降、过流、过温、电源故障、长按按键）、关机后由什么开机（电源键、充电器、定时），以及这份记录是否从头开始（可能是电池断开或耗尽过），后者是重启前的内核日志。
 - **充电慢或充不进**：拔下充电器后、重启之前，运行 `ioreg -r -c ErhaiPower -d 1 | grep LastCharge > ~/Desktop/last-charge.txt`，附上这个文件，写明充电器的型号。它记着最近一次充电走的通路、最高功率、时长和充电器报告的档位。
 - **桌面突然退回登录界面**：这是窗口服务器退出，不是重启。0.14.1 及更早版本的图形驱动会引起它，先更新到 0.15.0 或更新的版本。更新后仍然出现的，附上 `/Library/Logs/DiagnosticReports` 里时间对得上的 `WindowServer` 报告和这时段的系统日志。
 - **安装或升级出错**：附上出错屏的“停在”和原因，以及 ESP 上的 `EFI/erhai-installer/install.log`（取法见[提 Issue](INSTALL.md#提-issue)）；电脑路线附上 `tools/install` 在终端里的完整输出。不要附上备份文件。
