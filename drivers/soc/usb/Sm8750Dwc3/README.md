@@ -5,8 +5,8 @@ the UEFI in device mode, enumerates on the Mac as CDC-ACM serial ports.
 
 - port 0, the kernel console: the console log streamed live (replayed from boot when the Mac opens the port) and a kernel
   monitor (`help`, `usb`, `ioreg`, `args`, `reset`, ...; with `sm8750-usb-shell=1` also `peek` and `panic`);
-- port 1, the user pipe `/dev/sm8750usb` (`sm8750-usb-shell=1`), for `tooling/native/sm8750-usb-shell` (a shell) or `log stream`;
-- port 2, only with `sm8750-usb-hid=1`: input from the Mac (`tooling/native/erhai-buttons.py`) into a keyboard and a pointer HID
+- port 1, the user pipe `/dev/sm8750usb` (`sm8750-usb-shell=1`), for `userland/usb-shell` (a shell) or `log stream`;
+- port 2, only with `sm8750-usb-hid=1`: input from the Mac into a keyboard and a pointer HID
   device (`Sm8750UsbHID`, ErhaiKeyboard's report descriptors);
 - only with `sm8750-usb-net=1`: a CDC-NCM network function after the ports, an Ethernet link to the Mac (the Mac's own NCM
   driver; on the tablet `Sm8750UsbNet`, an IOEthernetController, not built-in: en0 is the built-in Wi-Fi's).
@@ -29,8 +29,7 @@ Design, hardware facts, boot arguments, test plan and the Mac-side commands: `do
 | `Dwc3Regs.h`, `Sm8750UsbHw.h` | register facts, with their sources |
 | `tests/` | host tests: the gadget core (2 and 3 ports, without and with the network function; the ACM-only descriptors against their pre-network bytes), NTB16 and the TX FIFO plan, the SMMU planner, the input parser, the wait's timer, the hand-off decisions, the cold start against a model of the USB hardware (`tests/run.sh`) |
 
-Build: `tooling/k27/build-native-sm8750-dwc3.sh` (host tests, the objects, the import check, the Sm8750UsbNet vtable check). Sm8750Dwc3 is in
-`configs/k27-native-kexts.txt` and inert without `sm8750-usb`. Sources and licences: `UPSTREAM`, `LICENSE` (BSD-2-Clause-Patent).
+Inert without `sm8750-usb`. Sources and licences: `UPSTREAM`, `LICENSE` (BSD-2-Clause-Patent).
 Battery: the USB thread sleeps until the core's interrupt (SPI 133) or a producer wakes it. A 1 s timer backs the interrupt up only
 while a host is on the link.
 Host mode: with `sm8750-usb-handoff=1` Sm8750UsbHost may ask this driver to release

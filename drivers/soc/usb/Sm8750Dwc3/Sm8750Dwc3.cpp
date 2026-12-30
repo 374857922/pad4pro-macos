@@ -4,7 +4,7 @@
 // The DWC3 core that the UEFI's debug fastboot used is taken over in device mode (no cold PHY bring-up: the firmware's
 // power, clocks and PHY are assumed to still be on, and checked first) and enumerates as a composite device with two CDC-ACM
 // functions, which the Mac's own CDC-ACM driver turns into /dev/cu.usbmodem* nodes:
-//   port 0: the kernel console (the pstore-console ring of k27 0055/0058, else the message buffer) streamed live, with the
+//   port 0: the kernel console (the pstore-console ring, else the message buffer) streamed live, with the
 //           whole retained boot log replayed when the Mac opens the port, and a line-based kernel monitor (help, ioreg,
 //           peek, reset, ...);
 //   port 1: a byte pipe to user space, /dev/sm8750usb (sm8750-usb-shell=1), for a shell or `log stream` (docs);
@@ -89,7 +89,7 @@ extern "C" {
 volatile int32_t sm8750_dwc3_stage = 0;
 volatile int32_t sm8750_dwc3_cold = 0;
 // Sm8750Gpu's lock words (Sm8750GpuPower.c: the GCC branch/PLL vote words; Sm8750Rpmh.h: apps DRV-2's TCSs): Sm8750Gpu links before
-// Sm8750Dwc3 (configs/k27-native-kexts.txt) and is a library of Sm8750Dwc3.json, so the KC resolves both to A830's single copy, as for
+// Sm8750Dwc3 and is a library of Sm8750Dwc3.json, so the KC resolves both to A830's single copy, as for
 // ErhaiTouch, ErhaiKeyboard, Sm8750Wifi and Sm8750Bluetooth. The protocol is A830's: 0 free, else the holder's tag, compare-exchange.
 extern volatile uint32_t sm8750_gcc_vote_owner;
 extern volatile uint32_t sm8750_rpmh_drv2_owner;
@@ -97,8 +97,7 @@ extern volatile uint32_t sm8750_rpmh_drv2_owner;
 int cdevsw_setkqueueok(int, const struct cdevsw *, int);
 // Every line written to the console ring moves this word and wakes who waits on it (osfmk/console/serial_console.c); null: nobody.
 void console_pstore_follow(volatile uint32_t *word);
-// The kernel's sysctl by name (bsd/kern/kern_newsysctl.c), as Sm8750Policy uses it: k27 0069's machdep.sm8750_restart_started, by name,
-// so this kext still links and runs with a kernel that lacks it.
+// The kernel's sysctl by name (bsd/kern/kern_newsysctl.c), as Sm8750Policy uses it: machdep.sm8750_restart_started.
 int kernel_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 }
 
@@ -373,15 +372,13 @@ void cnotice(const char *fmt, ...)
 }
 
 // ------------------------------------------------------------------------------------------------------ the kernel log tail
-// k27 0055/0058 pstore-console: header then the ring stored 11 times; copy 0 is read live. "DBGR" (0058): {start, size} at
-// words 4/5, data at +256, capacity (bytes - 256) / 11. "DBGB" (0055 alone): words 1/2, data at +12, (bytes - 16) / 11.
-// Without the boot argument: the kernel's message buffer. The header's start can step back (0055's writers are lock-free, each
-// stores it from its own end): LogCursor.h keeps the reader's and the writer's positions (desk1, usb-device-debug.md section 18).
+// pstore-console (osfmk/console/serial_console.c, Linux's persistent_ram_buffer): signature, start, size, then the ring. Without the
+// boot argument: the kernel's message buffer. LogCursor.h keeps the reader's and the writer's positions.
 struct LogTail {
   Region map;
   const volatile uint32_t *hdr;
   const volatile uint8_t *data;
-  uint32_t cap, startWord, sizeWord;
+  uint32_t cap;
   bool ok, msgbuf;
   LogCursor cur;
   uint64_t lostShown;   // cur.lost as last reported on the console
@@ -389,12 +386,12 @@ struct LogTail {
   uint32_t start() const
   {
     if (msgbuf) return msgbufp ? uint32_t(msgbufp->msg_bufx) % cap : 0;
-    return hdr[startWord] % cap;
+    return hdr[1] % cap;
   }
   uint32_t size() const
   {
     if (msgbuf) return cap;
-    const uint32_t s = hdr[sizeWord];
+    const uint32_t s = hdr[2];
     return s > cap ? cap : s;
   }
   uint8_t at(uint32_t i) const { return msgbuf ? uint8_t(msgbufp->msg_bufc[i]) : data[i]; }
@@ -410,23 +407,9 @@ void logInit()
     if (bytes >= 0x10000 && bytes <= 0x1000000 && mapRegion(gLog.map, base, bytes, kIOMapWriteCombineCache)) {
       gLog.hdr = reinterpret_cast<const volatile uint32_t *>(gLog.map.va);
       const uint32_t sig = gLog.hdr[0];
-      if (sig == 0x52474244u) {   // "DBGR"
-        gLog.data = reinterpret_cast<const volatile uint8_t *>(gLog.map.va + 256);
-        gLog.cap = uint32_t((bytes - 256) / 11);
-        gLog.startWord = 4;
-        gLog.sizeWord = 5;
-        gLog.ok = true;
-      } else if (sig == 0x43474244u) {   // "DBGC": Linux-compatible retained console ring
+      if (sig == 0x43474244u) {   // "DBGC"
         gLog.data = reinterpret_cast<const volatile uint8_t *>(gLog.map.va + 12);
         gLog.cap = uint32_t(bytes - 12);
-        gLog.startWord = 1;
-        gLog.sizeWord = 2;
-        gLog.ok = true;
-      } else if (sig == 0x42474244u) {   // "DBGB"
-        gLog.data = reinterpret_cast<const volatile uint8_t *>(gLog.map.va + 12);
-        gLog.cap = uint32_t((bytes - 16) / 11);
-        gLog.startWord = 1;
-        gLog.sizeWord = 2;
         gLog.ok = true;
       }
       note("log source: pstore-console %#llx (+%#llx) signature %08x capacity %u: %s", base, bytes, sig, gLog.cap,
@@ -469,7 +452,7 @@ bool logPump()
               (unsigned long long)(gLog.cur.lost - gLog.lostShown));
       gLog.lostShown = gLog.cur.lost;
     }
-    if (!avail) return gLog.cur.unsettled();
+    if (!avail) return false;
     if (round == 32) return true;
     IOLockLock(gLock);
     const uint32_t room = gTx[0].space();
@@ -555,7 +538,7 @@ void peek(uint64_t pa, uint64_t count)
 }
 
 // ABL boots the installed OS after a reset unless the PMIC restart reason says otherwise: byte 0x48 of the SID 0 SDAM
-// (PPID 0x071), bits 1-7 (2 = bootloader), bit 0 kept. The same SPMI arbiter v7 access as k27 0057's erhai-reset-to, here
+// (PPID 0x071), bits 1-7 (2 = bootloader), bit 0 kept. The same SPMI arbiter v7 access as the kernel's erhai-reset-to, here
 // for one reset on request, so an installed system (no erhai-reset-to) can be sent to ABL fastboot from the Mac.
 int setRestartReason(uint8_t reason)
 {
@@ -663,9 +646,9 @@ void execute(const char *line)
     const uint64_t ns = nowNs();
     cprintf("%llu.%03llu s\n", ns / 1000000000ull, ns / 1000000ull % 1000);
   } else if (word(s, "reset")) {
-    // k27 0069: the restart begins here, before any reason is written: the boot guard's health decision (machine_routines.c) then
+    // The restart begins here, before any reason is written: the boot guard's health decision (machine_routines.c) then
     // never writes the restart reason again, even if it falls in the restart (on 2026-11-14 one at 180 s set normal under a
-    // "reset fastboot" sent at 170 s). The kernel waits for a guard write already in flight. Older kernels: ENOENT, as before.
+    // "reset fastboot" sent at 170 s). The kernel waits for a guard write already in flight.
     int one = 1;
     const int marked = kernel_sysctlbyname("machdep.sm8750_restart_started", nullptr, nullptr, &one, sizeof one);
     if (marked) cprintf("reset: no machdep.sm8750_restart_started (%d): the boot guard may still rewrite the restart reason\n", marked);
@@ -1799,10 +1782,10 @@ void usbStatus()
           s.inTransfers, s.inBytes, s.outTransfers, s.outBytes, gLines[0], gLines[1], gTx[0].used(), gTx[0].dropped, gTx[1].used(),
           gTx[1].dropped, gRx1.used());
   const LogCursor &lc = gLog.cur;
-  cprintf("log: %s capacity %u; written %llu sent %llu (behind %llu), session %u, %llu bytes lost to an overtaking writer (%u times), "
-          "%u header steps back ignored; /dev/sm8750usb %s\n", !gLog.ok ? "none" : gLog.msgbuf ? "msgbuf" : "pstore", gLog.cap,
+  cprintf("log: %s capacity %u; written %llu sent %llu (behind %llu), session %u, %llu bytes lost to an overtaking writer (%u times); "
+          "/dev/sm8750usb %s\n", !gLog.ok ? "none" : gLog.msgbuf ? "msgbuf" : "pstore", gLog.cap,
           (unsigned long long)lc.written, (unsigned long long)lc.sent, (unsigned long long)lc.behind(), lc.sessions,
-          (unsigned long long)lc.lost, lc.laps, lc.backSteps, gDevNode ? "present" : "absent");
+          (unsigned long long)lc.lost, lc.laps, gDevNode ? "present" : "absent");
   cprintf("sleep: %s (disconnect and restore); %u sleeps, %u wakes; QSCRATCH writes recorded %u (lost %u)\n", sleepStateName(gSleep.state()), gSleep.sleeps(), gSleep.wakes(), gSleep.deferred(), gSleep.lost());
   cprintf("SPI 133: %s, %llu entries, %llu strays, %u late\n",
           !gIrqLine.up ? "not attached" : gIrqLine.tripped ? "off after a storm" : gBorrower ? "lent" : "attached",
@@ -2296,7 +2279,7 @@ void sm8750net::usbKick() { gWake.kick(); }
 // collection, vtable checked at link time; UPSTREAM); the report descriptors are ErhaiKeyboard's (HidDescriptors.h: kind 0 the
 // keyboard, 1 the pointer), so the reports are the cover's. Own product ID and names; nothing typed is ever logged, only counts.
 namespace {
-constexpr uint32_t kHidProductId = 0x5055;   // 'PU'; vendor 0x1AF4 as ErhaiButtons/ErhaiKeyboard (tooling/k27/kext/Sm8750Dwc3.json)
+constexpr uint32_t kHidProductId = 0x5055;   // 'PU'; vendor 0x1AF4 as ErhaiButtons/ErhaiKeyboard (Sm8750Dwc3.json)
 const char *const kHidProducts[2] = {"Erhai USB Keyboard", "Erhai USB Pointer"};
 inline const sm8750_hid::DeviceInfo &hidShape(uint8_t kind) { return sm8750_hid::deviceInfo(sm8750_hid::Kind(kind)); }
 }  // namespace
