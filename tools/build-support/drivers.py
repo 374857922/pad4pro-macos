@@ -209,7 +209,7 @@ def display_driver():
                    [INCLUDE, adapter], ['SM8750_DPU_IOSURFACE_CACHE_MODE=1'], descriptor=adapter / 'Sm8750Dpu.json')
     # GopShot.h, the frame capture layout, is the one of userland/gop-shot.
     compile_driver('NativeGopDisplay', [display / 'NativeGopDisplay/NativeGopDisplay.cpp'],
-                   [INCLUDE, display, PROJECT / 'userland/gop-shot', TURNIPMETAL], ['NATIVE_GOP_IOMFB_ABI=2'],
+                   [INCLUDE, display, PROJECT / 'userland/gop-shot', TURNIPMETAL],
                    descriptor=display / 'gop/NativeGopDisplay.json')
 
 

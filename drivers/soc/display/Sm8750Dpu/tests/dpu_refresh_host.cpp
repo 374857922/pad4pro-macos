@@ -231,7 +231,7 @@ static void testArgs()
         });
   };
   CHECK(!args({{"sm8750-dpu", "2"}, {"sm8750-dpu-refresh", "auto"}, {"sm8750-dpu-modes", "144"}}).wanted());
-  CHECK(args({{"sm8750-dpu", "2"}, {"sm8750-dpu-pcc", "1"}}).wanted());
+  CHECK(args({{"sm8750-dpu", "2"}, {"native-gop-display-night-shift", "1"}}).wanted());
   CHECK(args({{"sm8750-dpu", "2"}, {"sm8750-dpu-modes", "144"}}).ahbVote == 0);   // no slice that writes: no vote
 }
 

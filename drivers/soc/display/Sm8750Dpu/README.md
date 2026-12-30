@@ -20,8 +20,7 @@ flips, a ladder of four steps (`sm8750-dpu-flip=1..4`), the last of which serves
   pattern through a window, step 4 maps each IOSurface NativeGopDisplay hands over into a window and flips to it. A missed latch
   refuses that frame (NativeGopDisplay copies it); an underrun or an SMMU fault is told and counted (`sm8750-dpu-underruns`,
   `sm8750-dpu-smmu-faults`) and the frame stays. Only a failed step of the ladder leaves flips off for the boot.
-- Night Light (`sm8750-dpu-pcc=1|2`: macOS's colour matrices in the DSPPs' PCC; `native-gop-display-night-shift=1`: Night Shift's and
-  True Tone's matrix in the pipes' UCSC, the brightness correction in the PCC) and a command-mode panel (`DpuCommandPanel.h`: its
+- Night Shift and True Tone (`native-gop-display-night-shift=1`: their matrix in the pipes' UCSC, the brightness correction in the PCC) and a command-mode panel (`DpuCommandPanel.h`: its
   refresh rate, brightness, off and on over the DSI command FIFO). One thread, its own page maps and a store guard that cannot reach
   TLMM.
 - System sleep (`DpuCold.h`). CX collapses in every system sleep and takes the display's power with it, so the display powers down first, the

@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Sm8750Dpu's writing slices in the kernel: Night Light (DpuPcc.h), a command-mode panel (DpuCommandPanel.h) and
+// Sm8750Dpu's writing slices in the kernel: Night Shift (DpuNightShift.h), a command-mode panel (DpuCommandPanel.h) and
 // the display through system sleep (dpu/SleepScanout.h, DpuCold.h);
 // docs/drivers/dpu.md §4.3-4.5 (design), §6 (arguments), §8 (test images and expected lines). Each slice is inert without its own
 // argument, and all of them need sm8750-dpu >= 1: the read-only survey (Sm8750Dpu.cpp) runs first and is waited for, so every boot
 // that writes also logs what it found. One thread (this file's worker) does every store, one sequence at a time; the platform
 // functions below only record a request and wake it.
-//   sm8750-dpu-pcc=1|2                    1: the PCC as found (the identity, normally) written once at the start, then macOS's colour
-//                                        matrices (NativeGopDisplay forwards swap_set_color_matrix); 2: also its gamma tables, fitted
 //   native-gop-display-night-shift=1      the location-9 matrix in the panel pipes' UCSC, the correction in the DSPPs' PCC
 // Platform functions (IOService::callPlatformFunction on the Sm8750Dpu service, registered when a slice is on; no link dependency):
-//   "Sm8750DpuColorMatrix"   p1 = the 72 bytes of an IOMFBColorFixedMatrix (9 uint64_t), p2 = its IOMFBColorMatrixFunction, p3 = the
-//                           call's third argument (logged)
-//   "Sm8750DpuGammaTable"    p1 = the table's 32-bit words, p2 = how many (fitted when sm8750-dpu-pcc=2 and 771 words)
 //   "Sm8750DpuPanel"         p1 = on (0 / 1): a command-mode panel off or on, synchronous, from NativeGopDisplay's copy thread (with
 //                           sm8750-dpu-panel=1 there); a video panel's Night Shift follows NativeGopDisplay's sm8750-display-power
 //   "Sm8750DpuNightShiftMatrix"     p1 = nine S31.32 matrix words copied synchronously
@@ -79,7 +74,6 @@ void readSliceArgs()
 {
   if (gArgsRead) return;
   gA = readStartupArgs(PE_parse_boot_argn);
-  if (kPanelCommand) gA.pcc = 0;   // the colour goes through Night Shift's transaction, under the flips' lock
   if (gA.level >= 2) gA.ahbVote = 1;
   gArgsRead = true;
 }
@@ -200,19 +194,10 @@ IOService *gService;
 IOLock *gLock;
 struct Shared {
   bool wake = false;
-  pcc::State color;
-  bool colorDirty = false;
   pcc::NightShift nightShift;
   bool nightShiftDirty = false, modeSet = false, displayWake = false;
   uint32_t nightMatrixCalls = 0, nightCorrectionCalls = 0;
-  uint32_t matrixCalls = 0, matrixRefused = 0, gammaCalls = 0, gammaFits = 0, panelCalls = 0;
-  uint64_t lastRaw[9] = {};
-  uint32_t lastFunction = 0, lastArg = 0;
-  const char *lastMatrixWhy = "";
-  bool matrixLog = false, lastMatrixOk = false;
-  const char *lastGammaWhy = "";
-  uint32_t gammaWorstMilli = 0, gammaWords = 0;
-  bool gammaLog = false;
+  uint32_t panelCalls = 0;
   int panelWant = -1;   // -1 nothing new, 0 off, 1 on
   panel::RequestGate panelGate;
   bool panelBusy = false, panelDone = false;
@@ -231,8 +216,6 @@ bool gAsleep;       // a command-mode panel told to sleep
 bool gPccBroken;
 uint32_t gSleeps, gPccApplies, gPccFailures;
 bool gNightShiftOn;   // the last change left the UCSC's matrix on
-pcc::Matrix gPccBase = pcc::identity(), gPccLast = pcc::identity();
-bool gPccLastValid;
 pcc::PanelPcc gNightShiftBase, gNightShiftLast;
 
 sm8750display::Follow gDisplayFollow;   // NativeGopDisplay's sm8750-display-power
@@ -255,105 +238,11 @@ void publish()
 {
   scanoutBandwidth(panelScans());
   if (kPanelCommand) gService->setProperty("sm8750-dpu-panel", !displayPowered() ? "fault" : gAsleep ? "asleep" : "awake");
-  if (gA.pcc && gPccLastValid) {
-    char s[96];
-    snprintf(s, sizeof s, "%d %d %d", pcc::milli(gPccLast.m[0][0]), pcc::milli(gPccLast.m[1][1]), pcc::milli(gPccLast.m[2][2]));
-    gService->setProperty("sm8750-dpu-pcc", s);
-  }
 }
 
 void nightShiftUpdate(bool replay, const char *why);
 
-// ------------------------------------------------------------------------------------------------------------- B1d
-void logMatrix(const char *what, const pcc::Matrix &m)
-{
-  note("pcc: %s [%d %d %d | %d %d %d | %d %d %d] (thousandths, [output][input])", what, pcc::milli(m.m[0][0]), pcc::milli(m.m[0][1]),
-       pcc::milli(m.m[0][2]), pcc::milli(m.m[1][0]), pcc::milli(m.m[1][1]), pcc::milli(m.m[1][2]), pcc::milli(m.m[2][0]),
-       pcc::milli(m.m[2][1]), pcc::milli(m.m[2][2]));
-}
-
-bool pccApply(const pcc::Matrix &m, const char *why)
-{
-  const pcc::Apply a = pcc::apply(gIo, gPath, m, false);
-  ++gPccApplies;
-  if (a.ok) {
-    gPccLast = m;
-    gPccLastValid = true;
-  } else {
-    ++gPccFailures;
-  }
-  if (!a.ok || gPccApplies <= 50 || gPccApplies % 100 == 0) {
-    note("pcc: %s -> dspp mask %x: %s; latched in %d us, %u stores (%u refused), %u negative clamped, %u saturated; words R %05x %05x %05x "
-         "G %05x %05x %05x B %05x %05x %05x; apply %u",
-         why, a.dspps, a.ok ? "ok" : a.why, a.latchUs, a.stores, a.refused, a.words.clampedNegative, a.words.saturated, a.words.w[0][0],
-         a.words.w[0][1], a.words.w[0][2], a.words.w[1][0], a.words.w[1][1], a.words.w[1][2], a.words.w[2][0], a.words.w[2][1],
-         a.words.w[2][2], gPccApplies);
-  }
-  if (gPccFailures >= 3 && !gPccBroken) {
-    gPccBroken = true;
-    note("pcc: off for this boot after %u failed writes", gPccFailures);
-  }
-  publish();
-  return a.ok;
-}
-
-// The matrix the PCC should have now: the base (what the boot stages left, normally the identity) after macOS's.
-pcc::Matrix pccWanted(bool *approximate)
-{
-  IOLockLock(gLock);
-  const pcc::Matrix user = gS.color.pcc(approximate);
-  gS.colorDirty = false;
-  IOLockUnlock(gLock);
-  return pcc::multiply(gPccBase, user);
-}
-
-void pccStart()
-{
-  // What the boot stages left: PCC enable and words on each DSPP of the path.
-  pcc::Matrix found[kDsppCount];
-  bool enabled[kDsppCount] = {}, sameAll = true;
-  int first = -1;
-  for (unsigned d = 0; d < kDsppCount; ++d) {
-    if (!((gPath.dspps >> d) & 1u)) continue;
-    enabled[d] = gIo.rd(pccReg(d, 0)) & 1u;
-    for (unsigned o = 0; o < 3; ++o)
-      for (unsigned i = 0; i < 3; ++i) {
-        const int32_t v = pccSignedQ15(gIo.rd(pccReg(d, kPccCoef[o][i])));
-        found[d].m[o][i] = enabled[d] ? v * 2 : (o == i ? pcc::kOne : 0);
-      }
-    if (first < 0) first = int(d);
-    else sameAll &= enabled[d] == enabled[first] && pcc::same(found[d], found[first]);
-  }
-  if (first < 0) {
-    note("pcc: off: the path's LMs (%02x) have no DSPP", gPath.lms);
-    gPccBroken = true;
-    return;
-  }
-  if (!sameAll) {
-    note("pcc: off: the boot stages left different PCCs on the halves (left as found)");
-    gPccBroken = true;
-    return;
-  }
-  gPccBase = found[first];
-  note("pcc: sm8750-dpu-pcc=%u, dspp mask %x (LMs %02x), found %s%s; macOS's matrices go %s it",
-       gA.pcc, gPath.dspps, gPath.lms, enabled[first] ? "on" : "off", enabled[first] && !pcc::isIdentity(gPccBase) ? " (not the identity: kept as the base)" : "",
-       pcc::isIdentity(gPccBase) ? "in place of" : "before");
-  logMatrix("base", gPccBase);
-  pccApply(gPccBase, pcc::isIdentity(gPccBase) ? "the identity (no visible change)" : "the found matrix again (no visible change)");
-}
-
-void pccUpdate(const char *why)
-{
-  if (gPccBroken || gAsleep) return;
-  bool approximate = false;
-  const pcc::Matrix m = pccWanted(&approximate);
-  if (gPccLastValid && pcc::same(m, gPccLast)) return;
-  if (approximate)
-    note("pcc: the matrix is not a diagonal: exact for greys only (an approximation)");
-  logMatrix(why, m);
-  pccApply(m, why);
-}
-
+// --------------------------------------------------------------------------------------------------------- Night Shift
 // Caller holds the flip transaction lock through the PCC latch.
 void nightShiftUpdateLocked(bool replay, const char *why)
 {
@@ -516,26 +405,7 @@ void serve()
     const bool nightShiftDirty = gS.nightShiftDirty, modeSet = gS.modeSet, displayWake = gS.displayWake;
     const uint32_t nightMatrices = gS.nightMatrixCalls, nightCorrections = gS.nightCorrectionCalls;
     gS.nightShiftDirty = gS.modeSet = gS.displayWake = false;
-    const bool colorDirty = gS.colorDirty, matrixLog = gS.matrixLog;
-    uint64_t raw[9];
-    memcpy(raw, gS.lastRaw, sizeof raw);
-    const uint32_t function = gS.lastFunction, arg = gS.lastArg, calls = gS.matrixCalls;
-    const bool matrixOk = gS.lastMatrixOk;
-    const char *matrixWhy = gS.lastMatrixWhy;
-    gS.matrixLog = false;
-    const bool gammaLog = gS.gammaLog;
-    const uint32_t gammaCalls = gS.gammaCalls, gammaWords = gS.gammaWords, gammaWorst = gS.gammaWorstMilli;
-    const char *gammaWhy = gS.lastGammaWhy;
-    gS.gammaLog = false;
     IOLockUnlock(gLock);
-
-    if (matrixLog && (calls <= 30 || !matrixOk))
-      note("pcc: matrix call %u: function %u arg %#x: %016llx %016llx %016llx | %016llx %016llx %016llx | %016llx %016llx %016llx: %s",
-           calls, function, arg, (unsigned long long)raw[0], (unsigned long long)raw[1], (unsigned long long)raw[2],
-           (unsigned long long)raw[3], (unsigned long long)raw[4], (unsigned long long)raw[5], (unsigned long long)raw[6],
-           (unsigned long long)raw[7], (unsigned long long)raw[8], matrixOk ? "taken" : matrixWhy);
-    if (gammaLog && gammaCalls <= 30)
-      note("pcc: gamma call %u: %u words: %s (worst deviation from scaled ramps %u/1000)", gammaCalls, gammaWords, gammaWhy, gammaWorst);
     displayPowerTake();
     // The panel first, then the colour, so that the display comes back with it, then the answer to the waiting copy thread.
     bool panelOk = true;
@@ -543,7 +413,6 @@ void serve()
     if (want >= 0) panelOk = want ? panelWake() : gAsleep || panelSleep();
     lightUpdate();
 #endif
-    if (colorDirty && gA.pcc && displayPowered()) pccUpdate("macOS's matrices");
     if (gA.nightShift && displayPowered()) {
       const bool replayWake = (want == 1 && panelOk) || displayWake;
       if (replayWake || modeSet || nightShiftDirty)
@@ -577,10 +446,10 @@ void serve()
     if (nowMs() >= nextAlive) {
       nextAlive = nowMs() + 600000;
       IOLockLock(gLock);
-      const uint32_t mc = gS.matrixCalls, gc = gS.gammaCalls, pc = gS.panelCalls;
+      const uint32_t mc = gS.nightMatrixCalls, pc = gS.panelCalls;
       IOLockUnlock(gLock);
-      note("slices: alive: pcc %u applies (%u failed, %u matrix calls, %u gamma calls); panel %s (%u sleeps, %u calls); %llu loads "
-           "%llu stores %u refused %u map failures", gPccApplies, gPccFailures, mc, gc,
+      note("slices: alive: pcc %u applies (%u failed, %u matrix calls); panel %s (%u sleeps, %u calls); %llu loads %llu stores "
+           "%u refused %u map failures", gPccApplies, gPccFailures, mc,
            gAsleep ? "asleep" : "awake", gSleeps, pc, (unsigned long long)gLoads, (unsigned long long)gStores, gRefused, gMapFailures);
     }
   }
@@ -615,10 +484,6 @@ void worker(void *, wait_result_t)
     return;
   }
   gPath = p;
-  if (gA.pcc) {
-    sm8750_dpu_slices_stage = 3;
-    pccStart();
-  }
   if (gA.nightShift) {
     gPccBroken = !pcc::capturePanelPcc(gIo, gPath, gNightShiftBase);
     gNightShiftLast = gNightShiftBase;
@@ -631,8 +496,7 @@ void worker(void *, wait_result_t)
   panelStart();
 #endif
   sm8750_dpu_slices_stage = 6;
-  note("slices: serving (pcc %s, panel %s)",
-       gPccBroken ? "off" : gA.nightShift ? "Night Shift" : gA.pcc ? "on" : "off", kPanelCommand ? "on" : "off");
+  note("slices: serving (Night Shift %s, panel %s)", gA.nightShift && !gPccBroken ? "on" : "off", kPanelCommand ? "on" : "off");
   publish();
   IOLockLock(gLock);
   gS.panelGate.ready = kPanelCommand;
@@ -1123,7 +987,7 @@ void dpuSlicesStart(IOService *dpu)
   if (!kPanelCommand && !gDisplayFollow.start(onDisplayPower, nullptr))
     note("sleep scanout: display-power follow unavailable: every system sleep will be cancelled, a wake does not replay the colour");
   if (!dpuSlicesWanted()) return;
-  note("slices: pcc=%u panel=%u (these write; the survey above stays read only)", gA.pcc, unsigned(kPanelCommand));
+  note("slices: night shift=%u panel=%u (these write; the survey above stays read only)", gA.nightShift, unsigned(kPanelCommand));
   thread_t t = nullptr;
   if (!__atomic_load_n(&gLock, __ATOMIC_ACQUIRE) || kernel_thread_start(worker, nullptr, &t) != KERN_SUCCESS) {
     sm8750_dpu_slices_stage = -1;
@@ -1178,52 +1042,6 @@ bool dpuSlicesPlatformFunction(const OSSymbol *name, void *p1, void *p2, void *p
     IOLockWakeup(gLock, &gS, false);
     IOLockUnlock(gLock);
     *result = kIOReturnSuccess;
-    return true;
-  }
-  if (name->isEqualTo("Sm8750DpuColorMatrix")) {
-    if (!gA.pcc || !p1) {
-      *result = kIOReturnUnsupported;
-      return true;
-    }
-    uint64_t raw[9];
-    memcpy(raw, p1, sizeof raw);
-    const pcc::Decoded d = pcc::decodeS3132(raw);
-    const uint32_t function = uint32_t(uintptr_t(p2));
-    IOLockLock(gLock);
-    ++gS.matrixCalls;
-    memcpy(gS.lastRaw, raw, sizeof raw);
-    gS.lastFunction = function;
-    gS.lastArg = uint32_t(uintptr_t(p3));
-    gS.lastMatrixWhy = d.ok && function >= pcc::State::kFunctions ? "the function is above 15" : d.why;
-    gS.lastMatrixOk = d.ok && gS.color.setMatrix(function, d.m);
-    if (gS.lastMatrixOk) gS.colorDirty = true;
-    else ++gS.matrixRefused;
-    gS.matrixLog = gS.wake = true;
-    IOLockWakeup(gLock, &gS, false);
-    const bool taken = gS.lastMatrixOk;
-    IOLockUnlock(gLock);
-    *result = taken ? kIOReturnSuccess : d.ok ? kIOReturnUnsupported : kIOReturnBadArgument;
-    return true;
-  }
-  if (name->isEqualTo("Sm8750DpuGammaTable")) {
-    const uint32_t words = uint32_t(uintptr_t(p2));
-    pcc::GammaFit f;
-    if (gA.pcc >= 2 && p1 && words >= pcc::kGammaWords) f = pcc::fitGamma(static_cast<const uint32_t *>(p1), words);
-    IOLockLock(gLock);
-    ++gS.gammaCalls;
-    gS.lastGammaWhy = gA.pcc < 2 ? "sm8750-dpu-pcc=1: logged only" : f.why;
-    gS.gammaWorstMilli = f.worstMilli;
-    gS.gammaWords = words;
-    gS.gammaLog = gS.wake = true;
-    IOLockWakeup(gLock, &gS, false);
-    if (f.ok) {
-      ++gS.gammaFits;
-      gS.color.setGamma(f.m);
-      gS.colorDirty = gS.wake = true;
-      IOLockWakeup(gLock, &gS, false);
-    }
-    IOLockUnlock(gLock);
-    *result = f.ok ? kIOReturnSuccess : kIOReturnUnsupported;
     return true;
   }
   if (kPanelCommand && name->isEqualTo("Sm8750DpuPanel")) {

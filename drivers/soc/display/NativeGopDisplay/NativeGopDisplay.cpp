@@ -92,99 +92,45 @@ static int displayTraceRead(struct sysctl_oid *, void *, int, struct sysctl_req 
 // A line longer than the console's 254 characters goes out in pieces (drivers/common/log/LogLine.h).
 #define GOPLOG(fmt, ...) erhai_log::logf("NativeGopDisplay: ", fmt, ##__VA_ARGS__)
 
-// NATIVE_GOP_IOMFB_ABI (from the collection the kernel collection is built from):
-// 1 (the default), macOS 27.0.1's vma2 collection, the offsets below; 2, macOS 27.3's mac17j collection (the 27.3 line,
-// docs/k273-line.md), whose IOMobileGraphicsFamily is built for a Mac: IOMobileFramebufferLegacy is 9120 bytes (7640 in vma2) and
-// IOMFBSwapIORequest 4056 (3400), same vtables. Its offsets follow the #else: each is the one the family's own functions use where
-// vma2's use the 27.0.1 offset, instruction for instruction (over the 1105 functions of the same
-// length in both, every offset unambiguous); the 27.0.1 offsets read from AppleParavirtDisplay's code alone keep their value where
-// the family's code shows them unchanged (the swap's rectangles, dirty region, the notify request, the IOAVElement).
-#ifndef NATIVE_GOP_IOMFB_ABI
-#define NATIVE_GOP_IOMFB_ABI 1
-#endif
-#if NATIVE_GOP_IOMFB_ABI == 2
+// The offsets of macOS 27.3's mac17j collection (UPSTREAM): each is the one the family's own functions use.
 // IOMobileFramebufferLegacy (instance 0x23a0)
-static constexpr size_t kCurrentSwap = 8192;
-static constexpr size_t kSwapQueueFirst = 8200;
-static constexpr size_t kSwapQueueLast = 8208;
-static constexpr size_t kFenceQueueFirst = kSwapQueueFirst + 16;
-static constexpr size_t kDisplayWidth = 8624;
+static constexpr size_t kCurrentSwap = 8192;       // the swap being programmed
+static constexpr size_t kSwapQueueFirst = 8200;    // TAILQ head of the pending swaps
+static constexpr size_t kSwapQueueLast = 8208;     // its tqh_last
+static constexpr size_t kFenceQueueFirst = kSwapQueueFirst + 16;   // TAILQ head of fence-pending swaps
+static constexpr size_t kDisplayWidth = 8624;      // display_width() / display_height()
 static constexpr size_t kDisplayHeight = 8628;
-static constexpr size_t kLastCompletedSwap = 8636;
-static constexpr size_t kSystemPowerState = 8652;
-static constexpr size_t kAPIPowerState = 8656;
-static constexpr size_t kHardwarePowered = 8660;
+static constexpr size_t kLastCompletedSwap = 8636;  // u32: the swap swap_complete_gated finished last
+static constexpr size_t kSystemPowerState = 8652;   // u32: setPowerState's state
+static constexpr size_t kAPIPowerState = 8656;      // u32: setAPIPowerState's state
+static constexpr size_t kHardwarePowered = 8660;    // u32: the display is powered (swap_wait fails kIOReturnOffline while it is 0)
 static constexpr size_t kVsyncClients = 0x2078;
-// 27.0.1's kSwapInfoHeld (+7634) is AppleParavirtDisplay's own field in the family's tail padding (no family function touches it,
-// and a NativeGopDisplay never writes it: always 0 there); in 27.3's larger instance that place is the family's. Not read: never held.
+// IOMobileFramebuffer (instance 144): set before power management in AppleParavirtDisplay's start_hardware block
 static constexpr size_t kHardwareStarted = 140;
 // IOMFBSwapIORequest
-static constexpr size_t kSwapLayers = 1144;
-static constexpr size_t kSwapID = 1140;
-static constexpr size_t kSwapDropReasons = 1164;
-static constexpr size_t kSwapInfoA = 1072;
+static constexpr size_t kSwapLayers = 1144;        // bit 0: main surface, bit 1: cursor surface
+static constexpr size_t kSwapID = 1140;            // u32: the swap's ID
+static constexpr size_t kSwapDropReasons = 1164;   // programmed when nothing but bit 3 is set, else dropped
+static constexpr size_t kSwapInfoA = 1072;         // swap info words 3 and 4
 static constexpr size_t kSwapAcceptedTime = 1080;
 static constexpr size_t kSwapInfoB = 1136;
-static constexpr size_t kSwapMainSurface = 3336;
+static constexpr size_t kSwapMainSurface = 3336;   // layer i's surface at + 8 * i
 static constexpr unsigned kSwapLayerCount = gopcompose::kLayers;
+// The swap's dirty region: IOMobileFramebufferLegacy::swap_submit(IOMFBSwapRec *, ...) copies 16 bytes of the client's record to +417 and
+// one bit to +552; getCurrentDirtyRegion_gated() returns the current swap + 417 when +552 bit 0 is set. The 16 bytes are an IOMFBRect
+// (x, y, width, height; GopCompose.h dirtyRegion). The layers' source and destination rectangles beside it: +17 + 16 i and +81 + 16 i.
 static constexpr size_t kSwapDirtyRegion = 417;
 static constexpr size_t kSwapDirtyValid = 552;
 static constexpr size_t kSwapLayerSourceRect = 17;
 static constexpr size_t kSwapLayerDestRect = 81;
-static constexpr size_t kSwapNext = 4040;
+static constexpr size_t kSwapNext = 4040;          // TAILQ entry of the queue
 static constexpr size_t kSwapPrev = 4048;
 // 2026-11-21 (BRIGHTNESS-SLIDER.md): the swap's brightness in the client's record (27.3 IOMobileFramebuffer kern_SwapSetBrightness
 // 0x1b5ed92d8 stores 1 at ctx+0x3cc and the nits, a double, at ctx+0x3d6; the record starts at ctx+0x18, as SwapDirtyRegion's
 // ctx+0x2f0/+0x344 are the family's rec+0x2d8/+0x32c): flag byte rec+0x3b4, packed double rec+0x3be (s_swap_submit reads rec+0x452).
-static constexpr bool kRecBrightnessKnown = true;
 static constexpr size_t kRecBrightnessSet = 0x3b4;
 static constexpr size_t kRecBrightnessNits = 0x3be;
 static constexpr size_t kRecSwapID = 0xd8;
-static constexpr size_t kNotifyAsyncReference = 24;
-static constexpr size_t kNotifyMask = 120;
-static constexpr size_t kNotifyLastTime = 128;
-static constexpr size_t kElementID = 16;
-static constexpr size_t kElementScore = 24;
-#else
-// macOS 27.0.1's (26A434, the k27 collection's) offsets, each read from AppleParavirtDisplay's code (provenance: UPSTREAM).
-// IOMobileFramebufferLegacy (instance 0x1dd8)
-static constexpr size_t kCurrentSwap = 6720;       // the swap being programmed
-static constexpr size_t kSwapQueueFirst = 6728;    // TAILQ head of the pending swaps
-static constexpr size_t kSwapQueueLast = 6736;     // its tqh_last
-static constexpr size_t kFenceQueueFirst = kSwapQueueFirst + 16; // TAILQ head of fence-pending swaps
-static constexpr size_t kDisplayWidth = 7152;      // display_width() / display_height()
-static constexpr size_t kDisplayHeight = 7156;
-static constexpr size_t kLastCompletedSwap = 7164; // u32: the swap swap_complete_gated finished last
-static constexpr size_t kSystemPowerState = 7180;  // u32: setPowerState's state
-static constexpr size_t kAPIPowerState = 7184;     // u32: setAPIPowerState's state
-static constexpr size_t kHardwarePowered = 7188;   // u32: the display is powered (swap_wait fails kIOReturnOffline while it is 0)
-static constexpr size_t kSwapInfoHeld = 7634;      // u16: swap info notifications are held
-static constexpr size_t kSwapInfoTime = 264;       // the swap info's time
-// IOMobileFramebuffer (instance 144): set before power management in AppleParavirtDisplay's start_hardware block
-static constexpr size_t kHardwareStarted = 140;
-// IOMFBSwapIORequest
-static constexpr size_t kSwapLayers = 984;         // bit 0: main surface, bit 1: cursor surface
-static constexpr size_t kSwapID = 980;             // u32: the swap's ID
-static constexpr size_t kSwapDropReasons = 1004;   // programmed when nothing but bit 3 is set, else dropped
-static constexpr size_t kSwapInfoA = 912;          // swap info words 3 and 4
-static constexpr size_t kSwapInfoB = 976;
-static constexpr size_t kSwapMainSurface = 2944;   // layer i's surface at + 8 * i
-static constexpr unsigned kSwapLayerCount = gopcompose::kLayers;
-// The swap's dirty region:
-// IOMobileFramebufferLegacy::swap_submit(IOMFBSwapRec *, ...) copies 16 bytes of the client's record (+664) to the request's +417
-// (str q0, [x9, #417]) and the low bit of rec +716 to +552; IOMobileFramebufferLegacy::getCurrentDirtyRegion_gated() (0xfffffe00094c8fec)
-// returns current swap + 417 when +552 bit 0 is set. The 16 bytes are an IOMFBRect (x, y, width, height; GopCompose.h dirtyRegion).
-// The layers' source and destination rectangles beside it: +17 + 16 i and +81 + 16 i. AppleParavirtDisplay::program_hardware_gated hands
-// layer 1's surface and destination corner to the host's cursor; a null surface hides it.
-static constexpr size_t kSwapDirtyRegion = 417;
-static constexpr size_t kSwapDirtyValid = 552;
-static constexpr size_t kSwapLayerSourceRect = 17;
-static constexpr size_t kSwapLayerDestRect = 81;
-static constexpr size_t kSwapNext = 3384;          // TAILQ entry of the queue
-static constexpr size_t kSwapPrev = 3392;
-static constexpr bool kRecBrightnessKnown = false;   // the 27.0.1 record's layout was not read
-static constexpr size_t kRecBrightnessSet = 0, kRecBrightnessNits = 0;
-static constexpr size_t kRecSwapID = 0x98;
 // IOMFBNotifyRequest
 static constexpr size_t kNotifyAsyncReference = 24;   // OSAsyncReference64 of the user client
 static constexpr size_t kNotifyMask = 120;            // which swap info words the client wants; bit 31: as 32-bit halves
@@ -192,20 +138,8 @@ static constexpr size_t kNotifyLastTime = 128;        // the time of the previou
 // IOAVElement: the element ID and its score
 static constexpr size_t kElementID = 16;
 static constexpr size_t kElementScore = 24;
-#endif
 
 template <typename T> static T &at(void *base, size_t offset) {return *reinterpret_cast<T *>(static_cast<uint8_t *>(base) + offset);}
-
-// Swap info notifications held (27.0.1: the u16 at kSwapInfoHeld; 27.3: never, see above).
-static inline bool swapInfoHeld(void *display)
-{
-#if NATIVE_GOP_IOMFB_ABI == 2
-    (void) display;
-    return false;
-#else
-    return at<uint16_t>(display, kSwapInfoHeld) != 0;
-#endif
-}
 
 // Kernel interfaces of the collection's kexts with no header here.
 void iomfbUpdateSwapInfoState(IOMobileFramebufferLegacy *, IOMFBSwapIORequest *, uint32_t)
@@ -216,12 +150,10 @@ void iomfbUpdateSwapInfoState(IOMobileFramebufferLegacy *, IOMFBSwapIORequest *,
 bool iomfbSetDisplayRefreshProperties(IOMobileFramebufferLegacy *) __asm("__ZN25IOMobileFramebufferLegacy27setDisplayRefreshPropertiesEv");
 void iomfbSwapInfoDispatch(IOMobileFramebufferLegacy *, void *)
     __asm("__ZN25IOMobileFramebufferLegacy31swap_info_notify_dispatch_gatedEPNS_12SwapInfoBlobE");
-#if NATIVE_GOP_IOMFB_ABI == 2
 IOReturn iomfbRelbufInfoDispatch(IOMobileFramebufferLegacy *, uint32_t, uint64_t, uint64_t)
     __asm("__ZN25IOMobileFramebufferLegacy26relbufinfo_notify_dispatchEjyy");
 void iomfbSwapNotifyDispatch(IOMobileFramebufferLegacy *, uint64_t, uint64_t, uint64_t)
     __asm("__ZN25IOMobileFramebufferLegacy26swap_notify_dispatch_gatedEyyy");
-#endif
 IOReturn userClientSendAsyncResult(io_user_reference_t *reference, IOReturn, io_user_reference_t *args, UInt32 count, IOOptionBits)
     __asm("__ZN12IOUserClient28sendAsyncResult64WithOptionsEPyiS0_jj");   // protected in IOUserClient.h
 uint64_t ioSurfaceWidth(const IOSurface *) __asm("__ZNK9IOSurface8getWidthEv");
@@ -399,7 +331,6 @@ private:
         uint64_t words[5];
     };
     static_assert(sizeof(SwapInfo) == 48, "IOMobileFramebufferLegacy::SwapInfoBlob");
-    static constexpr unsigned kSwapInfoRing = 6;
 
     volatile uint64_t fSize = 0;   // the mode's width << 32 | height in one word: the copy thread reads it while an external mode changes
     void setSize(uint32_t width, uint32_t height) {__atomic_store_n(&fSize, uint64_t(width) << 32 | height, __ATOMIC_RELEASE);}
@@ -537,20 +468,11 @@ private:
     void setFlippedSurface(IOSurface *surface, const gopcompose::BaseGeometry &geometry);
     bool dpuFlip(IOSurface *surface, Sm8750DpuFlipRequest *request, bool producerComplete = false,
                  const gopcompose::BaseGeometry *geometry = nullptr, bool keepBase = false, const Pointer *pointer = nullptr);
-    // The Sm8750Dpu callouts (docs/drivers/dpu.md §4.3-4.5), each off without its boot argument (and then nothing of this runs):
-    //   sm8750-dpu-pcc=1|2       swap_set_color_matrix / set_gamma_table: logged (their raw bytes, B1d-0) and handed to Sm8750Dpu's
-    //                           PCC (Sm8750DpuColorMatrix / Sm8750DpuGammaTable); 2 also lets Sm8750Dpu read a whole 0xc0c-byte table
-    //   sm8750-dpu-panel=1       each display power change handed to Sm8750Dpu (Sm8750DpuPanel: a command-mode panel off and on)
+    // sm8750-dpu-panel=1: each display power change handed to Sm8750Dpu (Sm8750DpuPanel: a command-mode panel off and on).
     // The service is found by class like the backlight's (no link dependency), retained once found, in fields of their own.
-    static constexpr unsigned kColorFunctions = gopcolor::kSwapColorFunctions, kGammaWords = 771;
-    uint32_t fDpuPcc;
     bool fDpuPanel;
     IOService *fDpuSlices;            // retained once found (the flip's fDpu is the copy thread's)
     uint64_t fDpuSlicesLookupNext;
-    uint32_t fColorCalls, fColorChanges, fColorSeen, fGammaCalls, fGammaChanges, fGammaHash;
-    uint32_t fColorFunction[kColorFunctions];
-    uint64_t fColorLast[kColorFunctions][9];
-    IOReturn fColorResult[kColorFunctions], fGammaResult;   // what the DPU answered for the last table / matrix of each function
     bool fDpuNightShift;
     uint32_t fMatrixCalls, fMatrixChanges, fMatrixHash, fCorrectionCalls, fCorrectionChanges, fCorrectionLast;
     IOService *dpuService(bool now);
@@ -564,11 +486,9 @@ private:
     IOInterruptEventSource *fVsyncEvent = nullptr;
     bool fDpuVsyncRegistered = false;
     bool fHwVsyncLive = false;
-#if NATIVE_GOP_IOMFB_ABI == 2
     // We dispatch VBL ourselves, bypassing IOMobileFramebufferLegacy::note_vbl_ISR. Like that ISR,
     // sample get_current_absolute_time at the edge for FrameInfo, independently of VSync subscribers.
     uint64_t fFrameVblCont = 0;
-#endif
     volatile uint64_t fVsyncAbs = 0;
     volatile uint64_t fVsyncSeq = 0;
     volatile uint64_t fLastLatchAbs = 0;
@@ -597,11 +517,10 @@ private:
     void recordVblankEdge(uint64_t edgeAbs, uint64_t hwSeq);
     void wakeSwapWaiters();
     void stopSwapWaiters();
-    SwapInfo fSwapInfo[kSwapInfoRing];   // held while kSwapInfoHeld is set, sent in order afterwards
+    SwapInfo fSwapInfo;
     // The frame on screen (fPipe's layer 0) is composed again on a few ticks after its swap (1, 2, 4, 8, 16, 30): a renderer that
     // swapped before its work was done (a GPU) is shown complete once it finishes. Only while the family keeps it on screen (it does
     // not hand a surface on a layer back to WindowServer); a frame whose fence wait saw the GPU done needs only the last.
-    unsigned fSwapInfoRead, fSwapInfoWrite;
 };
 
 OSDefineMetaClassAndStructors(NativeGopDisplay, IOMobileFramebufferLegacy)
@@ -731,20 +650,16 @@ bool NativeGopDisplay::startPanel(IOService *provider)
     unsigned backlight = 0;
     PE_parse_boot_argn("erhai-backlight", &backlight, sizeof(backlight));
     fBacklightCallout = backlight >= 2;
-    PE_parse_boot_argn("sm8750-dpu-pcc", &fDpuPcc, sizeof(fDpuPcc));
     unsigned nightShift = 0;
     PE_parse_boot_argn("native-gop-display-night-shift", &nightShift, sizeof(nightShift));
     fDpuNightShift = gopcolor::nightShiftEnabled(nightShift);
-    if (fDpuNightShift) {
-        fDpuPcc = 0;
+    if (fDpuNightShift)
         GOPLOG("night shift: set_matrix (slot 309, location 9) and setBrightnessCorrection (slot 314) routed to Sm8750Dpu\n");
-    }
     unsigned dpuPanel = 0;
     PE_parse_boot_argn("sm8750-dpu-panel", &dpuPanel, sizeof(dpuPanel));
     fDpuPanel = dpuPanel == 1;
-    if (fDpuPcc || fDpuPanel)
-        GOPLOG("Sm8750Dpu callouts:%s%s\n", fDpuPcc ? " colour matrices and gamma tables (sm8750-dpu-pcc)" : "",
-              fDpuPanel ? " display power (sm8750-dpu-panel)" : "");
+    if (fDpuPanel)
+        GOPLOG("display power handed to Sm8750Dpu (sm8750-dpu-panel)\n");
     // Flip mode is on by default where Sm8750Dpu serves flips (sm8750-dpu=2 with sm8750-dpu-flip=4 or more): the ladder's
     // last step needs no argument of this driver; native-gop-display-flip=0 keeps the copy, =1 asks Sm8750Dpu whatever its level.
     unsigned dpuLevel = 0, dpuFlip = 1;
@@ -967,9 +882,7 @@ void NativeGopDisplay::plug_gated(const Sm8750DpDisplay &display)
     } else {
         if (!createDisplayAttributes())
             return;
-#if NATIVE_GOP_IOMFB_ABI == 2
         __atomic_store_n(&fFrameVblCont, 0ull, __ATOMIC_RELEASE);
-#endif
         fPlugged = true;
         hotPlug_notify(1);
         GOPLOG("external display: %s %s plugged in, %u modes, %ux%u at %u Hz\n", display.vendor, display.name, display.count,
@@ -1052,14 +965,9 @@ bool NativeGopDisplay::start_hardware()
     // The panel is always there: report it plugged in (the digital out state IOMobileFramebufferGetDigitalOutState answers). Unplugged
     // (0), WindowServer kept the display disabled and composited a virtual one as the main display.
     const unsigned present = isExternal() ? 0 : 1;
-#if NATIVE_GOP_IOMFB_ABI == 2
     setProperty("SupportRelbufInfoCb", 1ULL, 32);
     hotPlug_notify(present);
     GOPLOG("hardware started (VBL %u Hz, SupportRelbufInfoCb=1, power states registered, hot plug %u)\n", fRefreshHz, present);
-#else
-    hotPlug_notify(present);
-    GOPLOG("hardware started (VBL timer %u Hz, power states registered, hot plug %u)\n", fRefreshHz, present);
-#endif
     return true;
 }
 
@@ -1104,9 +1012,7 @@ void NativeGopDisplay::vblFired(OSObject *owner, IOTimerEventSource *)
     auto *display = static_cast<NativeGopDisplay *>(owner);
     const uint64_t now = mach_absolute_time();
     if (!display->fHwVsyncLive) {
-#if NATIVE_GOP_IOMFB_ABI == 2
         __atomic_store_n(&display->fFrameVblCont, display->get_current_absolute_time(), __ATOMIC_RELEASE);
-#endif
         display->dispatchVsyncNotify(now, display->effectivePeriodAbs());
         display->recordVblankEdge(now, 0);
     }
@@ -1209,13 +1115,9 @@ IOReturn NativeGopDisplay::swap_begin_gated()
 
 bool NativeGopDisplay::vsyncClientsWanted() const
 {
-#if NATIVE_GOP_IOMFB_ABI == 2
     void *head = nullptr;
     memcpy(&head, reinterpret_cast<const uint8_t *>(this) + kVsyncClients, sizeof(head));
     return head != nullptr;
-#else
-    return false;
-#endif
 }
 
 uint64_t NativeGopDisplay::effectivePeriodAbs() const
@@ -1245,16 +1147,11 @@ void NativeGopDisplay::dispatchVsyncNotify(uint64_t edgeAbs, uint64_t periodAbs)
     if (!edgeCont)
         return;
     fLastVsyncNotifyAbs = edgeAbs;
-#if NATIVE_GOP_IOMFB_ABI == 2
     iomfbSwapNotifyDispatch(this, edgeAbs, edgeCont, periodAbs);
-#else
-    (void)edgeCont;
-#endif
 }
 
 bool NativeGopDisplay::swapNotDue(IOMFBSwapIORequest *swap) const
 {
-#if NATIVE_GOP_IOMFB_ABI == 2
     if (!swap || !fHwVsyncLive)
         return false;
     uint64_t requestedCont = 0, acceptedCont = 0;
@@ -1278,10 +1175,6 @@ bool NativeGopDisplay::swapNotDue(IOMFBSwapIORequest *swap) const
         calibrated != 0,
     };
     return !goprefresh::presentReady(goprefresh::evaluatePresent(requestedCont, query));
-#else
-    (void)swap;
-    return false;
-#endif
 }
 
 IOService *NativeGopDisplay::lookupDpuForVsync(bool allowThrottle)
@@ -1352,9 +1245,7 @@ void NativeGopDisplay::dpuVsyncDisable()
 void NativeGopDisplay::vsyncIrqCallback(void *context, uint64_t tsAbs, uint64_t seq)
 {
     auto *self = static_cast<NativeGopDisplay *>(context);
-#if NATIVE_GOP_IOMFB_ABI == 2
     __atomic_store_n(&self->fFrameVblCont, self->get_current_absolute_time(), __ATOMIC_RELEASE);
-#endif
     const uint64_t prev = __atomic_load_n(&self->fVsyncAbs, __ATOMIC_RELAXED);
     uint32_t deltaUs = 0;
     if (prev && tsAbs > prev) {
@@ -1658,9 +1549,7 @@ IOReturn NativeGopDisplay::do_power_state_change_gated()
     }
     if (on == fDisplayOn)
         return kIOReturnSuccess;
-#if NATIVE_GOP_IOMFB_ABI == 2
     __atomic_store_n(&fFrameVblCont, 0ull, __ATOMIC_RELEASE);
-#endif
     fDisplayOn = on;
     __atomic_store_n(&at<uint32_t>(this, kHardwarePowered), uint32_t(on), __ATOMIC_RELEASE);
     GOPLOG("%sdisplay %s\n", isExternal() ? "external " : "", on ? "on" : "off");
@@ -1738,7 +1627,7 @@ static inline int32_t swapNitsFixed(uint64_t bits)
 // to ErhaiBacklight, which clamps, tells the user's moves from the ramps and applies them (BRIGHTNESS-SLIDER.md).
 void NativeGopDisplay::swapBrightness(const uint8_t *rec)
 {
-    if (!kRecBrightnessKnown || !(rec[kRecBrightnessSet] & 1))
+    if (!(rec[kRecBrightnessSet] & 1))
         return;
     uint64_t bits = 0;
     memcpy(&bits, rec + kRecBrightnessNits, sizeof bits);
@@ -3445,33 +3334,7 @@ IOReturn NativeGopDisplay::surface_layer_unmap(IOMFB::AP::DisplayedData *, unsig
 IOReturn NativeGopDisplay::set_display_device(unsigned int) {return kIOReturnSuccess;}
 IOReturn NativeGopDisplay::get_gamma_table(IOMFBGammaTable *) {return kIOReturnUnsupported;}
 
-// Success only when the DPU applied the table (sm8750-dpu-pcc=2 fits ramps that are scaled copies of each other to a PCC diagonal);
-// otherwise kIOReturnUnsupported, the family's own answer: there is no gamma LUT programmed.
-IOReturn NativeGopDisplay::set_gamma_table(IOMFBGammaTable *table)
-{
-    if (!table)
-        return kIOReturnBadArgument;
-    if (!fDpuPcc)
-        return kIOReturnUnsupported;
-    const uint32_t *w = reinterpret_cast<const uint32_t *>(table);
-    const unsigned words = fDpuPcc >= 2 ? kGammaWords : 16;
-    uint32_t hash = 2166136261u;
-    for (unsigned i = 0; i < words; i++)
-        hash = (hash ^ w[i]) * 16777619u;
-    fGammaCalls++;
-    if (fGammaChanges && hash == fGammaHash)
-        return fGammaResult;
-    fGammaHash = hash;
-    if (++fGammaChanges <= 8 || fGammaChanges % 100 == 0)
-        GOPLOG("set_gamma_table #%u (call %u): %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x%s\n",
-              fGammaChanges, fGammaCalls, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14],
-              w[15], fDpuPcc >= 2 ? " (771 words handed over)" : "");
-    IOService *dpu = dpuService(true);
-    fGammaResult = dpu ? dpu->callPlatformFunction("Sm8750DpuGammaTable", false, const_cast<uint32_t *>(w),
-                                                   reinterpret_cast<void *>(uintptr_t(fDpuPcc >= 2 ? kGammaWords : 0)), nullptr, nullptr)
-                       : kIOReturnNotReady;
-    return fGammaResult;
-}
+IOReturn NativeGopDisplay::set_gamma_table(IOMFBGammaTable *) {return kIOReturnUnsupported;}
 IOReturn NativeGopDisplay::set_color_remap_mode(DisplayColorRemapMode mode)
 {
     fColorRemapMode = mode;
@@ -3482,38 +3345,11 @@ IOReturn NativeGopDisplay::get_color_remap_mode(DisplayColorRemapMode *mode) con
     *mode = fColorRemapMode;
     return kIOReturnSuccess;
 }
-// Each new matrix of a function handed to Sm8750Dpu's PCC (a 3x3 matrix, no constant term); the same matrix again is only counted.
-// Without a PCC owner, an identity transform (zero offsets and S31.32 identity 3x3, or null) is already a no-op in hardware and
-// succeeds so WindowServer does not retry the default accessibility matrix every frame; any non-identity matrix or non-zero offset
-// returns kIOReturnUnsupported, as the family answers.
+// The identity changes nothing and succeeds, so that WindowServer does not retry the default accessibility matrix every frame. Any
+// other gets the family's own answer.
 IOReturn NativeGopDisplay::swap_set_color_matrix(IOMFBColorFixedMatrix *matrix, IOMFBColorMatrixFunction function, unsigned int arg)
 {
-    uint64_t raw[9];
-    const uint32_t f = static_cast<uint32_t>(function);
-    switch (gopcolor::planSwapColorMatrix(matrix, NATIVE_GOP_IOMFB_ABI == 2, fDpuPcc != 0, f, arg, raw)) {
-    case gopcolor::SwapColorMatrixAction::unsupported:
-        return kIOReturnUnsupported;
-    case gopcolor::SwapColorMatrixAction::noopIdentity:
-        return kIOReturnSuccess;
-    case gopcolor::SwapColorMatrixAction::forwardToPcc:
-        break;
-    }
-    const uint32_t slot = f % kColorFunctions;
-    fColorCalls++;
-    if ((fColorSeen >> slot & 1) && fColorFunction[slot] == f && !memcmp(fColorLast[slot], raw, sizeof(raw)))
-        return fColorResult[slot];
-    fColorSeen |= 1u << slot;
-    fColorFunction[slot] = f;
-    memcpy(fColorLast[slot], raw, sizeof(raw));
-    if (++fColorChanges <= 16 || fColorChanges % 100 == 0)
-        GOPLOG("swap_set_color_matrix #%u (call %u): function %u arg %#x: %016llx %016llx %016llx | %016llx %016llx %016llx | "
-              "%016llx %016llx %016llx\n", fColorChanges, fColorCalls, f, arg, raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
-              raw[8]);
-    IOService *dpu = dpuService(true);
-    fColorResult[slot] = dpu ? dpu->callPlatformFunction("Sm8750DpuColorMatrix", false, raw, reinterpret_cast<void *>(uintptr_t(f)),
-                                                         reinterpret_cast<void *>(uintptr_t(arg)), nullptr)
-                             : kIOReturnNotReady;
-    return fColorResult[slot];
+    return gopcolor::isIdentitySwapMatrix(matrix, static_cast<uint32_t>(function), arg) ? kIOReturnSuccess : kIOReturnUnsupported;
 }
 
 IOReturn NativeGopDisplay::nightShiftCall(const char *name, void *value)
@@ -3598,7 +3434,7 @@ IOReturn NativeGopDisplay::executeFactoryConfigurations_gated() {return kIORetur
 IOReturn NativeGopDisplay::set_frame_info_notification_state_gated(IOMFBNotifyRequest *, bool) {return kIOReturnSuccess;}
 
 // AppleParavirtDisplay::notify_swap_done_gated: the family calls it as the current swap completes; the swap info goes to the
-// clients (swap_info_notify_dispatch_gated, which calls do_swap_info_notify_gated per request) unless notifications are held.
+// clients (swap_info_notify_dispatch_gated, which calls do_swap_info_notify_gated per request).
 IOReturn NativeGopDisplay::notify_swap_done_gated(unsigned int swapID, ::SwapInfoBlob *, unsigned int *, unsigned int)
 {
     finishSwap(swapID);
@@ -3607,26 +3443,15 @@ IOReturn NativeGopDisplay::notify_swap_done_gated(unsigned int swapID, ::SwapInf
         fPendingRelbufAbs = 0;
         return kIOReturnUnsupported;
     }
-#if NATIVE_GOP_IOMFB_ABI == 2
     const uint64_t presentation = fDisplayOn && (!isExternal() || fPlugged)
         ? __atomic_load_n(&fFrameVblCont, __ATOMIC_ACQUIRE) : 0;
     if (swapID) {
         const uint64_t shownAbs = fPendingRelbufAbs ? fPendingRelbufAbs : mach_absolute_time();
         (void)iomfbRelbufInfoDispatch(this, swapID, shownAbs, shownAbs);
     }
-#else
-    const uint64_t presentation = at<uint64_t>(this, kSwapInfoTime);
-#endif
     fPendingRelbufAbs = 0;
-    SwapInfo *info = &fSwapInfo[fSwapInfoWrite];
-    *info = {swapID, {presentation, 0, at<uint64_t>(swap, kSwapInfoA), at<uint32_t>(swap, kSwapInfoB), 0}};
-    if (swapInfoHeld(this)) {
-        fSwapInfoWrite = (fSwapInfoWrite + 1) % kSwapInfoRing;
-        return kIOReturnSuccess;
-    }
-    for (; fSwapInfoRead != fSwapInfoWrite; fSwapInfoRead = (fSwapInfoRead + 1) % kSwapInfoRing)
-        iomfbSwapInfoDispatch(this, &fSwapInfo[fSwapInfoRead]);
-    iomfbSwapInfoDispatch(this, info);
+    fSwapInfo = {swapID, {presentation, 0, at<uint64_t>(swap, kSwapInfoA), at<uint32_t>(swap, kSwapInfoB), 0}};
+    iomfbSwapInfoDispatch(this, &fSwapInfo);
     return kIOReturnSuccess;
 }
 
@@ -3663,7 +3488,7 @@ bool NativeGopDisplay::are_timings_enabled() const {return false;}
 
 // UniXNU-piano (2026-11-11): the display's nub, here so the native collection needs no other display kext. IOMobileFramebuffer.framework
 // counts the DisplayPortCount of the AppleParavirtGPU services (it matches the class name) when an /arm-io node is compatible
-// "paravirtualizedgraphics,gpu" (make-sm8750-adt.py's /arm-io/gop-display) and waits for as many framebuffers, plugged in or not.
+// "paravirtualizedgraphics,gpu" (the device tree's /arm-io/gop-display) and waits for as many framebuffers, plugged in or not.
 class AppleParavirtGPU : public IOService {
     OSDeclareDefaultStructors(AppleParavirtGPU)
 public:

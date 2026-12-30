@@ -742,7 +742,9 @@ static void testColour()
     const unsigned starts = r.phone.starts;
     const LivePath p = readPath(r.io);
     CHECK(p.ok && p.ctl == 0 && p.lms == 3 && p.dspps == 3);
-    const pcc::Apply a = pcc::apply(r.io, p, pcc::diagonal(pcc::kOne, pcc::kOne, pcc::kOne / 2), false);
+    pcc::Program half[kDsppCount];
+    for (pcc::Program &program : half) program = {pcc::pccWords({{{pcc::kOne, 0, 0}, {0, pcc::kOne, 0}, {0, 0, pcc::kOne / 2}}}), true};
+    const pcc::Apply a = pcc::applyPrograms(r.io, p, half);
     CHECK(a.ok && !a.refused && (r.phone.active[pccReg(0, 0)] & 1) && (r.phone.active[pccReg(1, 0)] & 1));
     CHECK(r.phone.starts == starts + flipping);
     CHECK(r.show(&r.b) == kSm8750DpuFlipShown && r.phone.clean());

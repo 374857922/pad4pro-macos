@@ -57,9 +57,6 @@ The writing slices' facts (specifications only, nothing copied):
     msm_drm_pp.h and display-devicetree/display/sun-sde-common.dtsi: the UCSC's offsets, control bits and coefficient order.
   Qualcomm's display HAL (github.com/LineageOS/android_vendor_qcom_opensource_display-core, 2a8af58154f27c65cb349d816c2131535fc9a2cc)
     sde-drm/drm_plane.cpp: the matrices of the same coefficient type, which are half floats (DpuUcsc.h, tests/dpu_pcc_host.cpp).
-  The iOS gamma table layout (3 x 257 32-bit words, 0xc0c bytes, channels at words 0x001/0x102/0x203) as public open-source iOS
-    night-light tools (GammaThingy) wrote it, from memory of their published code, not re-read: the hypothesis behind
-    piano-dpu-pcc=2 only, to be confirmed by B1d-0's log.
 
 Specifications only (no code, comment or table copied; GPL-2.0): the Ubuntu piano kernel (unixnu-research/ubuntu-ref/kernel, branch
 piano/dev, 7f8d6bedde479a01f4a05d6d0581b43c7fd20a01): drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_0_sm8750.h (sha256
