@@ -36,7 +36,7 @@ void *operator new(size_t, void *) noexcept;
 #include "qbt_transport.h"
 #include <sys/errno.h>
 #include "BtFirmware.h"
-#include "BtRpmh.h"
+#include "CmdDb.h"
 #include "ErhaiBtHciShim.h"
 #include "ErhaiBtUartIrq.h"
 #include "GeniUart.h"
@@ -461,11 +461,10 @@ void hwStep(void *, int step, const char *what)
   note("step %d: %s", step, what);
 }
 
-// ---- Sm8750Gpu's lock words (Sm8750Rpmh.h, Sm8750GpuPower.c; Sm8750Gpu is listed before this kext and named as a library in
-// Sm8750Bluetooth.json, so the KC linker resolves both to A830's single copy, as for Sm8750Wifi, ErhaiTouch, ErhaiKeyboard).
+// ---- Sm8750Gpu's lock word (Sm8750GpuPower.c; Sm8750Gpu is listed before this kext and named as a library in
+// Sm8750Bluetooth.json, so the KC linker resolves it to A830's single copy, as for Sm8750Wifi, ErhaiTouch, ErhaiKeyboard).
 extern "C" {
 extern volatile uint32_t sm8750_gcc_vote_owner;
-extern volatile uint32_t sm8750_rpmh_drv2_owner;
 }
 constexpr uint32_t kTag = Sm8750WcnTagBt;   // "BTH1" in every lock word
 constexpr unsigned kLockStepUs = 10;
@@ -510,7 +509,7 @@ int hwVoteLock(void *, int take)
   return 0;
 }
 
-// ---- the rails: cmd-db for the six rails and the clock, one VRM transaction on apps DRV-2 under the DRV-2 lock (BtRpmh.h), the regulators over
+// ---- the rails: cmd-db for the six rails and the clock, the votes through sm8750_rpmh_write_batch, the regulators over
 // the observer channel. Wrapped by the shared helper (Sm8750WcnRails.h), whose words are Sm8750Gpu's.
 struct { const char *name; uint32_t address; } gResource[SM8750_WCN_VOTED_RAILS + 1];   // the rails, then the reference clock
 bool gCmdDbRead;
@@ -608,12 +607,9 @@ int hwRailsGet(void *)
   if (!readCmdDb()) note("rails: not every resource is known; the helper refuses what it cannot vote");
   return sm8750_wcn_rails_get(&gWcn.rails, SM8750_WCN_BT);
 }
-// An unpatched Sm8750Wifi votes the rails without the helper and is no owner in its word: while
-// sm8750-wifi>=2 runs in this boot, nothing is withdrawn.
 unsigned hwRailsPut(void *, bool release)
 {
-  const bool wifiAlone = bootArg("sm8750-wifi", 0) >= 2 && !(sm8750_wcn_rails_owners(&gWcn.rails) & SM8750_WCN_WLAN);
-  return sm8750_wcn_rails_put(&gWcn.rails, SM8750_WCN_BT | (release && !wifiAlone ? unsigned(SM8750_WCN_RELEASE) : 0u));
+  return sm8750_wcn_rails_put(&gWcn.rails, SM8750_WCN_BT | (release ? unsigned(SM8750_WCN_RELEASE) : 0u));
 }
 
 // ---- BT_EN over SPMI: the observer channel for reads, its owner channel (EE 0 only) for the five registers of BtHw.h.
@@ -942,7 +938,6 @@ bool Sm8750Bluetooth::start(IOService *provider)
 void Sm8750Bluetooth::stop(IOService *provider)
 {
   fUartIrq.destroy();
-  if (fTransport) qbt_transport_unregister_sysctls();
   IOService::stop(provider);
 }
 

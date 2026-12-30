@@ -159,9 +159,7 @@ constexpr uint32_t kFirmwareMaxBytes = 512 * 1024, kNvmMaxBytes = 16 * 1024;
 constexpr const char *kAddressNode = "/arm-io/sm8750-bt";
 constexpr const char *kAddressProperty = "bt-address";
 
-// ---- RPMh for the rails (Sm8750WcnRails.h): the AOP command database and apps DRV-2, as Sm8750Wifi's WifiHw.h has them ----
+// ---- RPMh for the rails (Sm8750WcnRails.h): the AOP command database, as Sm8750Wifi's WifiHw.h has it ----
 constexpr uint64_t kCmdDb = 0x81c60000, kCmdDbBytes = 0x20000;
-constexpr uint64_t kRscDrv2 = 0x16520000, kRscDrv2Bytes = 0x10000;
-constexpr uint32_t kRscTcsBlock = 0xd00;
 
 }  // namespace sm8750bt
