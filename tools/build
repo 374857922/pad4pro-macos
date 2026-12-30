@@ -864,8 +864,8 @@ def firmware_version(esp):
     }
     paths = ['pins/firmware.lock.toml',
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
-             'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
-             'firmware/diagnostic/Banner.inf', 'boot/stage0/handoff.h', 'boot/guard/boot_guard.h',
+             'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h',
+             'boot/stage0/handoff.h', 'boot/guard/boot_guard.h',
              'tools/erhai-memory.py', 'firmware/erhai', 'firmware/boot-manager', 'boot/darwin/DarwinBoot',
              'drivers/common/touch/TouchSpiTiming.h', 'drivers/common/touch/TouchSpiTlmm.h',
              'drivers/board/erhai/touch/Nt36536Protocol.h',
