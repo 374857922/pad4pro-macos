@@ -29,6 +29,10 @@ ANDROID = '1B81E7E6-F50D-419B-A739-2AEEF8DA3335'
 # Project-defined fixed GPT type GUID for the dedicated macOS NVRAM partition (RFC 4122 v4).
 NVRAM = '7E0056A9-C6BC-4A77-BDBA-D5535F1C827B'
 ESP_NAME = 'macos_esp'
+# mount's options for writing the ESP. BusyBox falls back to read-only without a word, also with -o rw; not with -w. dirsync: a
+# rename puts the new file's first cluster on the disk before the clusters of the one it replaces are free. Without it vfat
+# writes that with the inode, up to 30 seconds later, and no sync of the directory hastens it.
+ESP_WRITE = '-w -o dirsync'
 NVRAM_NAME = 'macos_nvram'
 LINUX_ROOTFS_NAME = 'linux_rootfs'
 MACOS_NAME = 'macos'

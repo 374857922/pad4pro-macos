@@ -27,6 +27,7 @@ import zlib
 from layout import (
     BOOTLOADER,
     CFG,
+    ESP_WRITE,
     GIB,
     LAYOUT_SYSTEMS,
     LAYOUTS,
@@ -657,9 +658,12 @@ class Installer:
              'partitions. Restore stock Android first (e.g. tools/install restore-android or erhai-switch) before '
              f'installing --layout {self.args.layout}')
 
+    def unchanged(self, table):
+        need(parse(self.channel.run('installer-device inspect')) == table, 'GPT changed since planning')
+
     def write_table(self, original, new, cmd):
         """Write the planned GPT over the one read at planning, and require the kernel to read back the plan."""
-        need(parse(self.channel.run('installer-device inspect')) == original, 'GPT changed since planning')
+        self.unchanged(original)
         if cmd:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
             self.channel.run(shlex.join(cmd))
@@ -870,7 +874,7 @@ class Installer:
         for local, target in files:
             staged = '/run/' + PurePosixPath(target).name
             self.preview(f'upload {local} -> {staged}; sha256sum {staged}')
-        self.preview(f'blockdev --setrw {CFG["disk"]}; mount -t vfat -w {esp} /run/esp')
+        self.preview(f'blockdev --setrw {CFG["disk"]}; mount -t vfat {ESP_WRITE} {esp} /run/esp')
         for _, target in files:
             path = '/run/esp/' + target
             self.preview(f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync && mv {path}.NEW {path} && sync; '
@@ -893,8 +897,7 @@ class Installer:
         """The ESP on the block device ESP mounted at /run/esp on the tablet."""
         if write:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
-        # BusyBox's mount falls back to read-only without a word, also with -o rw; not with -w.
-        self.channel.run(f'mkdir -p /run/esp; mount -t vfat {"-w" if write else "-o ro"} {esp} /run/esp')
+        self.channel.run(f'mkdir -p /run/esp; mount -t vfat {ESP_WRITE if write else "-o ro"} {esp} /run/esp')
         try:
             yield
         finally:
@@ -1331,7 +1334,7 @@ class Installer:
             self.install_files([(backup / 'unixnu.toml', 'EFI/UniXNU/unixnu.toml')], esp_device)
         else:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
-            self.channel.run(f'mkdir -p /run/esp && mount -t vfat -w {esp_device} /run/esp && '
+            self.channel.run(f'mkdir -p /run/esp && mount -t vfat {ESP_WRITE} {esp_device} /run/esp && '
                              'rm -f /run/esp/EFI/UniXNU/unixnu.toml && sync; '
                              'if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
         if not healthy:

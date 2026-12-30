@@ -285,8 +285,7 @@ class TabletInstaller(main.Installer):
         """The ESP mounted at ESP_MOUNT for the duration."""
         if write:
             self.open_esp()
-        # BusyBox's mount falls back to read-only without a word, also with -o rw; not with -w.
-        self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat {"-w" if write else "-o ro"} '
+        self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat {ESP_WRITE if write else "-o ro"} '
                          f'{self.esp_device(table)} {ESP_MOUNT}')
         root = self.path(ESP_MOUNT)
         try:
@@ -410,7 +409,6 @@ class TabletInstaller(main.Installer):
             os.posix_fadvise(dst.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
         need(main.digest(staged) == digest, f'{rel} reads back differently')
         staged.replace(target)
-        # The name reaches the disk before another file takes the clusters of the one it replaced.
         directory = os.open(target.parent, os.O_RDONLY)
         try:
             os.fsync(directory)
@@ -709,6 +707,7 @@ class TabletInstaller(main.Installer):
         """The GPT. With RETURNS, the original boot_a is only on what that takes away: it goes back to its partition first,
         where the next start finds it if this one stops before the new ESP holds it."""
         if returns:
+            self.unchanged(original)
             self.fb.flash('boot_a', self.work / 'backup/android/boot_a.img')
         self.write_table(original, new, cmd)
 
@@ -720,8 +719,10 @@ class TabletInstaller(main.Installer):
             self.channel.run('blockdev --setrw ' + CFG['disk'])
             self.channel.run(shlex.join(mkfs_esp(first, self.esp_device(table))))
         with self.esp(write=True, table=table) as root:
-            if not keep and not self.resumed:
-                self.drop_others(root, 'EFI/UniXNU', DIR)
+            if not self.resumed:
+                (root / STATE).unlink(missing_ok=True)   # before the files an earlier run's calls written
+                if not keep:
+                    self.drop_others(root, 'EFI/UniXNU', DIR)
             for directory in ('EFI/DARWIN', 'EFI/UniXNU', DIR):
                 (root / directory).mkdir(parents=True, exist_ok=True)
             self.esp_backup(root)
