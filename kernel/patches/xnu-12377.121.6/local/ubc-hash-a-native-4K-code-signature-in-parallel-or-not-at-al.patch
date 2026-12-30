@@ -21,23 +21,22 @@ and marks it; the fault path accepts the pages of a marked blob without hashing
 them, and no other blob that lacks its table. The checks of the signature itself
 do not change. The default is 0.
 
-bsd/kern/cs_native4k_policy.h has the decisions and is tested on the host.
+bsd/kern/cs_native4k_policy.h has the decisions.
 
 Origin: https://raw.githubusercontent.com/lenzhang/UniXNU-xiaomipad8pro/2438556c77c90c22c7b76e57eb8b40c44b35f1af/patches/k27/0067-k27-cs-native4k-threads-N-and-cs-native4k-skip-1-the-native-4K-code-signing-pre-hash.patch
 Origin: https://raw.githubusercontent.com/lenzhang/UniXNU-xiaomipad8pro/2438556c77c90c22c7b76e57eb8b40c44b35f1af/patches/k27/0070-k27-cs-native4k-skip-accepts-only-the-blobs-it-published-review-M4.patch
 
 diff --git a/bsd/kern/cs_native4k_policy.h b/bsd/kern/cs_native4k_policy.h
 new file mode 100644
-index 0000000..3bf72b5
+index 0000000..12e144b
 --- /dev/null
 +++ b/bsd/kern/cs_native4k_policy.h
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,171 @@
 +/*
 + * SPDX-License-Identifier: BSD-2-Clause-Patent
 + *
-+ * cs_native4k_policy.h: the work split of k27 patch 0067's cs_native4k_prepare (bsd/kern/ubc_subr.c), the authentication of a
-+ * 16 KiB-page code signature on the 4 KiB-page native kernel. Written for UniXNU-piano; the kernel carries this file unchanged as
-+ * bsd/kern/cs_native4k_policy.h (tooling/k27/test-cs-native4k.sh checks the copy and runs the host test).
++ * cs_native4k_policy.h: the work split of cs_native4k_prepare (bsd/kern/ubc_subr.c), the authentication of a
++ * 16 KiB-page code signature on the 4 KiB-page native kernel. Written for UniXNU-piano.
 + *
 + * The signed range [0, limit) is cut into chunks of `chunk` bytes (a multiple of 16 KiB, 1 MiB by default). Every participant (the
 + * caller and up to CS4K_MAX_THREADS - 1 helper threads) claims the next chunk with one atomic add and processes it alone: it reads the
@@ -205,14 +204,14 @@ index 0000000..3bf72b5
 +
 +#endif /* CS_NATIVE4K_POLICY_H */
 diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
-index d669dac..5fbcc23 100644
+index d669dac..8b29a6d 100644
 --- a/bsd/kern/ubc_subr.c
 +++ b/bsd/kern/ubc_subr.c
 @@ -106,6 +106,11 @@ static boolean_t ubc_cs_supports_multilevel_hash(struct cs_blob *blob);
  static kern_return_t ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob);
  #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
  #include <mach/mach_vm.h>   /* mach_vm_protect */
-+#include <kern/startup.h>   /* TUNABLE: k27 0067's cs-native4k-* */
++#include <kern/startup.h>   /* TUNABLE: cs-native4k-* */
 +#include <machine/machine_routines.h>   /* ml_get_max_cpu_number */
 +#include <mach/thread_act.h>   /* thread_terminate */
 +#include <kern/thread_call.h>   /* cs-native4k-skip's report */
@@ -225,11 +224,11 @@ index d669dac..5fbcc23 100644
  unsigned long cs_native4k_ready_blobs = 0;
  
 +/*
-+ * k27 0067 (UniXNU-piano, 2026-11-14): the pass below in parallel and in large reads. On piano's 4 KiB pages the dyld shared cache's
++ * The pass below in parallel and in large reads. On piano's 4 KiB pages the dyld shared cache's
 + * signatures (6.9 GB of LZBITMAP-compressed files in 27.3) made launchd read, decompress and hash it in 16 KiB vn_rdwr calls on one
 + * CPU for ~37 s before `dyld cache mapped`. cs-native4k-threads=N (1..16, at most the CPUs): the caller and N-1 helper threads claim
 + * chunks of cs-native4k-read-kib (default 1024) and read each with one vn_rdwr per buffer, verify every 16 KiB block against the
-+ * signature and derive its 4 KiB digests into their slots (cs_native4k_policy.h, host-tested: tooling/k27/test-cs-native4k.sh).
++ * signature and derive its 4 KiB digests into their slots (cs_native4k_policy.h).
 + * The first error stops the pass and is returned; nothing is published until every helper has finished and no error was recorded,
 + * so the result is the one-thread pass's (the same table, the same refusals). cs-native4k-threads=1 and no read size (the default):
 + * the original loop, unchanged. cs-native4k-log=MiB: one console line per signature of at least that many MiB (its time, threads,
@@ -249,9 +248,9 @@ index d669dac..5fbcc23 100644
 + */
 +static TUNABLE(uint32_t, cs_native4k_skip, "cs-native4k-skip", 0);
 +/*
-+ * k27 0070 (review M4): a blob that cs-native4k-skip published without its table carries this mark in csb_native4k_hash_count
++ * A blob that cs-native4k-skip published without its table carries this mark in csb_native4k_hash_count
 + * (its table pointer and size stay NULL / 0), and cs_validate_hash accepts unhashed only such a blob: a table-less blob from any
-+ * other path is refused as before 0067 (tainted), not accepted.
++ * other path is refused (tainted), not accepted.
 + */
 +#define CS_NATIVE4K_SKIP_PUBLISHED      ((vm_size_t)-1)
 +static TUNABLE(uint32_t, cs_native4k_skip_report_s, "cs-native4k-skip-report", 120);
@@ -432,7 +431,7 @@ index d669dac..5fbcc23 100644
 +		cs_native4k_note_skip(limit);
 +		blob->csb_native4k_hashes = NULL;
 +		blob->csb_native4k_hashes_size = 0;
-+		blob->csb_native4k_hash_count = CS_NATIVE4K_SKIP_PUBLISHED;   /* k27 0070: published by the skip */
++		blob->csb_native4k_hash_count = CS_NATIVE4K_SKIP_PUBLISHED;   /* published by the skip */
 +		return 0;
 +	}
  	count = (limit + PAGE_MASK) >> PAGE_SHIFT;
@@ -446,7 +445,7 @@ index d669dac..5fbcc23 100644
 +	uint32_t participants = 1;
 +	const bool parallel = cs_native4k_threads > 1 || cs_native4k_read_kib != 0;
 +	if (parallel) {
-+		/* k27 0067: the same pass, in parallel and in large reads (above); its result is the loop's below */
++		/* the same pass, in parallel and in large reads (above); its result is the loop's below */
 +		error = cs4k_prepare_parallel(vp, blob, storage, limit, &participants);
 +		if (error) {
 +			goto out;
@@ -498,7 +497,7 @@ index d669dac..5fbcc23 100644
  					return TRUE;
  				}
 +				int skip_nx = 0;
-+				/* k27 0070: only a blob the skip published (its mark) is table-less on purpose */
++				/* only a blob the skip published (its mark) is table-less on purpose */
 +				const int skip_published = blob->csb_native4k_hashes == NULL &&
 +				    blob->csb_native4k_hash_count == CS_NATIVE4K_SKIP_PUBLISHED;
 +				if (cs4k_skip_accepts(cs_native4k_skip, !skip_published, (uint64_t)offset,

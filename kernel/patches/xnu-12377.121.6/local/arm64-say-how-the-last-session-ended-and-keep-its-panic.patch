@@ -31,7 +31,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/bsd/dev/arm64/sysctl.c b/bsd/dev/arm64/sysctl.c
-index 57991e8..d009d42 100644
+index ac280ca..3242b05 100644
 --- a/bsd/dev/arm64/sysctl.c
 +++ b/bsd/dev/arm64/sysctl.c
 @@ -4,6 +4,7 @@
@@ -117,7 +117,7 @@ index 57991e8..d009d42 100644
 +    0, 0, sysctl_erhai_last_console, "A",
 +    "piano: the last console output of the previous session, '?' for bytes that are not text (root)");
 +
- /* piano (k27 0069): a restart has begun (the boot guard no longer writes the restart reason); PE_halt_restart through PSCI */
+ /* a restart has begun (the boot guard no longer writes the restart reason); PE_halt_restart through PSCI */
  extern void sm8750_restart_begin(const char *who, int wait);
  extern int sm8750_restart_started(void);
 diff --git a/osfmk/arm64/erhai_panic_record.h b/osfmk/arm64/erhai_panic_record.h
@@ -672,7 +672,7 @@ index 0000000..317cba5
 +
 +#endif /* ERHAI_RESET_CAUSE_H */
 diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
-index ade690f..138e6d0 100644
+index 2abd564..23182c0 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
 @@ -1418,6 +1418,269 @@ sm8750_sdam_update8_now(uint16_t ppid, uint8_t reg, uint8_t mask, uint8_t val)
@@ -946,11 +946,11 @@ index ade690f..138e6d0 100644
  sm8750_set_restart_reason(uint8_t reason, const char *who)
  {
 diff --git a/osfmk/arm64/sm8750_pm.h b/osfmk/arm64/sm8750_pm.h
-index ba20fd0..6462256 100644
+index 946b024..c1805b9 100644
 --- a/osfmk/arm64/sm8750_pm.h
 +++ b/osfmk/arm64/sm8750_pm.h
 @@ -22,3 +22,16 @@ void sm8750_reboot_begin(int halt, int panic);
- /* k27 0069: erhai-psci-halt, PE_halt_restart through PSCI; machdep.erhai_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
+ /* erhai-psci-halt, PE_halt_restart through PSCI; machdep.erhai_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
  int erhai_psci_halt_get(void);
  int erhai_psci_halt_set(int on);
 +/* The bits of MASK only, the others kept, for a byte two users share. */

@@ -11,7 +11,7 @@ watchdog and at the end, so a reset in the middle of a sleep leaves how far it
 got.
 
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index 5ac4cda..8e2a64a 100644
+index 682b8e8..9d1aa35 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -65,8 +65,26 @@
@@ -41,7 +41,7 @@ index 5ac4cda..8e2a64a 100644
  extern kern_return_t armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *),
      void *context, uint32_t *readback, uint64_t *router);
  extern kern_return_t armcpu_spi_set_enabled(uint32_t intid, bool enabled);
-@@ -2033,6 +2051,80 @@ sm8750_handle_spmi_irq(void)
+@@ -2051,6 +2069,80 @@ sm8750_handle_spmi_irq(void)
  	return SM8750_WAKE_IRQ;
  }
  
@@ -123,11 +123,11 @@ index 5ac4cda..8e2a64a 100644
  sm8750_rpmh_log(const char *when, uint32_t n)
  {
 diff --git a/osfmk/arm64/sm8750_pm.h b/osfmk/arm64/sm8750_pm.h
-index 67539e3..eab6793 100644
+index 973a0c2..f89cc41 100644
 --- a/osfmk/arm64/sm8750_pm.h
 +++ b/osfmk/arm64/sm8750_pm.h
-@@ -73,6 +73,9 @@ void sm8750_reboot_begin(int halt, int panic);
- /* k27 0069: erhai-psci-halt, PE_halt_restart through PSCI; machdep.erhai_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
+@@ -74,6 +74,9 @@ void sm8750_reboot_begin(int halt, int panic);
+ /* erhai-psci-halt, PE_halt_restart through PSCI; machdep.erhai_psci_halt (get 0/1; set 0 done, -1/-2/-3 refused). */
  int erhai_psci_halt_get(void);
  int erhai_psci_halt_set(int on);
 +/* Serialized SPMI EE0 PMIC SDAM read/write helpers (defined in machine_routines.c). */

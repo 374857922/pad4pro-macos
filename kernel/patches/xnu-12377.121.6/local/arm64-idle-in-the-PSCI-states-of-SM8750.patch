@@ -35,7 +35,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Origin: https://raw.githubusercontent.com/lenzhang/UniXNU-xiaomipad8pro/2438556c77c90c22c7b76e57eb8b40c44b35f1af/patches/k27/0061-k27-piano-cpuidle-N-the-idle-loop-s-WFI-becomes-a-PS.patch
 
 diff --git a/bsd/dev/arm64/sysctl.c b/bsd/dev/arm64/sysctl.c
-index ed598bf..16e9600 100644
+index 877e347..2265876 100644
 --- a/bsd/dev/arm64/sysctl.c
 +++ b/bsd/dev/arm64/sysctl.c
 @@ -112,6 +112,49 @@ SYSCTL_PROC(_machdep, OID_AUTO, wake_conttime,
@@ -43,7 +43,7 @@ index ed598bf..16e9600 100644
      "Continuous Time at the last wakeup");
  
 +#if defined(XNU_VM_GUEST)
-+/* piano (k27 0061): the PSCI CPU idle counters (UniXNU-piano docs/power.md) */
++/* the PSCI CPU idle counters (UniXNU-piano docs/power.md) */
 +extern size_t sm8750_cpuidle_format(char *buf, size_t len);
 +extern int sm8750_cpuidle_level(void);
 +extern int sm8750_cpuidle_set_level(int level);
@@ -85,7 +85,7 @@ index ed598bf..16e9600 100644
 +    0, 0, sysctl_sm8750_cpuidle_level, "I",
 +    "sm8750-cpuidle: the deepest level in force (0 WFI .. the boot argument's level)");
 +
- /* piano (k27 0063): the boot guard: armed or healthy, the restart reason, the watchdog (UniXNU-piano docs/boot-guard.md) */
+ /* the boot guard: armed or healthy, the restart reason, the watchdog (UniXNU-piano docs/boot-guard.md) */
  extern size_t erhai_boot_guard_format(char *buf, size_t len);
  
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
@@ -105,7 +105,7 @@ index 5362b32..6afd6e0 100644
  	int result = bsd_list_tests();
  	result = bsd_do_post();
 diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
-index 04ecbbc..4a51739 100644
+index 04ecbbc..820fb8d 100644
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
 @@ -49,6 +49,9 @@
@@ -123,7 +123,7 @@ index 04ecbbc..4a51739 100644
  			arm64_retention_wfi();
  #else
 +#if defined(XNU_VM_GUEST)
-+			/* piano (k27 0061): sm8750-cpuidle=N, a PSCI CPU_SUSPEND state when the next timer is far enough off */
++			/* sm8750-cpuidle=N, a PSCI CPU_SUSPEND state when the next timer is far enough off */
 +			if (sm8750_cpuidle_on) {
 +				sm8750_cpuidle_enter(cpu_data_ptr);
 +			} else
@@ -132,14 +132,14 @@ index 04ecbbc..4a51739 100644
  #endif
  			os_atomic_add(&virt_wfi_ticks, mach_absolute_time() - before, relaxed);
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index d872fcd..5453f9e 100644
+index 7a1b3e6..a134df3 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -1 +1,571 @@
 +/*
 + * Copyright (c) 2026 the UniXNU-piano authors. Modifications to XNU under the Apple Public Source License 2.0.
 + *
-+ * k27 0061: sm8750-cpuidle=N, the idle loop through PSCI CPU_SUSPEND.
++ * sm8750-cpuidle=N, the idle loop through PSCI CPU_SUSPEND.
 + *
 + * Why: under Gunyah (the hypervisor the HLOS runs under at EL1 on SM8750), the HLOS's WFI is trapped (HCR_EL2.TWI) and blocks
 + * the vCPU; the physical CPU then idles in Gunyah's idle thread, which executes a plain WFI (clock gating) and calls the
@@ -191,7 +191,7 @@ index d872fcd..5453f9e 100644
 +#include <string.h>
 +#include <arm64/sm8750_pm.h>
 +#include <arm64/sm8750_pm_policy.h>
-+#include <arm64/sm8750_s2idle_policy.h>   /* k27 0064 */
++#include <arm64/sm8750_s2idle_policy.h>
 +#include <arm64/sm8750_pm_blockers.h>
 +#include <console/serial_protos.h>
 +#include <arm64/sm8750_rpmh.h>
@@ -232,7 +232,7 @@ index d872fcd..5453f9e 100644
 +	return x0;
 +}
 +
-+/* The architected counter (19.2 MHz): what the idle statistics count in, unaffected by the timebase scaling and by k27 0062's
++/* The architected counter (19.2 MHz): what the idle statistics count in, unaffected by the timebase scaling and by the
 + * move of mach_absolute_time() across a suspend. */
 +static inline uint64_t
 +sm8750_counter(void)
@@ -673,7 +673,7 @@ index d872fcd..5453f9e 100644
 +}
 +STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
 +
- /* ---- the Gunyah watchdog across the suspend: a holder of k27 0063's owner (machine_routines.c sm8750_watchdog_*) ---- */
+ /* ---- the Gunyah watchdog across the suspend: a holder of it (machine_routines.c sm8750_watchdog_*) ---- */
 +
 +#else /* !defined(XNU_VM_GUEST) */
 +
@@ -708,13 +708,14 @@ index d872fcd..5453f9e 100644
 +
 +#endif /* defined(XNU_VM_GUEST) */
 diff --git a/osfmk/arm64/sm8750_pm.h b/osfmk/arm64/sm8750_pm.h
-index 6462256..e5d65c2 100644
+index c1805b9..f763f78 100644
 --- a/osfmk/arm64/sm8750_pm.h
 +++ b/osfmk/arm64/sm8750_pm.h
-@@ -1,3 +1,35 @@
+@@ -1,3 +1,36 @@
 +/*
-+ * k27 0061, 0062: CPU idle through PSCI CPU_SUSPEND (sm8750-cpuidle), and system sleep as suspend-to-idle (sm8750-sleep), native on
-+ * SM8750 (EL1 under Gunyah). k27 0063 adds the watchdog's owner and the boot guard (machine_routines.c).
++ * CPU idle through PSCI CPU_SUSPEND (sm8750-cpuidle), and system sleep as suspend-to-idle (sm8750-sleep), native on
++ * SM8750 (EL1 under Gunyah). The watchdog's owner and the boot guard are in
++ * machine_routines.c.
 + */
 +#ifndef _ARM64_SM8750_PM_H_
 +#define _ARM64_SM8750_PM_H_
@@ -745,9 +746,9 @@ index 6462256..e5d65c2 100644
 +void sm8750_cpuidle_latency_release(int handle);
 +
  /*
-  * k27 0063: the Gunyah watchdog's one owner (machine_routines.c). WHO is a SM8750_WDT_* of sm8750_guard_policy.h; the first holder
+  * The Gunyah watchdog's one owner (machine_routines.c). WHO is a SM8750_WDT_* of sm8750_guard_policy.h; the first holder
   * enables it (bite 32 s after the last ping), the last one out disables it. hold returns whether it is enabled; ping is a
-@@ -35,3 +67,6 @@ void erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *ar
+@@ -35,3 +68,6 @@ void erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *ar
  size_t erhai_panic_record_format(char *buf, size_t len);
  size_t erhai_panic_area_format(char *buf, size_t len);
  const char *erhai_panic_console(uint32_t *len);
@@ -756,12 +757,12 @@ index 6462256..e5d65c2 100644
 +#endif /* _ARM64_SM8750_PM_H_ */
 diff --git a/osfmk/arm64/sm8750_pm_policy.h b/osfmk/arm64/sm8750_pm_policy.h
 new file mode 100644
-index 0000000..2eca4b8
+index 0000000..d1fcf77
 --- /dev/null
 +++ b/osfmk/arm64/sm8750_pm_policy.h
 @@ -0,0 +1,106 @@
 +/*
-+ * k27 0061, 0062: the decisions of osfmk/arm64/sm8750_pm.c that touch no hardware, as plain inline C so that they are host-tested.
++ * The decisions of osfmk/arm64/sm8750_pm.c that touch no hardware, as plain inline C so that they are host-tested.
 + * No kernel headers.
 + */
 +#ifndef SM8750_PM_POLICY_H

@@ -18,7 +18,7 @@ Co-Authored-By: Gemini 4 Neon <noreply@google.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
-index d95796c..cf31609 100644
+index d95796c..130ddd0 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
 @@ -961,6 +961,334 @@ ml_read_psci_conduit(void)
@@ -26,14 +26,14 @@ index d95796c..cf31609 100644
  #endif /* defined(XNU_VM_GUEST) */
  
 +/*
-+ * k27 0057: erhai-reset-to=bootloader. ABL boots the installed OS after a reset unless the PMIC restart reason says
++ * erhai-reset-to=bootloader. ABL boots the installed OS after a reset unless the PMIC restart reason says
 + * otherwise; that reason is byte 0x48 of the SID 0 SDAM peripheral (PPID 0x071), bits 1-7 (2 = bootloader), bit 0 kept.
 + * It is written once at EARLY_BOOT through the SPMI PMIC arbiter (v7 on SM8750: version/count at 0x0C400000, APID map at
 + * +0x2000 with the PPID in bits 19:8, owner table at 0x0C42D000 with the APPS EE = 0, observer channels at 0x0C440000 +
 + * 0x20 * APID for reads, read/write channels at 0x0C500000 + 0x1000 * APID; command = opcode << 27 | offset << 4 | (n - 1),
 + * status bit 0 done, bits 1-3 error). So every later reset of this boot (the timed one, a panic restart, a watchdog bite)
 + * lands in ABL fastboot, where the next RAM image is waiting. Written for XNU from those register facts (the behaviour of
-+ * Linux's spmi-pmic-arb and of sm8750-uefi's selector, read as the specification only). k27 0063's boot guard writes the same
++ * Linux's spmi-pmic-arb and of sm8750-uefi's selector, read as the specification only). The boot guard writes the same
 + * byte: bootloader at EARLY_BOOT, normal again once the boot is healthy; WHO names the writer in the line, and the read-back
 + * must say REASON.
 + */

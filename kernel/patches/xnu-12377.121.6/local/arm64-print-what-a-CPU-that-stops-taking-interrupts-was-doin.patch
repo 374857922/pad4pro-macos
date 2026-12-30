@@ -50,7 +50,7 @@ index d8f1b19..10d50f8 100644
  	entropy_collect();
  
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index 85d01df..ae4ac2c 100644
+index b8d0928..a1d65d7 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -65,6 +65,8 @@
@@ -80,7 +80,7 @@ index 85d01df..ae4ac2c 100644
   * keeps the CPU's context, so there is no entry point to come back through (as Linux's psci_cpu_suspend_enter).
 @@ -1278,6 +1289,131 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
  
- /* ---- the Gunyah watchdog across the suspend: a holder of k27 0063's owner (machine_routines.c sm8750_watchdog_*) ---- */
+ /* ---- the Gunyah watchdog across the suspend: a holder of it (machine_routines.c sm8750_watchdog_*) ---- */
  
 +/* ---- what a CPU that stopped answering was doing, from memory alone ---- */
 +
@@ -223,10 +223,10 @@ index 85d01df..ae4ac2c 100644
  sm8750_cpuidle_format(char *buf, size_t len)
  {
 diff --git a/osfmk/arm64/sm8750_pm.h b/osfmk/arm64/sm8750_pm.h
-index e5d65c2..67539e3 100644
+index f763f78..973a0c2 100644
 --- a/osfmk/arm64/sm8750_pm.h
 +++ b/osfmk/arm64/sm8750_pm.h
-@@ -18,6 +18,25 @@
+@@ -19,6 +19,25 @@
  extern bool sm8750_cpuidle_on;
  void sm8750_cpuidle_enter(cpu_data_t *cdp);
  
@@ -252,7 +252,7 @@ index e5d65c2..67539e3 100644
  __BEGIN_DECLS
  /* machdep.sm8750_cpuidle (string) and machdep.sm8750_cpuidle_level (int, read-write up to the boot argument's level) */
  size_t sm8750_cpuidle_format(char *buf, size_t len);
-@@ -67,6 +86,11 @@ void erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *ar
+@@ -68,6 +87,11 @@ void erhai_panic_record_write(unsigned long caller, const char *fmt, va_list *ar
  size_t erhai_panic_record_format(char *buf, size_t len);
  size_t erhai_panic_area_format(char *buf, size_t len);
  const char *erhai_panic_console(uint32_t *len);

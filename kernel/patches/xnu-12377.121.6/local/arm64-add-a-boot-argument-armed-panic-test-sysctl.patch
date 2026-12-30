@@ -14,7 +14,7 @@ boot argument the write is refused.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/bsd/dev/arm64/sysctl.c b/bsd/dev/arm64/sysctl.c
-index d009d42..ed598bf 100644
+index 3242b05..877e347 100644
 --- a/bsd/dev/arm64/sysctl.c
 +++ b/bsd/dev/arm64/sysctl.c
 @@ -16,6 +16,7 @@
@@ -59,6 +59,6 @@ index d009d42..ed598bf 100644
 +    0, 0, sysctl_erhai_panic_test, "I",
 +    "piano: 1 when erhai-panic-test=1 armed it; writing 1 then panics the kernel");
 +
- /* piano (k27 0069): a restart has begun (the boot guard no longer writes the restart reason); PE_halt_restart through PSCI */
+ /* a restart has begun (the boot guard no longer writes the restart reason); PE_halt_restart through PSCI */
  extern void sm8750_restart_begin(const char *who, int wait);
  extern int sm8750_restart_started(void);

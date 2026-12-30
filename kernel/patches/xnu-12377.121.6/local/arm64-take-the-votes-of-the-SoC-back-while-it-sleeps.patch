@@ -32,7 +32,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/osfmk/arm64/sm8750_pm.c b/osfmk/arm64/sm8750_pm.c
-index 3d087bb..85d01df 100644
+index 433276a..b8d0928 100644
 --- a/osfmk/arm64/sm8750_pm.c
 +++ b/osfmk/arm64/sm8750_pm.c
 @@ -62,6 +62,9 @@
@@ -204,7 +204,7 @@ index 3d087bb..85d01df 100644
  {
 @@ -1139,6 +1278,49 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sm8750_cpuidle_init);
  
- /* ---- the Gunyah watchdog across the suspend: a holder of k27 0063's owner (machine_routines.c sm8750_watchdog_*) ---- */
+ /* ---- the Gunyah watchdog across the suspend: a holder of it (machine_routines.c sm8750_watchdog_*) ---- */
  
 +static void
 +sm8750_rpmh_log(const char *when, uint32_t n)

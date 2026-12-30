@@ -18,15 +18,14 @@ a boot argument sees it, and a console line says what was appended.
 kern.bootargs keeps its 1024-byte answer, cut after its last whole argument,
 because programs read it into fixed buffers. kern.erhai_bootargs gives the whole
 line. static_if_init() runs before the device tree is there, so static-if keys
-stay on the line. pexpert/arm/erhai_bootargs_policy.h has the string handling
-and is tested on the host.
+stay on the line. pexpert/arm/erhai_bootargs_policy.h has the string handling.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Origin: https://raw.githubusercontent.com/lenzhang/UniXNU-xiaomipad8pro/2438556c77c90c22c7b76e57eb8b40c44b35f1af/patches/k27/0066-k27-piano-boot-args-the-ADT-s-tail-appended-to-the-boot-args.patch
 Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb
 
 diff --git a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
-index 94a949b..54fcc9a 100644
+index 94a949b..1acad1d 100644
 --- a/bsd/kern/kern_sysctl.c
 +++ b/bsd/kern/kern_sysctl.c
 @@ -2360,7 +2360,13 @@ sysctl_sysctl_bootargs
@@ -34,7 +33,7 @@ index 94a949b..54fcc9a 100644
  	char buf[BOOT_LINE_LENGTH];
  
 +#if defined(__arm64__)
-+	/* k27 0066: the boot-args with the ADT's tail can be longer than this answer: cut after the last whole argument */
++	/* the boot-args with the ADT's tail can be longer than this answer: cut after the last whole argument */
 +	extern size_t PE_boot_args_clip(char *buf, size_t size);
 +	PE_boot_args_clip(buf, sizeof(buf));
 +#else
@@ -48,7 +47,7 @@ index 94a949b..54fcc9a 100644
      sysctl_sysctl_bootargs, "A", "bootargs");
  
 +#if defined(__arm64__)
-+/* k27 0076: the whole merged boot-args (DarwinBoot's line plus the ADT's tail, 0066) for our own readers. kern.bootargs above
++/* the whole merged boot-args (DarwinBoot's line plus the ADT's tail) for our own readers. kern.bootargs above
 + * keeps its 1024-byte whole-argument answer for the fixed-size readers. No kernel-stack copy: sysctl_io_string() reads
 + * PE_boot_args() itself; a size-only query reports the real strlen+1, a shorter buffer gets ENOMEM, never a silent prefix.
 + */
@@ -62,14 +61,14 @@ index 94a949b..54fcc9a 100644
 +SYSCTL_PROC(_kern, OID_AUTO, erhai_bootargs,
 +    CTLFLAG_LOCKED | CTLFLAG_RD | CTLFLAG_KERN | CTLTYPE_STRING,
 +    NULL, 0,
-+    sysctl_erhai_bootargs, "A", "Piano merged boot arguments (0066 ADT tail)");
++    sysctl_erhai_bootargs, "A", "the boot arguments with the device tree's");
 +#endif
 +
  STATIC int
  sysctl_kernelcacheuuid(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
  {
 diff --git a/osfmk/kern/kern_stackshot.c b/osfmk/kern/kern_stackshot.c
-index fd92243..9f59b14 100644
+index fd92243..abdcd60 100644
 --- a/osfmk/kern/kern_stackshot.c
 +++ b/osfmk/kern/kern_stackshot.c
 @@ -5433,8 +5433,15 @@ kdp_stackshot_kcdata_format(void)
@@ -77,7 +76,7 @@ index fd92243..9f59b14 100644
  
  
 +#if defined(__arm64__)
-+		/* k27 0066: DarwinBoot's line (always under BOOT_LINE_LENGTH), not the one with the ADT's tail */
++		/* DarwinBoot's line (always under BOOT_LINE_LENGTH), not the one with the ADT's tail */
 +		extern char *PE_boot_args_bootloader(void);
 +		length_to_copy =  MIN((uint32_t)(strlen(PE_boot_args_bootloader()) + 1), BOOT_LINE_LENGTH);
 +		kcd_exit_on_error(kcdata_push_data(stackshot_kcdata_p, STACKSHOT_KCTYPE_BOOTARGS, length_to_copy, PE_boot_args_bootloader()));
@@ -90,15 +89,14 @@ index fd92243..9f59b14 100644
  	} else {
 diff --git a/pexpert/arm/erhai_bootargs_policy.h b/pexpert/arm/erhai_bootargs_policy.h
 new file mode 100644
-index 0000000..33c39e1
+index 0000000..d11e0cc
 --- /dev/null
 +++ b/pexpert/arm/erhai_bootargs_policy.h
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,155 @@
 +/*
 + * SPDX-License-Identifier: BSD-2-Clause-Patent
 + *
-+ * k27 0066's string handling (UniXNU-piano tooling/k27/sm8750-bootargs/erhai_bootargs_policy.h, host-tested by
-+ * tooling/k27/test-sm8750-bootargs.sh; the patch adds this file byte for byte as pexpert/arm/erhai_bootargs_policy.h).
++ * The string handling of pexpert/arm/pe_bootargs.c.
 + *
 + * DarwinBoot passes at most 1023 bytes of command line (boot_args.CommandLine, BOOT_LINE_LENGTH 1024). The rest of the arguments
 + * lives in the ADT: /chosen/erhai-boot-args, or /chosen/erhai-boot-args-NAME when the line says erhai-boot-args=NAME
@@ -251,7 +249,7 @@ index 0000000..33c39e1
 +
 +#endif /* SM8750_BOOTARGS_POLICY_H */
 diff --git a/pexpert/arm/pe_bootargs.c b/pexpert/arm/pe_bootargs.c
-index c6b87b0..8f8f832 100644
+index c6b87b0..c4c9e8f 100644
 --- a/pexpert/arm/pe_bootargs.c
 +++ b/pexpert/arm/pe_bootargs.c
 @@ -3,10 +3,135 @@
@@ -267,7 +265,7 @@ index c6b87b0..8f8f832 100644
 +void PE_boot_args_report(void);
 +
 +/*
-+ * k27 0066: the boot-args beyond DarwinBoot's 1023 bytes. PE_boot_args_extend() (PE_init_platform, right after the device tree is
++ * The boot-args beyond DarwinBoot's 1023 bytes. PE_boot_args_extend() (PE_init_platform, right after the device tree is
 + * set up, before any tunable or kext reads an argument) appends /chosen/erhai-boot-args (or /chosen/erhai-boot-args-NAME for the
 + * line's erhai-boot-args=NAME; erhai-boot-args=0: none) to a copy of the line; PE_boot_args() then returns the copy, so every
 + * PE_parse_boot_argn() sees both. Without the property (and without the selector) nothing changes. The copy lives next to
@@ -391,20 +389,20 @@ index c6b87b0..8f8f832 100644
 +	}
 +}
 diff --git a/pexpert/arm/pe_init.c b/pexpert/arm/pe_init.c
-index b7134a6..a39f71a 100644
+index b7134a6..955a5b0 100644
 --- a/pexpert/arm/pe_init.c
 +++ b/pexpert/arm/pe_init.c
 @@ -479,9 +479,15 @@ PE_init_platform(boolean_t vm_initialized, void *args)
  		 * can be used..
  		 */
  		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
-+		/* k27 0066: /chosen/erhai-boot-args appended to the boot-args before anything else reads them */
++		/* /chosen/erhai-boot-args appended to the boot-args before anything else reads them */
 +		extern void PE_boot_args_extend(void);
 +		PE_boot_args_extend();
  		pe_identify_machine(boot_args_ptr);
  	} else {
  		pe_arm_init_interrupts(args);
-+		/* k27 0066: its one console line */
++		/* its one console line */
 +		extern void PE_boot_args_report(void);
 +		PE_boot_args_report();
  	}

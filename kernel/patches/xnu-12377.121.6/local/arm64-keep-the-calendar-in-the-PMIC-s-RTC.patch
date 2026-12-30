@@ -20,7 +20,7 @@ Origin: https://raw.githubusercontent.com/lenzhang/UniXNU-xiaomipad8pro/2438556c
 Origin: https://github.com/lenzhang/UniXNU-xiaomipad8pro e6b67916
 
 diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
-index e59a467..98e1789 100644
+index 070b843..9b83230 100644
 --- a/iokit/Kernel/IOPlatformExpert.cpp
 +++ b/iokit/Kernel/IOPlatformExpert.cpp
 @@ -1412,6 +1412,12 @@ PESetGMTTimeOfDay(long secs)
@@ -28,7 +28,7 @@ index e59a467..98e1789 100644
  }
  
 +#if defined(__arm64__) && defined(XNU_VM_GUEST)
-+/* k27 0060 (piano): the PMIC RTC, with sm8750-rtc=1 (osfmk/arm64/machine_routines.c) */
++/* the PMIC RTC, with sm8750-rtc=1 (osfmk/arm64/machine_routines.c) */
 +extern "C" int sm8750_rtc_calendar(clock_sec_t *secs);
 +extern "C" int sm8750_rtc_set_calendar(clock_sec_t secs);
 +#endif
@@ -41,7 +41,7 @@ index e59a467..98e1789 100644
  		gIOPlatform->getUTCTimeOfDay(secs, &nsecs);
  	}
 +#if defined(__arm64__) && defined(XNU_VM_GUEST)
-+	/* k27 0060: ArmDTPlatform has no clock and answers 0; then the PMIC RTC, when sm8750-rtc=1 and it gives a date */
++	/* ArmDTPlatform has no clock and answers 0; then the PMIC RTC, when sm8750-rtc=1 and it gives a date */
 +	if (*secs == 0 && sm8750_rtc_calendar(secs) == 0) {
 +		nsecs = 0;
 +	}
@@ -61,25 +61,24 @@ index e59a467..98e1789 100644
  
  coprocessor_type_t
 diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
-index 2ae08a6..08afbca 100644
+index d436329..2abd564 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
-@@ -1972,6 +1972,215 @@ erhai_boot_guard_init(void)
+@@ -1925,6 +1925,214 @@ erhai_boot_guard_init(void)
  }
  STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, erhai_boot_guard_init);
  
 +/*
-+ * k27 0060: sm8750-rtc=1: the calendar starts from the PMIC RTC (UniXNU-piano docs/drivers/rtc.md). XNU sets the calendar once,
++ * sm8750-rtc=1: the calendar starts from the PMIC RTC. XNU sets the calendar once,
 + * in clock_initialize_calendar() at bsd_init, from PEGetUTCTimeOfDay(). The platform expert here (ArmDTPlatform, an
 + * IODTPlatformExpert) has no clock and answers 0, so the calendar starts at 1970 and only the OS image's settime.sh moves it,
 + * to droidvm-utc (when the boot image was built). PEGetUTCTimeOfDay now asks sm8750_rtc_calendar() when the platform answered
 + * 0: the RTC_RW counter of the PMK8550 (SID 0, PPID 0x061: EN_CTL +0x46 bit 7, the count at RDATA +0x48, 4 bytes LE), read
-+ * through EE 0's observer channel like 0057's reads, plus an offset: sm8750-rtc-offset=N when given (UTC - count, measured
++ * through EE 0's observer channel like the restart reason, plus an offset: sm8750-rtc-offset=N when given (UTC - count, measured
 + * once against a reference clock), else the 4-byte LE cell at 0x72 of the SID 0 SDAM (PPID 0x071), where Linux's
 + * rtc-pm8xxx keeps it in Ubuntu's DT (nvmem cell "offset"; the driver read as the specification only). A stopped counter,
 + * a failed read or a sum outside [2026, 2100) leaves the answer at 0, and settime.sh then still sets droidvm-utc. The counter
-+ * is never written; PESetUTCTimeOfDay writes the offset cell (sm8750_rtc_set_calendar below). The arithmetic is sm8750_rtc.h
-+ * (UniXNU-piano package/Sm8750Power/PmicRtc.h, host-tested there).
++ * is never written; PESetUTCTimeOfDay writes the offset cell (sm8750_rtc_set_calendar below). The arithmetic is sm8750_rtc.h.
 + */
 +#include "sm8750_rtc.h"
 +
@@ -282,19 +281,19 @@ index 2ae08a6..08afbca 100644
  halt_all_cpus(boolean_t reboot)
 diff --git a/osfmk/arm64/sm8750_rtc.h b/osfmk/arm64/sm8750_rtc.h
 new file mode 100644
-index 0000000..c0f7d72
+index 0000000..91c2bf8
 --- /dev/null
 +++ b/osfmk/arm64/sm8750_rtc.h
 @@ -0,0 +1,89 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
-+// piano's PMIC RTC (docs/drivers/rtc.md): the counter, its offset and the date, shared by Sm8750Power's readout and the k27 kernel's
-+// calendar (patches/k27/0060 adds this file, unchanged, as osfmk/arm64/sm8750_rtc.h). Plain C, no allocation, no I/O of its own.
++// The PMIC RTC: the counter, its offset and the date, shared by Sm8750Power's readout and the kernel's
++// calendar. Plain C, no allocation, no I/O of its own.
 +//
 +// The RTC of the PMK8550 PMIC (SID 0, DT pmic@0 rtc@6100, "qcom,pmk8350-rtc") is a seconds counter that runs on the battery. It is
 +// read only here: the boot DT has no allow-set-time, the counter is never written, and the calendar is the counter plus an offset
 +// kept elsewhere (Ubuntu's DT: the 4-byte "offset" cell at 0x72 of the SDAM at 0x7100; Android: persist/time/ats_2).
 +//   RTC_RW (PPID 0x061)  +0x46 EN_CTL, bit 7 = the counter runs; +0x48..+0x4b RDATA, the count, little endian
-+//   SDAM   (PPID 0x071)  +0x72..+0x75 the offset (UTC - count), little endian (+0x48 is the restart reason of k27 0057)
++//   SDAM   (PPID 0x071)  +0x72..+0x75 the offset (UTC - count), little endian (+0x48 is the restart reason)
 +// The count is read as Linux's rtc-pm8xxx does (specification only): the four bytes, then the low byte again; a low byte smaller
 +// than the first one means a carry may have torn the sample. Validate every attempt before publishing the count.
 +#ifndef SM8750_PMIC_RTC_H
