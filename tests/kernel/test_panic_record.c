@@ -145,7 +145,7 @@ main(void)
 	const uintptr_t slide = 0x10000000;
 	uintptr_t pcs[40];
 	for (unsigned i = 0; i < 40; i++) {
-		pcs[i] = 0xfffffff00a000000u + slide + i * 0x100u;
+		pcs[i] = 0xffffffe00a000000u + slide + i * 0x100u;
 	}
 	char line[ERHAI_PANIC_TEXT] = "lock owner mismatch";
 	size_t len = erhai_panic_trace(line, 19, pcs, 5, pcs[2], slide);

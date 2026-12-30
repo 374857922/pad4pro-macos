@@ -122,7 +122,7 @@ index ac280ca..3242b05 100644
  extern int sm8750_restart_started(void);
 diff --git a/osfmk/arm64/erhai_panic_record.h b/osfmk/arm64/erhai_panic_record.h
 new file mode 100644
-index 0000000..26d87a2
+index 0000000..13d4278
 --- /dev/null
 +++ b/osfmk/arm64/erhai_panic_record.h
 @@ -0,0 +1,262 @@
@@ -327,7 +327,7 @@ index 0000000..26d87a2
 +
 +/*
 + * TEXT (LEN bytes, in ERHAI_PANIC_TEXT) with the calls that led to the panic behind it: " <- 0c347ffc 0ae5f598 ...", each return
-+ * address's low 32 bits in the kernel file, where the others are 0xfffffff0. PCS: N of them, the newest first; up to CALLER they are
++ * address's low 32 bits in the kernel file, where the others are 0xffffffe0. PCS: N of them, the newest first; up to CALLER they are
 + * the panic's own and left out. A long text is cut for ERHAI_PANIC_TRACE of them. Returns the new length.
 + */
 +#define ERHAI_PANIC_TRACE       8u

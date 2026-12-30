@@ -1680,6 +1680,18 @@ cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize
 '''
 
 [[test]]
+name = "kernel-vm-layout"
+paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_arm_vm_layout.c"]
+run = '''
+python3 tests/kernel/series_file.py "$OUT/xnu" osfmk/arm64/arm_vm_layout.h osfmk/vm/vm_compressor_kva_policy.h
+link=$(sed -n 's/^+ARM64_LINK_ADDR *= *\(0x[0-9a-f]*\)$/\1/p' \
+  kernel/patches/xnu-12377.121.6/local/vm-link-the-kernel-at-the-bottom-of-its-address-space.patch)
+cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DLINK_ADDRESS="${link}ULL" \
+  -I"$OUT/xnu/osfmk/arm64" -I"$OUT/xnu/osfmk/vm" tests/kernel/test_arm_vm_layout.c -o "$OUT/t"
+"$OUT/t"
+'''
+
+[[test]]
 name = "kernel-vm-compressor-kva"
 paths = ["kernel/patches/xnu-12377.121.6/", "tests/kernel/series_file.py", "tests/kernel/test_vm_compressor_kva.c"]
 run = '''
