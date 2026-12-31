@@ -703,7 +703,7 @@ run = '''
 a=drivers/soc/gpu/Sm8750Gpu/adreno830
 mkdir -p "$OUT/host/IOKit"
 echo '#include "XnuMemoryFixture.h"' > "$OUT/host/IOKit/IOTypes.h"
-c++ -std=c++20 -O1 -Wall -Wextra -DGPU_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -I"$a" -I"$a/tests" -I"$a/platform/sm8750" -Idrivers/common/include -Idrivers/soc/gpu/Sm8750Gpu/board drivers/soc/gpu/Sm8750Gpu/board/tests/test_gpu_sysctl.cpp -o "$OUT/t"
+c++ -std=c++20 -O1 -Wall -Wextra -DGPU_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/host" -I"$a" -I"$a/tests" -I"$a/platform/sm8750" -Idrivers/common/rpmh -Idrivers/common/include -Idrivers/soc/gpu/Sm8750Gpu/board drivers/soc/gpu/Sm8750Gpu/board/tests/test_gpu_sysctl.cpp -o "$OUT/t"
 "$OUT/t"
 '''
 
