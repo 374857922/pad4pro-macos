@@ -784,10 +784,23 @@ def assemble_beside(device, place, layout, recipe, downloads, progress=None, *, 
     return dict(esp=esp, files=files, version=record, stats=stats, layout=made)
 
 
+def update_files():
+    """What update() downloads: the kernel collection's member, and the archives' names."""
+    return apple_members(_build()['PIN']['desktop_collection']['build'])[1]['KernelCache'], \
+        list(runpy.run_path(str(SUPPORT / 'prebuilt.py'))['ARCHIVE_NAMES'].values())
+
+
 def update_bytes():
-    """What update() downloads."""
-    _, members = apple_members(_build()['PIN']['desktop_collection']['build'])
-    return PREBUILT_BYTES + members['KernelCache']['compressed']
+    return PREBUILT_BYTES + update_files()[0]['compressed']
+
+
+def update_held(downloads, sums=SUMS):
+    """Whether DOWNLOADS holds all that update() downloads."""
+    member, archives = update_files()
+    if not _have(Path(downloads) / member['file'], member['bytes'], member['sha256']):
+        return False
+    want = parse_sha256sums(Path(sums).read_text())
+    return all(_have(Path(downloads) / 'prebuilt' / name, None, want.get(name)) for name in archives)
 
 
 def update(esp, layout, downloads, progress=None, *, product, out=None, model=None, prebuilt_source=None, sums=SUMS,

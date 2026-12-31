@@ -27,7 +27,7 @@
 {"screen":"done","mode":"resize","reboot_in":10,"reserved":[],"note":null}
 {"screen":"confirm","mode":"update-installer","erase":[],"keep":["android_data","android_system","linux_data","macos_data"],"sizes":[],"minutes":1,"reserved":[],"change":null,"target_version":"0.15.0","relays":["gh-proxy.com","ghproxy.net","gh-proxy.org"]}
 {"screen":"progress","battery":100,"charging":true,"mode":"update-installer","percent":40,"eta_s":20,"steps":[{"id":"check","state":"done"},{"id":"download","state":"active","done_bytes":40000000,"total_bytes":100663296,"rate_bps":5000000}]}
-{"screen":"done","mode":"update-installer","reboot_in":0,"reserved":[],"note":null}
+{"screen":"done","mode":"update-installer","reboot_in":10,"reserved":[],"note":null}
 {"screen":"error","step":"download","detail":"HTTP 404 while fetching the kernelcache member of UniversalMac_27.3_26C62_Restore.ipsw","log":"EFI/erhai-installer/install.log"}
 {"screen":"error","step":"partition","detail":"sgdisk: the partition table could not be read","log":null}
 {"screen":"host_busy"}

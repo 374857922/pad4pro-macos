@@ -110,9 +110,9 @@ def main():
         {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'tap': '正在重启…'}, {'wait': 2500},
         {'screen': 'done', 'reboot_in': 2}, {'wait': 1500}, {'tap': '1 秒后自动重启'}, {'wait': 1000}, {'tap': '正在重启…'},
         *(step for m, versions in zip(changes, ['27.3 (26C62) → 27.3.1 (26C91)', '27.3.1 (26C91)'])
-          for step in (m, {'tap': f'macOS {versions}，需要两段各 24 GiB 的空闲空间'})),
+          for step in (m, {'tap': f'macOS {versions}，需要两段各 24 GiB 的空闲空间'})), {'tap': '更新后不能退回现在的版本。'},
         *restore,
-        *(step for m, label in zip(environment, ('更新安装环境到 0.15.0', '正在更新', '安装环境已更新'))
+        *(step for m, label in zip(environment, ('更新到 0.15.0', '正在更新', '重启后自动接着更新。'))
           for step in (m, {'tap': label})), {'tap': '重启'},
         errors[0], {'tap': '重试'}, errors[1], {'tap': '关机'}, {'tap': '正在关机…'},
         first['charging'], {'tap': '76%'}, {'tap': '正在充电  ·  Charging'}, {'tap': '按电源键开机  ·  Press the power button to start'},

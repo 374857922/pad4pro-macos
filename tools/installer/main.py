@@ -128,11 +128,12 @@ SCAN = 'EFI/DARWIN/scan'
 # What an update on the tablet takes BOOT.BIN's trust from instead of the system disk: it goes with the system on the disk.
 SCAN_FILES = dict(scan_inventory='root-inventory.json', scan_trust='apple.trustcache', scan_region='recipe.toml',
                   scan_disk='disk.json')
-# The ESP files an update replaces, in the order they take their names: role, path, the name the one before keeps. The scan's
-# disk.json is the last: it says which system the others go with (staged_files).
-ESP_FILES = (('payload', 'EFI/DARWIN/BOOT.BIN', 'EFI/DARWIN/BOOT.PREV.BIN'), ('version', 'EFI/DARWIN/VERSION', None),
-             ('uni_xnu_efi', 'EFI/UniXNU/UniXNU.efi', 'EFI/UniXNU/UniXNU.prev.efi'),
+# The ESP files an update replaces, in the order they take their names: role, path, the name the one before keeps. VERSION is the
+# last an update that keeps macOS has: once it is in place, that update counts as done. The scan's disk.json is the last of all: it
+# says which system the others go with (staged_files).
+ESP_FILES = (('uni_xnu_efi', 'EFI/UniXNU/UniXNU.efi', 'EFI/UniXNU/UniXNU.prev.efi'),
              ('ext4_dxe', 'EFI/UniXNU/Ext4Dxe.efi', None),
+             ('payload', 'EFI/DARWIN/BOOT.BIN', 'EFI/DARWIN/BOOT.PREV.BIN'), ('version', 'EFI/DARWIN/VERSION', None),
              *((role, f'{SCAN}/{name}', None) for role, name in SCAN_FILES.items()))
 # An update that replaced the system and then could not write boot_a keeps the ESP files that go with the new system.
 REPLACED_ROLLBACK = ('was restored; the system was replaced, so the ESP keeps this bundle\'s BOOT.BIN, which goes with it. To go '
@@ -1003,6 +1004,10 @@ class Installer:
         except ValueError:
             return None
 
+    def boot_bin_failed(self):
+        """Whether BOOT.BIN failed twice and has not reached the desktop since: `boot_bin` in boot/guard/boot_guard.h."""
+        return (self.boot_guard() or (0, 0, 0, 0))[1] >= 2
+
     def verify_boot_target(self, table, boot_target):
         """Try the hooked boot_a image before it is flashed."""
         esp = CFG['disk'] + str(table.part('macos_esp').number)
@@ -1312,6 +1317,7 @@ class Installer:
             self.install_files([(pack, sensors.PACK)], esp_device)
         if changed:
             self.stage_files([(self.file(role), rel) for role, rel, _ in changed], esp_device)
+        trial = boot_target is not None and not self.write_boot_first(boot_target, backup)
         if new_system:
             self.write_system(new_system)
         if changed:
@@ -1320,12 +1326,12 @@ class Installer:
             # At once: with the new BOOT.BIN in place, the count of the old one would start BOOT.PREV.BIN.
             self.channel.run('installer-device clear-guard')
 
-        # The tool reads the store anew, as the system written above marked its pages there. Before boot_a: a failure here must not
-        # come between writing boot_a and marking it.
+        # The tool reads the store anew, as the system written above marked its pages there. Before the trial boot: fastboot clears
+        # boot_a's mark as it writes it, and a failure here must not come between that and marking it anew.
         if isc_missing:
             print(self.channel.run(f'python3 {isc_volumes.TOOL}'), flush=True)
 
-        if boot_target is not None:
+        if trial:
             # The saved VERSION names the system the saved BOOT.BIN is for.
             old = backup / 'VERSION'
             replaced = replace or (old.is_file() and version_fields(old.read_text()).get('root_code_sha256') !=
@@ -1342,6 +1348,11 @@ class Installer:
               ('. The Data volume was not written.' if boot_target is not None
                else '. boot_a and the Data volume were not written.'))
         self.fb.run('reboot')
+
+    def write_boot_first(self, boot_target, backup):
+        """Write BOOT_TARGET, boot_a re-hooked for an update, before the update changes what starts. False: not from a computer, whose
+        trial boot takes the new ESP files."""
+        return False
 
     def update_boot(self, boot_target, backup, backed_up, replaced, esp_device):
         """Put the re-hooked BOOT_TARGET in boot_a once a trial boot has shown it reaches the desktop; otherwise put back

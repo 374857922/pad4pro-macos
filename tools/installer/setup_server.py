@@ -7,6 +7,7 @@ every request of the session."""
 import contextlib
 import io
 import json
+import operator
 import os
 from pathlib import Path
 import re
@@ -20,7 +21,7 @@ import urllib.parse
 import urllib.request
 
 import tablet
-from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, LEAST_GIB, give_to_macos, plan, shares
+from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, LEAST_GIB, give_to_macos, need, plan, shares
 import seed_settings  # in image/, which main puts on the path
 
 RELEASE = Path('/opt/erhai/release.json')
@@ -161,7 +162,7 @@ class Progress:
 
 class Server(tablet.Events):
     def __init__(self, send, installer=tablet.TabletInstaller, net='erhai-net', release=None, reboot=None,
-                 installer_options=None, mark=None, latest_release=None):
+                 installer_options=None, mark=None, latest_release=None, confirmed=False):
         self.send_line = send
         self.make = installer
         self.options = installer_options or {}
@@ -178,6 +179,7 @@ class Server(tablet.Events):
         self.change = None   # what an update does to macOS (TabletInstaller.new_macos)
         self.checking = None   # the thread of the release check the welcome screen waits for
         self.target_release = None
+        self.confirmed = confirmed   # the user confirmed an update before this start, and has chosen nothing else since
         self.region = 'zh_CN'
         self.account = {}
         self.source, self.allow_relays = 'auto', False   # where GitHub's files come from, as the confirmation has it
@@ -234,6 +236,7 @@ class Server(tablet.Events):
     # The tablet.
 
     def start(self):
+        confirmation = None
         with contextlib.redirect_stdout(self.log):
             try:
                 if self.probe:
@@ -246,8 +249,40 @@ class Server(tablet.Events):
                 self.stopped = self.esp.get('state') or {}
                 self.region = self.stopped.get('region', self.region)
                 self.send(self.welcome())
+                if self.confirmed:
+                    confirmation = self.carry_on()
             except Exception as error:
                 self.fail('check', error)
+        if confirmation:
+            self.begin(confirmation)   # not above: the transaction has its own way into the log
+
+    def carry_on(self):
+        """What the user confirmed before this start, to begin now, or None. The versions say how far the update is: a package newer
+        than what is installed brings its own environment first, and an environment newer than what is installed updates it. When
+        BOOT.BIN failed, what is installed is the version that failed, and a package of the same one is an update too."""
+        probe = self.probe
+        if probe.modes(self.esp)[0] != 'update':
+            return None
+        installed, own = map(tablet.parse_version, (self.esp['version'].get('version'), self.release['version']))
+        package = None
+        try:
+            found = probe.take_package()
+            need(tablet.parse_version(found['version']) >= own, f'version {found["version"]} is older than this environment')
+            package, self.allow_relays = found, found['relays']
+        except Exception as error:   # whatever is wrong with it, the update goes on as without one
+            self.report(f'No update package: {error}')
+        newer = operator.ge if package and probe.boot_bin_failed() else operator.gt
+        if installed and package and newer(tablet.parse_version(package['version']), installed) and \
+                package['environment'] != probe.own_env()[1]:
+            self.mode, self.target_release = 'update-installer', package
+        elif installed and newer(own, installed):
+            self.plan_update()
+        else:
+            return None
+        if not self.lacks_network():
+            return self.confirm()
+        self.send(self.wifi(networks=self.scan()))
+        return None
 
     def welcome(self, saved=False):
         probe = self.probe
@@ -415,8 +450,10 @@ class Server(tablet.Events):
         self.history[-1] = self.wifi()
         if self.mode == 'check-update':
             self.check_for_update()
-            return
-        self.send(self.confirm())
+        elif self.confirmed:
+            self.begin(self.confirm())
+        else:
+            self.send(self.confirm())
 
     def use_proxy(self, url):
         """Requests of this process and of the programs it starts go through URL, or straight out when it is None."""
@@ -530,6 +567,19 @@ class Server(tablet.Events):
 
     # The transaction.
 
+    def plan_update(self):
+        self.mode = 'update'
+        self.change = self.probe.new_macos()
+        self.layout = self.probe.installed_layout()
+
+    def begin(self, confirmation=None):
+        """Start the transaction. CONFIRMATION, of one confirmed before this start, is not shown: Back and Retry lead to it."""
+        if confirmation:
+            self.history.append(confirmation)
+        self.network_change.clear()
+        self.worker = threading.Thread(target=self.run, daemon=True)
+        self.worker.start()
+
     def run(self):
         self.progress = self.new_progress()
         self.show_progress()
@@ -564,7 +614,7 @@ class Server(tablet.Events):
             note = 'unmarked' if self.installer.boot_unmarked else None
         # The interface sends reboot when its countdown ends or the button is pressed; no countdown over a note to read.
         self.send(dict(screen='done', mode=self.mode,
-                       reboot_in=0 if (note or self.mode == 'update-installer') else REBOOT_SECONDS,
+                       reboot_in=0 if note else REBOOT_SECONDS,
                        reserved=self.reserved(self.installer.args.layout), note=note))
 
     def active_step(self):
@@ -608,6 +658,8 @@ class Server(tablet.Events):
         if self.yield_to_host():
             return
         self.checking = None   # any other action leaves the welcome screen, or asks anew
+        if screen == 'welcome':
+            self.confirmed = False
         if kind == 'default_system' and screen == 'welcome':
             boot = (self.current()['installed'] or {}).get('boot')
             target = action.get('value')
@@ -638,9 +690,8 @@ class Server(tablet.Events):
             if self.mode in ('install', 'reinstall-macos', 'resize'):
                 self.send(self.layouts())
             elif self.mode == 'update':
-                self.change = self.probe.new_macos()
-                self.layout = self.probe.installed_layout()
-                self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
+                self.plan_update()
+                self.send(self.wifi(networks=self.scan()) if self.lacks_network() else self.confirm())
             else:
                 self.send(self.confirm())
         elif kind == 'layout' and screen == 'layouts' and self.mode == 'resize':
@@ -672,9 +723,7 @@ class Server(tablet.Events):
             self.connect(action['ssid'], action.get('psk', ''), action.get('proxy', ''))
         elif kind == 'confirm' and screen == 'confirm':
             self.source, self.allow_relays = action.get('source', 'auto'), action.get('relays') is True
-            self.network_change.clear()
-            self.worker = threading.Thread(target=self.run, daemon=True)
-            self.worker.start()
+            self.begin()
         elif kind in ('back', 'retry'):
             self.back()
         elif kind in ('reboot', 'poweroff') and not self.stopping:
@@ -694,7 +743,7 @@ class Server(tablet.Events):
             if self.mode == 'update':
                 self.change = self.probe.new_macos()   # none is left once the new system was committed
                 self.esp = self.probe.read_esp()
-            if self.needs_network() and not self.online():
+            if self.lacks_network():
                 self.send(self.wifi(networks=self.scan()))
             else:
                 self.send(self.confirm())
@@ -703,8 +752,11 @@ class Server(tablet.Events):
             self.history.pop()
         self.resend()
 
-    def needs_network(self):
-        return self.mode != 'restore-android'
+    def lacks_network(self):
+        """Whether the transaction chosen has something to download, and nothing to do it with yet."""
+        if self.mode in ('restore-android', 'resize') or 'image' in (self.target_release or {}) or self.online():
+            return False
+        return self.mode != 'update' or bool(self.change) or not self.probe.update_held()
 
 
 def main():
@@ -715,7 +767,7 @@ def main():
         ui.stdin.write(line + '\n')
         ui.stdin.flush()
 
-    server = Server(send, release=release)
+    server = Server(send, release=release, confirmed='erhai.update' in Path('/proc/cmdline').read_text().split())
     server.start()
     threading.Thread(target=server.watch_host, daemon=True).start()
     for line in ui.stdout:

@@ -697,7 +697,7 @@ class MailboxReport(unittest.TestCase):
             seeded[0x70:0x72] = b'\xb1\xb4'
             nvmem_file.write_bytes(seeded)
 
-            for target, expected_pair in (('android', b'\x01\xfe'), ('macos', b'\x02\xfd'), ('menu', b'\x04\xfb'), ('update', b'\x06\xf9'),
+            for target, expected_pair in (('android', b'\x01\xfe'), ('macos', b'\x02\xfd'), ('update', b'\x06\xf9'),
                                           ('linux', b'\x03\xfc')):
                 res = run('set-next-boot', target)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -2795,38 +2795,28 @@ class Acceptance(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True, env=dict(os.environ, BOARD_DIR=str(self.treeless_board())))
             self.assertFalse((self.root / f'other-{layout}').exists())
 
-    def test_update_boot_rolls_back_on_oserror(self):
+    def test_a_failed_write_of_boot_a_on_the_tablet_puts_the_old_one_back(self):
         import errno
         if str(REPO / 'tools/installer') not in sys.path:
             sys.path.insert(0, str(REPO / 'tools/installer'))
         tablet = runpy.run_path(str(REPO / 'tools/installer/tablet.py'))
-        for replaced in (False, True):
-            with self.subTest(replaced=replaced):
-                calls = []
-                obj = object.__new__(tablet['TabletInstaller'])
-                obj.work = self.root / f'oserr-{int(replaced)}'
-                obj.work.mkdir(exist_ok=True)
-                backup = obj.work / 'backup'
-                backup.mkdir(exist_ok=True)
-                (backup / 'boot_a.img').write_bytes(b'old-boot')
+        calls = []
+        obj = object.__new__(tablet['TabletInstaller'])
+        obj.work = self.root / 'oserr'
+        backup = obj.work / 'backup'
+        backup.mkdir(parents=True)
+        (backup / 'boot_a.img').write_bytes(b'old-boot')
 
-                def fake_flash(partition, image):
-                    calls.append(('flash', partition, Path(image).read_bytes()))
-                    if len(calls) == 1:
-                        raise OSError(errno.EIO, 'simulated I/O error')
+        def fake_flash(partition, image):
+            calls.append((partition, Path(image).read_bytes()))
+            if len(calls) == 1:
+                raise OSError(errno.EIO, 'simulated I/O error')
 
-                obj.fb = type('Fb', (), {'flash': staticmethod(fake_flash)})()
-                obj.channel = types.SimpleNamespace(run=lambda command: None)
-                obj.install_files = lambda src, esp: calls.append(('esp', src, esp))
-                fake_hook = {'seal_boot_version': lambda target, old, avb, out: (out.write_bytes(b'new-boot'), out)[1]}
-                with patch.object(tablet['runpy'], 'run_path', return_value=fake_hook), \
-                        self.assertRaises(OSError):
-                    obj.update_boot(obj.work / 'target.img', backup, 'esp-backup', replaced, '/dev/esp')
-                expected = [('flash', 'boot_a', b'new-boot')]
-                if not replaced:
-                    expected.append(('esp', 'esp-backup', '/dev/esp'))
-                expected.append(('flash', 'boot_a', b'old-boot'))
-                self.assertEqual(calls, expected)
+        obj.fb = types.SimpleNamespace(flash=fake_flash)
+        fake_hook = {'seal_boot_version': lambda target, old, avb, out: (out.write_bytes(b'new-boot'), out)[1]}
+        with patch.object(tablet['runpy'], 'run_path', return_value=fake_hook), self.assertRaises(OSError):
+            obj.write_boot_first(obj.work / 'target.img', backup)
+        self.assertEqual(calls, [('boot_a', b'new-boot'), ('boot_a', b'old-boot')])
 
     def test_execute_switch(self):
         base = ['--serial', SERIAL, '--bundle', str(self.bundle), '--work', str(self.root / 'cli')]

@@ -4,6 +4,7 @@
 four transactions against the host route's writes, a stop after every write, and the interface protocol."""
 import base64
 import contextlib
+import copy
 from dataclasses import replace
 import io
 import json
@@ -14,6 +15,7 @@ import runpy
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -66,9 +68,9 @@ OWN_DIR = tablet.DIR + '/0.16.0-a1a1a1a1'
 
 
 def released_env(image):
-    """The environment in a release's IMAGE (b'installer-vX.Y.Z')."""
+    """The environment in a release's IMAGE (b'installer-vX.Y.Z', or an update package's with a header)."""
     return {name: image + b' ' + name.encode() for name in tablet.ENV[:3]} | dict(
-        cmdline=b'erhai.installer=1 erhai.initrd_sha256=' + host.sha(image).encode())
+        cmdline=image[64:576].split(b'\0')[0] or b'erhai.installer=1 erhai.initrd_sha256=' + host.sha(image).encode())
 
 
 class Stop(Exception):
@@ -261,8 +263,12 @@ class FakeShell(LocalSerial):
             return ''
         if words[0] == 'dmesg':
             return t.kernel_log
+        if words[0] == '[':   # || insmod
+            return ''
         if words[0] == 'mount':
-            store = self.esp_store(words[-2])
+            data = '/dev/loop-of-data' in words
+            assert not data or words[1:5] == ['-t', 'apfs', '-o', 'ro,vol=1'], words
+            store = self.root / 'data' if data else self.esp_store(words[-2])
             if not store.is_dir():
                 raise RuntimeError(f'mount: {words[-2]}: wrong fs type')
             point = self.root / words[-1].lstrip('/')
@@ -333,6 +339,35 @@ class FakeShell(LocalSerial):
         return self.path(name).read_bytes()
 
 
+@contextlib.contextmanager
+def power_cut(at):
+    """The power goes at the AT-th thing done to the ESP: a file half written, or a rename, a removal or a sync not done."""
+    left = [at]
+
+    def cutting(real, half=None):
+        def call(*args, **kwargs):
+            left[0] -= 1
+            if left[0] <= 0:
+                if half and not left[0]:
+                    half(*args)
+                raise Stop
+            return real(*args, **kwargs)
+        return call
+
+    def half(src, dst, length=0):
+        data = src.read()
+        dst.write(data[:len(data) // 2])
+    run = FakeShell.run
+
+    def shell(channel, command, *args, **kwargs):
+        return (cutting(run) if command == 'sync' else run)(channel, command, *args, **kwargs)
+    with mock.patch.object(shutil, 'copyfileobj', cutting(shutil.copyfileobj, half)), \
+            mock.patch.object(shutil, 'rmtree', cutting(shutil.rmtree)), \
+            mock.patch.object(Path, 'replace', cutting(Path.replace)), \
+            mock.patch.object(Path, 'unlink', cutting(Path.unlink)), mock.patch.object(FakeShell, 'run', shell):
+        yield left
+
+
 class FakeSystem:
     """system_disk.SystemUpdate over a Tablet's macos partition, whose block COMMIT names a System volume put there since the
     installation."""
@@ -401,7 +436,7 @@ class FakeAssembly:
         self.recipes = []
         self.network = True
 
-    def outputs(self, layout, version='test-new', macos=MACOS, system=SYSTEM, records=RECORDS):
+    def outputs(self, layout, version='0.16.0', macos=MACOS, system=SYSTEM, records=RECORDS):
         out = self.root / 'outputs'
         shutil.rmtree(out, ignore_errors=True)
         esp = out / 'esp'
@@ -455,7 +490,7 @@ class FakeAssembly:
         self.tablet.events.append(('assemble', 'beside'))
         progress('download', 1 << 20, 1 << 20)
         progress('assemble', 5, 8)
-        out, esp = self.outputs(layout, 'test-update', NEXT, NEXT_SYSTEM, NEXT_RECORDS)
+        out, esp = self.outputs(layout, '0.17.0', NEXT, NEXT_SYSTEM, NEXT_RECORDS)
         return dict(esp=esp, files=dict(stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img'), stats={},
                     layout=json.loads((esp / main.SCAN / 'disk.json').read_text()))
 
@@ -463,12 +498,15 @@ class FakeAssembly:
         assert (model, product) == ('opd2413', 'OnePlus Pad 2 Pro'), (model, product)
         progress('download', 1 << 20, 1 << 20)
         inventory = json.loads((esp / main.SCAN / 'root-inventory.json').read_text())['records']
-        out, tree = self.outputs(layout, 'test-update', MACOS if inventory == RECORDS else NEXT)
+        out, tree = self.outputs(layout, '0.17.0', MACOS if inventory == RECORDS else NEXT)
         files = dict(payload=tree / 'EFI/DARWIN/BOOT.BIN', version=tree / 'EFI/DARWIN/VERSION',
                      uni_xnu_efi=tree / 'EFI/UniXNU/UniXNU.efi', stage0=out / 'stage0.bin', uefi_esp=out / 'uefi-esp.img')
         if 'linux' in LAYOUT_SYSTEMS[layout]:
             files['ext4_dxe'] = tree / 'EFI/UniXNU/Ext4Dxe.efi'
         return dict(files=files)
+
+    def loop(self, *args, **kwargs):
+        raise OSError('no update package')
 
     def preflight(self):
         pass
@@ -796,6 +834,14 @@ class TabletFlows(unittest.TestCase):
         self.run_installer(self.installer(t, 'update', run=4))
         self.assertEqual(image.read_bytes(), b'installer Image')
 
+    def newer_uefi(self, t):
+        """The next version's UEFI differs, so an update writes boot_a again."""
+        shim = host.make_arm64_image(b'newshim', size=4096, image_size=4096, efi_stub=False)
+        dtb = HOOK['ensure_splash_dtb'](host.FDT_12, 0xFC800000, 0x2B00000)
+        uefi = HOOK['write_v2_boot'](shim, b'', dtb, b'', 0, (0xA8000000, 0, 0, 0))
+        self.assertNotEqual(uefi, self.fx.uefi_esp_bytes)
+        t.assembly.fixtures = types.SimpleNamespace(stage0_bytes=self.fx.stage0_bytes, uefi_esp_bytes=uefi)
+
     def cut_boot_write(self, app):
         """Run APP and cut the power when the last page of the new boot_a's payload and its AVB data are not yet written."""
         def cut(name, path):
@@ -818,12 +864,7 @@ class TabletFlows(unittest.TestCase):
                 if mode != 'install':
                     self.install(layout, t)
                     if mode != 'restore-android':
-                        # The next version's Stage 0 or UEFI differs, so boot_a is written again.
-                        shim = host.make_arm64_image(b'newshim', size=4096, image_size=4096, efi_stub=False)
-                        dtb = HOOK['ensure_splash_dtb'](host.FDT_12, 0xFC800000, 0x2B00000)
-                        t.assembly.fixtures = type('F', (), dict(
-                            stage0_bytes=self.fx.stage0_bytes,
-                            uefi_esp_bytes=HOOK['write_v2_boot'](shim, b'', dtb, b'', 0, (0xA8000000, 0, 0, 0))))
+                        self.newer_uefi(t)
                 self.cut_boot_write(self.installer(t, mode, layout if mode == 'install' else None, run=1))
                 with self.assertRaises(ValueError):
                     HOOK['inspect_hooked_boot'](self.boot_a(t))
@@ -1152,10 +1193,11 @@ class TabletFlows(unittest.TestCase):
         app = self.installer(t, 'update')
         self.run_installer(app)
         self.assertEqual([e for e in t.events if e[0] == 'isc'], [])   # no volume is missing
+        self.assertEqual(t.events[-1], ('next-boot', 'macos'))
         files = self.esp_files(t)
-        self.assertEqual(files['EFI/DARWIN/BOOT.BIN'], b'payload test-update')
-        self.assertEqual(files['EFI/DARWIN/BOOT.PREV.BIN'], b'payload test-new')
-        self.assertEqual(files['EFI/UniXNU/UniXNU.prev.efi'], b'unixnu test-new')
+        self.assertEqual(files['EFI/DARWIN/BOOT.BIN'], b'payload 0.17.0')
+        self.assertEqual(files['EFI/DARWIN/BOOT.PREV.BIN'], b'payload 0.16.0')
+        self.assertEqual(files['EFI/UniXNU/UniXNU.prev.efi'], b'unixnu 0.16.0')
         self.assertEqual(self.boot_a(t), boot)
         self.assertEqual([e for e in t.events if e[0] in ('flash', 'erase', 'assemble', 'format', 'table')], [])
         self.assertIn(('mark-boot', 'macos_esp'), t.events)
@@ -1221,7 +1263,7 @@ class TabletFlows(unittest.TestCase):
         t.events.clear()
         self.run_installer(self.installer(t, 'update'))
         files = self.esp_files(t)
-        self.assertEqual(files['EFI/DARWIN/BOOT.BIN'], b'payload test-update')
+        self.assertEqual(files['EFI/DARWIN/BOOT.BIN'], b'payload 0.17.0')
         for name in tablet.ENV:
             self.assertIn(f'{OWN_DIR}/{name}', files)
 
@@ -1266,6 +1308,7 @@ class TabletFlows(unittest.TestCase):
         """An installed tablet and the update of it to the next macOS, CUT off."""
         self.release(MACOS)
         t, _ = self.install('android-macos', self.tablet(name=name))
+        self.newer_uefi(t)
         self.release(NEXT)
         t.events.clear()
         t.cut = cut
@@ -1277,8 +1320,9 @@ class TabletFlows(unittest.TestCase):
     def test_an_update_to_another_macos_commits_it_with_its_files_staged(self):
         t = self.change_macos('changed')
         files = self.esp_files(t)
-        self.assertEqual([e for e in t.events if e[0] in ('assemble', 'system')],
-                         [('assemble', 'beside'), *(('system', step) for step in ('pages', 'bitmap', 'commit', 'copy'))])
+        self.assertEqual([e for e in t.events if e[0] in ('assemble', 'flash', 'system')],
+                         [('assemble', 'beside'), ('flash', 'boot_a'),
+                          *(('system', step) for step in ('pages', 'bitmap', 'commit', 'copy'))])
         self.assertIn('locale = "zh_CN"', t.assembly.recipes[-1])
         self.assertNotIn('password', t.assembly.recipes[-1])
         self.assertTrue(t.macos().read_bytes()[FakeSystem.COMMIT * BLOCK:].startswith(NEXT_SYSTEM.encode()))
@@ -1287,10 +1331,10 @@ class TabletFlows(unittest.TestCase):
         self.assertFalse([name for name in files if name.endswith('.NEW')])
         # As the system is committed every file that goes with it is staged, and what the old one starts with is in place.
         changed = [rel for _, rel, _ in main.ESP_FILES if rel in files and rel + '.NEW' in t.at_commit]
-        self.assertEqual(changed, ['EFI/DARWIN/BOOT.BIN', 'EFI/DARWIN/VERSION', 'EFI/UniXNU/UniXNU.efi',
+        self.assertEqual(changed, ['EFI/UniXNU/UniXNU.efi', 'EFI/DARWIN/BOOT.BIN', 'EFI/DARWIN/VERSION',
                                    main.SCAN + '/root-inventory.json', main.SCAN + '/disk.json'])
         self.assertEqual({rel: t.at_commit[rel + '.NEW'] for rel in changed}, {rel: files[rel] for rel in changed})
-        self.assertEqual(t.at_commit['EFI/DARWIN/BOOT.BIN'], b'payload test-new')
+        self.assertEqual(t.at_commit['EFI/DARWIN/BOOT.BIN'], b'payload 0.16.0')
         # The next update of the same macOS keeps it.
         t.events.clear()
         self.run_installer(self.installer(t, 'update', run=2))
@@ -1305,7 +1349,7 @@ class TabletFlows(unittest.TestCase):
                 t = self.change_macos(f'cut-{cut}', cut)
                 committed = cut not in ('pages', 'bitmap', 'commit')
                 if not committed:
-                    self.assertEqual(self.esp_files(t)['EFI/DARWIN/BOOT.BIN'], b'payload test-new')
+                    self.assertEqual(self.esp_files(t)['EFI/DARWIN/BOOT.BIN'], b'payload 0.16.0')
                 self.assertEqual(t.macos().read_bytes()[FakeSystem.COMMIT * BLOCK] != 0, committed)
                 # No room for another assembly, nor need of one, once the system is on the disk.
                 t.free, t.events = [] if committed else [48], []
@@ -1313,6 +1357,59 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(('assemble', 'beside') in t.events, not committed)
                 self.assertEqual(esp(t), {rel: whole[rel] for rel in esp(t)})
                 self.assertLessEqual({rel for _, rel, _ in main.ESP_FILES if rel in whole}, set(esp(t)))
+
+    def copied(self, t, name):
+        """Another tablet with what T has on its storage."""
+        other = copy.copy(t)
+        other.root, other.events = self.dir / name, []
+        subprocess.run(['cp', '-a', t.root, other.root], check=True)
+        other.assembly = FakeAssembly(self.dir / (name + '-assembly'), t.assembly.fixtures, other)
+        return other
+
+    def confirmed_start(self, t, macos):
+        """The next start, with the update confirmed before it. Returns whether it updated."""
+        server = setup.Server(lambda line: None, mark=lambda: None, net='true', release=dict(version='0.17.0', macos=macos),
+                              confirmed=True, installer=lambda m, **k: self.installer(t, m, run=2, **k))
+        server.online = lambda: True
+        server.start()
+        if server.worker:
+            server.worker.join()
+            self.assertEqual(server.current()['screen'], 'done', server.log.text())
+        return server.worker is not None
+
+    def test_a_confirmed_start_finishes_an_update_wherever_the_power_goes(self):
+        for layout, macos in (('android-linux-macos', MACOS), ('android-macos', NEXT)):
+            self.release(MACOS)
+            before, _ = self.install(layout, self.tablet(name=f'before-{layout}'))
+            self.newer_uefi(before)
+            self.release(macos)
+            whole = self.copied(before, f'whole-{layout}')
+            self.run_installer(self.installer(whole, 'update', run=1), macos)
+            starts = [rel for _, rel, _ in main.ESP_FILES if rel in self.esp_files(whole) and not rel.startswith(main.SCAN)]
+            # Not the scan, whose files the next update names, nor the menu before, which an update that goes on does not keep.
+            kept = lambda t: {rel: data for rel, data in self.esp_files(t).items()   # noqa: E731
+                              if not rel.startswith((tablet.DIR, main.SCAN)) and rel != 'EFI/UniXNU/UniXNU.prev.efi'}
+            old, new = kept(before), kept(whole)
+            for at in range(1, 200):
+                with self.subTest(layout=layout, at=at):
+                    t = self.copied(before, f'cut-{layout}-{at}')
+                    with contextlib.suppress(Stop), power_cut(at) as left:
+                        self.run_installer(self.installer(t, 'update', run=1), macos)
+                    for mount in filter(Path.is_symlink, (t.root / 'run').iterdir()):
+                        mount.unlink()
+                    files = self.esp_files(t)
+                    if kept(t) == old:   # not yet at the files that start
+                        shutil.rmtree(t.root)
+                        continue
+                    # What starts is new from boot_a up to some file and old after it, and VERSION is the last.
+                    changed = [self.boot_a(t) != self.boot_a(before), *(files.get(rel) == new[rel] for rel in starts)]
+                    self.assertEqual(changed, sorted(changed, reverse=True))
+                    self.assertEqual(self.confirmed_start(t, macos['macos']), not changed[-1])
+                    self.assertEqual((kept(t), self.boot_a(t)), (new, self.boot_a(whole)))
+                    shutil.rmtree(t.root)
+                    if left[0] > 0:
+                        break
+            self.assertGreater(at, 20)
 
     def test_a_retry_shows_what_is_left_to_do(self):
         for cut, left in (('commit', dict({'from': MACOS['macos']}, to=NEXT['macos'], gib=24)), ('copy', None)):
@@ -1346,11 +1443,7 @@ class TabletFlows(unittest.TestCase):
 
     def test_update_rehooks_boot_a_with_the_installer_boot_version(self):
         t, _ = self.install('android-macos')
-        shim = host.make_arm64_image(b'newshim', size=4096, image_size=4096, efi_stub=False)
-        dtb = HOOK['ensure_splash_dtb'](host.FDT_12, 0xFC800000, 0x2B00000)
-        uefi = HOOK['write_v2_boot'](shim, b'', dtb, b'', 0, (0xA8000000, 0, 0, 0))
-        self.assertNotEqual(uefi, self.fx.uefi_esp_bytes)
-        t.assembly.fixtures = type('F', (), dict(stage0_bytes=self.fx.stage0_bytes, uefi_esp_bytes=uefi))
+        self.newer_uefi(t)
         t.events.clear()
         self.run_installer(self.installer(t, 'update'))
         self.assertEqual([e for e in t.events if e[0] in ('flash', 'mark-boot')],
@@ -2355,8 +2448,8 @@ class Release:
         return self.download if name == 'download' else ASSEMBLY[name]
 
 
-class SelfUpdate(unittest.TestCase):
-    """A tablet that gets another release's installer environment by itself: the ESP, wherever it stops, and the interface."""
+class InstalledTablet(unittest.TestCase):
+    """A tablet with macOS installed, its power cuts and the interface's server."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -2397,33 +2490,36 @@ class SelfUpdate(unittest.TestCase):
     def installer_files(self, t):
         return {rel.removeprefix(tablet.DIR + '/') for rel in t.esp() if rel.startswith(tablet.DIR + '/')}
 
-    @contextlib.contextmanager
-    def power_cut(self, at):
-        """The power goes at the AT-th thing done to the ESP: a file half written, or a rename, a removal or a sync not done."""
-        left = [at]
+    def server(self, latest, online=True, directory=OWN_DIR, t=None, version='0.16.0', confirmed=False, make=None, assembly=None):
+        t = t or self.tablet(directory)
+        self.sent = []
+        self.state = self.dir / 'net-state'
+        self.state.write_text('{"state":"COMPLETED","ip":"10.0.0.2"}' if online else '{"state":"DISCONNECTED"}')
+        net = self.dir / 'erhai-net'
+        net.write_text(f'#!/bin/sh\n[ "$1" != status ] || cat {shlex.quote(str(self.state))}\n')
+        net.chmod(0o755)
+        shell, protocol = FakeShell(t), Protocol()
+        server = setup.Server(
+            lambda line: self.sent.append(protocol.check(line)), net=str(net), release=dict(version=version, macos='27.3'),
+            installer_options=dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), work=self.dir / 'server',
+                                   assembly=assembly),
+            reboot=lambda action: None, mark=lambda: None, latest_release=latest, confirmed=confirmed)
+        server.make = make or server.make
+        with contextlib.redirect_stdout(self.log):
+            server.start()
+        return server
 
-        def cutting(real, half=None):
-            def call(*args, **kwargs):
-                left[0] -= 1
-                if left[0] <= 0:
-                    if half and not left[0]:
-                        half(*args)
-                    raise Stop
-                return real(*args, **kwargs)
-            return call
+    def press(self, server, **action):
+        """ACTION, and the end of the release check it starts."""
+        with contextlib.redirect_stdout(self.log):
+            server.handle(action)
+            if server.checking:
+                server.checking.join(10)
+        return self.sent[-1]
 
-        def half(src, dst, length=0):
-            data = src.read()
-            dst.write(data[:len(data) // 2])
-        run = FakeShell.run
 
-        def shell(channel, command, *args, **kwargs):
-            return (cutting(run) if command == 'sync' else run)(channel, command, *args, **kwargs)
-        with mock.patch.object(shutil, 'copyfileobj', cutting(shutil.copyfileobj, half)), \
-                mock.patch.object(shutil, 'rmtree', cutting(shutil.rmtree)), \
-                mock.patch.object(Path, 'replace', cutting(Path.replace)), \
-                mock.patch.object(Path, 'unlink', cutting(Path.unlink)), mock.patch.object(FakeShell, 'run', shell):
-            yield left
+class SelfUpdate(InstalledTablet):
+    """A tablet that gets another release's installer environment by itself: the ESP, wherever it stops, and the interface."""
 
     def test_the_menu_starts_a_whole_environment_wherever_the_power_goes(self):
         release = Release('0.17.0')
@@ -2432,7 +2528,7 @@ class SelfUpdate(unittest.TestCase):
             before = after = 0
             for at in range(1, 100):
                 t = self.tablet(directory)
-                with self.subTest(directory=directory, at=at), self.power_cut(at) as left:
+                with self.subTest(directory=directory, at=at), power_cut(at) as left:
                     try:
                         self.update(t, release)
                     except Stop:
@@ -2452,7 +2548,7 @@ class SelfUpdate(unittest.TestCase):
             self.assertTrue(before > 8 and after > 2, (before, after))
             self.assertEqual(self.installer_files(t), {
                 'backup/android/boot_a.img', 'install.log', *(f'{Path(new).name}/{name}' for name in tablet.ENV)})
-            self.assertEqual(t.events, [('next-boot', 'menu')])
+            self.assertEqual(t.events, [('next-boot', 'update')])
 
     def test_the_environment_is_on_the_disk_before_the_menu_names_it_and_the_old_one_goes_after(self):
         t, release, order = self.tablet(), Release('0.17.0'), []
@@ -2513,31 +2609,6 @@ class SelfUpdate(unittest.TestCase):
         self.assertIsNone(tablet.parse_version('nightly'))
 
     # The interface.
-
-    def server(self, latest, online=True, directory=OWN_DIR, t=None):
-        t = t or self.tablet(directory)
-        self.sent = []
-        self.state = self.dir / 'net-state'
-        self.state.write_text('{"state":"COMPLETED","ip":"10.0.0.2"}' if online else '{"state":"DISCONNECTED"}')
-        net = self.dir / 'erhai-net'
-        net.write_text(f'#!/bin/sh\n[ "$1" != status ] || cat {shlex.quote(str(self.state))}\n')
-        net.chmod(0o755)
-        shell, protocol = FakeShell(t), Protocol()
-        server = setup.Server(
-            lambda line: self.sent.append(protocol.check(line)), net=str(net), release=dict(version='0.16.0', macos='27.3'),
-            installer_options=dict(shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), work=self.dir / 'server'),
-            reboot=lambda action: None, mark=lambda: None, latest_release=latest)
-        with contextlib.redirect_stdout(self.log):
-            server.start()
-        return server
-
-    def press(self, server, **action):
-        """ACTION, and the end of the release check it starts."""
-        with contextlib.redirect_stdout(self.log):
-            server.handle(action)
-            if server.checking:
-                server.checking.join(10)
-        return self.sent[-1]
 
     def boot_tablet(self, mask, layout='android-macos'):
         t = self.tablet(layout=layout)
@@ -2737,6 +2808,233 @@ class SelfUpdate(unittest.TestCase):
                 self.assertEqual((shown['screen'], shown['update_check']['state']), ('welcome', 'up_to_date'))
                 self.assertEqual(server.release_check, before + 1)
                 self.assertEqual(self.press(server, action='back')['screen'], 'welcome')
+
+
+class Confirmed(InstalledTablet):
+    """The one-time start after the user confirmed an update: what is installed, this environment and the update package on
+    macOS's Data volume say what comes next."""
+
+    def setUp(self):
+        super().setUp()
+        self.others = set()   # the names of what another user than root owns
+        lstat = Path.lstat
+
+        def owned(path):
+            info = lstat(path)
+            return os.stat_result((*info[:4], 501 if path.name in self.others else 0, *info[5:]))
+        self.enterContext(mock.patch.object(Path, 'lstat', owned))
+        self.enterContext(mock.patch.object(tablet.TabletInstaller, 'new_macos', lambda app: self.change))
+        self.change = None
+        self.archives = {name: b'archive ' + name.encode() for name in ASSEMBLY['update_files']()[1]}
+        kernel = b'kernel collection'
+        self.kernel = {'kernelcache': kernel}
+        files = lambda: (dict(file='kernelcache', bytes=len(kernel), compressed=len(kernel), sha256=host.sha(kernel)), list(self.archives))
+        self.enterContext(mock.patch.dict(ASSEMBLY['update_held'].__globals__, update_files=files))
+        self.sums = self.dir / 'prebuilt.sha256'   # what the environment that runs has of its own release
+        self.sums.write_text(self.listed(self.archives))
+        self.loops = []
+
+        def loop(path, offset, size, read_only=False):
+            assert read_only
+            self.loops.append((path.name, offset, size))
+            return '/dev/loop-of-data'
+        self.assembly = dict(ASSEMBLY, update_files=files, loop=loop, detach=lambda device: self.loops.remove(self.loops[-1]),
+                             update_held=lambda downloads: ASSEMBLY['update_held'](downloads, self.sums))
+
+    @staticmethod
+    def listed(files):
+        return ''.join(f'{host.sha(data)}  {name}\n' for name, data in files.items())
+
+    def package(self, version='0.17.0', **changed):
+        """What erhai-update leaves for VERSION, with the files CHANGED (None: not there)."""
+        image = b'ANDROID!'.ljust(64, b'\0') + f'erhai.installer=1 erhai.initrd_sha256={host.sha(version.encode())}'.encode()
+        image = image.ljust(576, b'\0') + b'installer-v' + version.encode()
+        files = {**self.archives, 'prebuilt-manifest.json': json.dumps(dict(version=version)).encode(), 'installer.img': image}
+        files = {**files, 'PREBUILT-SHA256SUMS': self.listed(files).encode(), **self.kernel, **changed}
+        return {name: data for name, data in files.items() if data is not None}
+
+    def with_package(self, files, installed='0.16.0'):
+        t = self.tablet()
+        directory = t.root / 'data' / tablet.PACKAGE
+        directory.mkdir(parents=True)
+        for parent in (directory, *list(directory.parents)[:3]):
+            parent.chmod(0o755)
+        for name, data in {**files, 'installer.img.part': b'left', 'progress': b'left'}.items():
+            (directory / name).write_bytes(data)
+            (directory / name).chmod(0o644)
+        version = t.root / f'espfs/sda{t.table.part("macos_esp").number}/EFI/DARWIN/VERSION'
+        version.write_text(json.dumps(dict(version=installed, macos='27.3')))
+        return t
+
+    def start(self, t, online=False):
+        """The environment the boot menu starts for the one-time request. Returns the transactions it begins."""
+        directory, files = self.started(t)
+        (t.root / 'proc/cmdline').write_text(files['cmdline'].decode() + ABL.removeprefix(OWN) + '\n')
+        version = Path(directory).name.split('-')[0]
+        (t.root / 'etc/erhai-installer.json').write_text(json.dumps(dict(version=version, url='https://release.example/installer.img')))
+        shutil.rmtree(t.root / 'run/erhai/update-downloads', ignore_errors=True)
+        self.runs += 1
+        began, real = [], tablet.TabletInstaller
+
+        def make(mode, **options):
+            app = real(mode, **dict(options, work=self.dir / f'run-{self.runs}-{mode}'))
+            if 'events' in options:
+                began.append(mode)
+                if mode == 'update':
+                    app.run = app.connect
+            return app
+        self.current = self.server(lambda: None, online, t=t, version=version, confirmed=True, make=make, assembly=self.assembly)
+        if self.current.worker:
+            self.current.worker.join(20)
+        return began
+
+    def boot(self, t, online=False):
+        """start(), and what it showed last."""
+        began = self.start(t, online)
+        self.assertEqual(self.loops, [])   # the Data volume is let go
+        self.assertFalse((t.root / tablet.DATA_MOUNT.lstrip('/')).is_symlink())
+        return self.sent[-1]['screen'], began
+
+    def test_a_package_brings_its_environment_and_then_updates_without_a_network(self):
+        t = self.with_package(self.package())
+        self.assertEqual(self.boot(t), ('done', ['update-installer']))
+        self.assertEqual(t.events, [('next-boot', 'update')])
+        self.assertTrue(self.started(t)[0].startswith(tablet.DIR + '/0.17.0-'))
+        self.assertEqual(self.sent[-1]['reboot_in'], setup.REBOOT_SECONDS)
+        self.assertEqual(self.boot(t), ('done', ['update']))
+        self.assertNotIn('confirm', [m['screen'] for m in self.sent])
+
+    def test_the_versions_alone_say_what_is_left_wherever_the_power_goes(self):
+        for at in range(1, 100):
+            t = self.with_package(self.package())
+            with self.subTest(at=at):
+                with contextlib.suppress(Stop), power_cut(at) as left:
+                    self.start(t)
+                self.loops.clear()
+                for mount in (tablet.ESP_MOUNT, tablet.DATA_MOUNT):
+                    (t.root / mount.lstrip('/')).unlink(missing_ok=True)
+                began = [mode for _ in range(2) for mode in self.boot(t)[1]]
+                self.assertIn(began[:2], (['update-installer', 'update'], ['update', 'update']))
+                if left[0] > 0:
+                    break
+        self.assertGreater(at, 10)
+
+    def test_what_is_missing_needs_a_network_and_no_second_confirmation(self):
+        name = next(iter(self.archives))
+        for changed in ({name: None}, {name: b'damaged'}, {'kernelcache': None}):
+            with self.subTest(changed=changed):
+                t = self.with_package(self.package(**changed))
+                self.assertEqual(self.boot(t), ('done', ['update-installer']))
+                self.assertEqual(self.boot(t), ('wifi', []))
+                self.state.write_text('{"state":"COMPLETED","ip":"10.0.0.2"}')
+                self.press(self.current, action='wifi_connect', ssid='home', psk='right', proxy='')
+                self.current.worker.join(20)
+                self.assertEqual((self.sent[-1]['screen'], self.sent[-1]['mode']), ('done', 'update'))
+                self.assertNotIn('confirm', [m['screen'] for m in self.sent])
+                self.assertEqual(self.boot(t, online=True), ('done', ['update']))
+
+    def test_another_macos_needs_a_network(self):
+        t = self.with_package(self.package())
+        self.boot(t)
+        self.change = {'from': '27.3', 'to': '27.4', 'gib': 24}
+        self.assertEqual(self.boot(t), ('wifi', []))
+        # Going back is a choice: what follows is confirmed as usual.
+        self.assertEqual(self.press(self.current, action='back')['screen'], 'welcome')
+        self.state.write_text('{"state":"COMPLETED","ip":"10.0.0.2"}')
+        self.assertEqual(self.press(self.current, action='mode', value='update')['screen'], 'confirm')
+
+    def test_a_bad_package_is_as_none(self):
+        no_version = {'prebuilt-manifest.json': b'{"version": "next"}'}
+        unread = self.package(**no_version)
+        unread['PREBUILT-SHA256SUMS'] = self.listed(unread).encode()
+        for name, files in dict(
+                none=None, image_missing=self.package(**{'installer.img': None}), image=self.package(**{'installer.img': b'x'}),
+                manifest=self.package(**no_version), sums=self.package(**{'PREBUILT-SHA256SUMS': None}), version=unread,
+                same=self.package('0.16.0'), older=self.package('0.15.9')).items():
+            with self.subTest(name):
+                t = self.with_package(files) if files else self.tablet()
+                self.assertEqual(self.boot(t), ('welcome', []))
+                self.assertEqual(t.events, [])
+
+    def test_the_version_that_does_not_start_is_installed_again(self):
+        # The ESP names 0.17.0, which the package has too; the environment there is its own, or the one before.
+        for starts in range(4):
+            with self.subTest(starts=starts):
+                t = self.with_package(self.package())
+                self.boot(t)
+                (t.root / f'espfs/sda{t.table.part("macos_esp").number}/EFI/DARWIN/VERSION').write_text('{"version": "0.17.0"}')
+                before = self.with_package(self.package(), installed='0.17.0')
+                t.failed_starts = before.failed_starts = starts
+                self.assertEqual(self.boot(t), ('done', ['update']) if starts >= 2 else ('welcome', []))
+                self.assertEqual(self.boot(before), ('done', ['update-installer']) if starts >= 2 else ('welcome', []))
+
+    def test_the_version_that_does_not_start_is_not_installed_again_unasked(self):
+        damaged = self.package(**{'installer.img': b'x'})
+        for name, files in dict(none=None, older=self.package('0.15.9'), damaged=damaged).items():
+            for starts in (2, 3, 6):
+                with self.subTest(name, starts=starts):
+                    t = self.with_package(files) if files else self.tablet()
+                    t.failed_starts = starts
+                    self.assertEqual(self.boot(t), ('welcome', []))
+                    self.assertEqual(t.events, [])
+
+    def test_a_package_older_than_the_environment_is_left(self):
+        t = self.with_package(self.package('0.17.0'))
+        self.update(t, Release('0.18.0'))
+        self.assertEqual(self.boot(t), ('done', ['update']))
+        self.assertIn('No update package: version 0.17.0 is older than this environment', self.current.log.text())
+
+    def test_relays_allowed_on_the_desktop_bring_what_is_missing(self):
+        name = next(iter(self.archives))
+        for allowed in ({}, dict(relays=b'')):
+            t, seen = self.with_package(self.package(**{name: None}, **allowed)), []
+            self.boot(t)
+            with self.subTest(allowed=allowed), mock.patch.object(
+                    tablet.TabletInstaller, 'connect', lambda app, real=tablet.TabletInstaller.connect: (seen.append(app.relays), real(app))):
+                self.assertEqual(self.boot(t, online=True), ('done', ['update']))
+            self.assertEqual(seen[-1], ASSEMBLY['RELAYS'] if allowed else ())
+
+    def test_a_package_another_user_could_have_changed_is_as_none(self):
+        def link(directory, name):
+            (directory / name).rename(directory.parent / name)
+            (directory / name).symlink_to(directory.parent / name)
+
+        def linked_directory(directory, name):
+            directory.rename(directory.with_name('elsewhere'))
+            directory.symlink_to('elsewhere')
+        for name, spoil in (('installer.img', lambda d, n: self.others.add(n)), ('db', lambda d, n: self.others.add(n)),
+                            ('installer.img', lambda d, n: (d / n).chmod(0o664)), ('erhai-update', lambda d, n: d.chmod(0o777)),
+                            ('installer.img', link), ('erhai-update', linked_directory)):
+            with self.subTest(name=name):
+                t = self.with_package(self.package())
+                spoil(t.root / 'data' / tablet.PACKAGE, name)
+                self.assertEqual(self.boot(t), ('welcome', []))
+                self.assertRegex(self.current.log.text(), "No update package: .* is not root's alone")
+                self.others.clear()
+
+    def test_an_installation_that_stopped_part_way_is_not_an_update(self):
+        t = self.with_package(self.package())
+        state = t.root / f'espfs/sda{t.table.part("macos_esp").number}' / tablet.STATE
+        state.write_text(json.dumps(dict(mode='install')))
+        self.assertEqual(self.boot(t), ('welcome', []))
+
+    def test_a_failure_leads_to_the_confirmation(self):
+        t = self.with_package(self.package())
+        t.power(20, False)
+        self.assertEqual(self.boot(t), ('error', ['update-installer']))
+        self.assertEqual(self.press(self.current, action='retry')['screen'], 'confirm')
+        self.assertEqual(self.press(self.current, action='back')['screen'], 'welcome')
+
+    def test_the_data_volume_is_the_main_container_of_the_store(self):
+        t, seen = self.with_package(self.package()), []
+        self.assembly['loop'] = lambda path, offset, size, read_only: seen.append((path.resolve().name, offset, size)) or '/dev/loop-of-data'
+        self.assembly['detach'] = lambda device: None
+        self.boot(t)
+        disk, page = tablet.system_disk, tablet.system_disk.PAGE
+        pages = disk.store_pages(t.table.part(MACOS_NAME).size)
+        store = object.__new__(disk.Store)
+        store.pages = pages
+        self.assertEqual(seen, [(t.macos().name, store.block(disk.main_window()) * page, disk.geometry(pages * page)[1][1])])
 
 
 if __name__ == '__main__':

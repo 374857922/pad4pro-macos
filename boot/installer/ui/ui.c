@@ -40,7 +40,7 @@ enum {
     S_WIFI_NEED, S_SCAN, S_NO_NETWORKS, S_OPEN, S_NETWORK, S_PICK_NETWORK, S_PASSWORD, S_SHOW, S_HIDE,
     S_PROXY, S_PROXY_HINT, S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_PROXY, S_ERR_TIMEOUT,
     S_CONFIRM_TITLE, S_CONFIRM_SIZES, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
-    S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_SOURCE, S_SOURCE_AUTO, S_RELAYS_OK, S_RELAYS_RISK, S_HOLD,
+    S_SIZES, S_CHANGE, S_NO_WAY_BACK, S_GOES_ON, S_LINUX_LATER, S_MINUTES, S_SOURCE, S_SOURCE_AUTO, S_RELAYS_OK, S_RELAYS_RISK, S_HOLD,
     S_STARTING, S_INSTALLING, S_MOVING, S_UPDATING, S_RESTORING, S_ETA_MIN,
     S_CHANGE_NETWORK, S_CHANGE_SOURCE, S_STOPPING_DOWNLOAD,
     S_ETA_LESS, S_CHARGER, S_DONE, S_MOVED, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
@@ -115,11 +115,16 @@ static const char *const STR[S_COUNT][2] = {
     [S_CONFIRM_TITLE] = { "确认安装", "Confirm installation" },
     [S_CONFIRM_SIZES] = { "确认调整大小", "Confirm the new sizes" },
     [S_CONFIRM_RESTORE] = { "确认恢复 Android", "Confirm restoring Android" },
-    [S_CONFIRM_INSTALLER] = { "更新安装环境到 %s", "Update installer to %s" },
+    [S_CONFIRM_INSTALLER] = { "更新到 %s", "Update to %s" },
     [S_ERASE] = { "将清空", "Will be erased" },
     [S_KEEP] = { "保留", "Kept" },
     [S_SIZES] = { "分配：%s", "Sizes: %s" },
     [S_CHANGE] = { "macOS %s，需要两段各 %d GiB 的空闲空间", "macOS %s; needs two free pieces of %d GiB" },
+    [S_NO_WAY_BACK] = { "更新后不能退回现在的版本。", "There is no way back to the present version afterwards." },
+    [S_GOES_ON] = { "先更新安装环境，重启后自动接着更新，可能要再连一次 Wi-Fi。\n"
+                    "如果新版本更换 macOS，要下载约 14 GB，更新后不能退回现在的版本。",
+                    "The installer is updated first; after a restart the update goes on by itself. It may ask for Wi-Fi again.\n"
+                    "If the new version changes macOS, that downloads about 14 GB, and there is no way back to the present version." },
     [S_LINUX_LATER] = { "Ubuntu：预留分区，之后用一加 Linux 项目安装\n" LINUX_URL,
                         "Ubuntu: partitions reserved; install it later with the OnePlus Linux project\n" LINUX_URL },
     [S_MINUTES] = { "预计约 %d 分钟", "About %d min" },
@@ -144,9 +149,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_MOVED] = { "大小已调整", "Sizes changed" },
     [S_RESTORED] = { "已恢复 Android", "Android restored" },
     [S_DONE_INSTALLER] = { "安装环境已更新", "Installer updated" },
-    [S_INSTALLER_REBOOT_NOTE] = { "重启后会打开启动菜单，请选择“安装与更新”继续。没有选择时，平板照常启动默认系统。",
-                                  "The boot menu opens after the restart. Choose \"Install and update\" to continue; "
-                                  "without a choice, the default system starts as usual." },
+    [S_INSTALLER_REBOOT_NOTE] = { "重启后自动接着更新。", "The update goes on by itself after the restart." },
     [S_REBOOT] = { "重启进入 macOS", "Restart into macOS" },
     [S_REBOOT_ANDROID] = { "重启进入 Android", "Restart into Android" },
     [S_REBOOT_MENU] = { "重启", "Restart" },
@@ -1412,8 +1415,12 @@ static void build_confirm(const cJSON *m)
         snprintf(a, sizeof a, T(S_SIZES), sizes);
         text(card, a, F44, C_MUTED, 0);
     }
-    if (change_text(m, a, sizeof a))
+    if (change_text(m, a, sizeof a)) {
         text(card, a, F44, C_MUTED, 1708);
+        text(card, T(S_NO_WAY_BACK), F44, C_AMBER, 1708);
+    }
+    if (mode_is(m, "update-installer"))
+        text(card, T(S_GOES_ON), F44, C_MUTED, 1708);
     if (reserves_linux(m))
         text(card, T(S_LINUX_LATER), F44, C_MUTED, 1708);
     snprintf(a, sizeof a, T(S_MINUTES), (int)jnum(m, "minutes", 0));

@@ -168,8 +168,10 @@ A tablet whose boot menu has no "Install and update" (installed from a computer 
 On the tablet:
 
 1. Choose "Install and update" in the boot menu and tap "Check for update"; join Wi‑Fi first when the tablet is offline. On the macOS-only layout, hold a volume key while powering on to open the menu, or run `sudo boot-switch next menu` in macOS.
-2. When there is a new version, "Update installer to N" is shown; hold to start. The tablet downloads the new version's `installer.img` (96 MiB), checks it and writes it to the ESP in the place of the installation environment there. This step does not touch macOS, Android, Ubuntu or `boot_a`; if the network or the power goes, the environment there still works, and doing it again takes the download up where it stopped. When it does not fit on the ESP, nothing is written and the screen says how much it takes and how much is free.
-3. Tap "Restart". The tablet stops at the boot menu; choose "Install and update" again, which now starts the new version's environment, then "Update to N", and hold to start. Without a choice the tablet starts the default system after a while as usual, and this step can be done from the boot menu at any later time.
+2. When there is a new version, "Update to N" is shown; hold to start. The tablet first downloads the new version's `installer.img` (96 MiB), checks it and writes it to the ESP in the place of the installation environment there. This step does not touch macOS, Android, Ubuntu or `boot_a`; if the network or the power goes, the environment there still works, and doing it again takes the download up where it stopped. When it does not fit on the ESP, nothing is written and the screen says how much it takes and how much is free.
+3. The tablet restarts by itself into the new version's environment and goes on with the update without another confirmation; it asks for Wi‑Fi once more. Then it restarts into macOS. After a failure or a power cut the tablet starts its default system as usual. Open "Install and update" in the boot menu again: with the environment already replaced, choose "Update to N"; otherwise start again from step 1.
+
+When updating from 1.2.0 or earlier, the update does not go on by itself in step 3: the tablet stops at the boot menu or starts its default system. Choose "Install and update" in the boot menu again, then "Update to N", and hold to start.
 
 An update does not touch Ubuntu. With Ubuntu installed, and coming from 1.2.0 or earlier, start Ubuntu once after the update and [update `boot-switch` there](BUILD.en.md#upgrading-from-a-computer). The old one clears the count of macOS's failed starts whenever Ubuntu starts, so a new version that does not start is not replaced by the previous one when Ubuntu is used in between.
 
@@ -181,7 +183,7 @@ With the same macOS version, "Update to N" downloads only the one Apple file the
 | --- | --- |
 | `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are kept as `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written; a `BOOT.BIN` whose last start did not reach the desktop is not kept when there is a `BOOT.PREV.BIN`, which then stays |
 | `VERSION`, `Ext4Dxe.efi` and the installation environment on the ESP | Replaced |
-| `boot_a` | Unchanged when it equals the new version's; otherwise the new one is written and read back, and on failure the original `boot_a` and ESP files are restored. Either way it is marked as started successfully, as on a fresh installation |
+| `boot_a` | Unchanged when it equals the new version's; otherwise the new one is written and read back before the files on the ESP change, and on failure the original `boot_a` is restored. Either way it is marked as started successfully, as on a fresh installation |
 | Menu configuration, device identity, sensor calibration pack | Kept |
 | The macOS system with your files and settings, Android, Ubuntu, the partition layout | Not touched |
 | The iBoot system container (on the `macos` partition, with none of your files) | Given the iSCPreboot volume when it lacks it |
