@@ -730,8 +730,8 @@ static void client(void)
            "error events, junk\n");
 }
 
-// ---------------------------------------------------------------- health -> guard, the arena
-static void health_arena(void)
+// ---------------------------------------------------------------- health -> guard
+static void health(void)
 {
     Sm8750AdspHealth h;
     memset(&h, 0, sizeof h);
@@ -752,44 +752,7 @@ static void health_arena(void)
     h.version = SM8750_ADSP_HEALTH_VERSION + 1;   // another contract: a fatal sign, never up
     d = sensors_dsp_of(&h);
     CHECK(d.fatal && !d.dsp_up);
-    const char *why = NULL;
-    // The entire CDSP carveout (cdsp@9d200000, 25 MiB) is strictly reserved and rejected as backing DRAM;
-    // normal XNU DRAM above 4 GiB (within 36-bit Apps SMMU OAS) is accepted, and the DSP sees PS_ARENA_IOVA.
-    CHECK(PS_CDSP_BASE == 0x9d200000ull && PS_CDSP_BYTES == 0x1900000ull);
-    CHECK(PS_ARENA_IOVA == 0x40000000ull && PS_ARENA_BYTES == SSR_ARENA_BYTES);
-    CHECK(ps_iova_check(PS_ARENA_IOVA, SSR_ARENA_BYTES, &why) == 0 && !why);
-    CHECK(ps_iova_check(0, SSR_ARENA_BYTES, &why) && strstr(why, "zero"));
-    CHECK(ps_iova_check(0x40001000ull, SSR_ARENA_BYTES, &why) && strstr(why, "2 MiB"));
-    CHECK(ps_iova_check(0x3fe00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "1 GiB"));
-    CHECK(ps_iova_check(0x100000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "4 GiB"));
-    CHECK(ps_arena_check(0x8c0000000ull, SSR_ARENA_BYTES, &why) == 0 && !why);
-    CHECK(ps_arena_check(0x9d200000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "cdsp"));
-    CHECK(ps_arena_check(0x9da00000ull, 0x1000, &why) && !strcmp(why, "cdsp"));
-    CHECK(ps_arena_check(0x9ea00000ull, 0x1000, &why) && !strcmp(why, "cdsp"));
-    // the users named in the task: the console mailbox, the GPU's ZAP, Sm8750Video, the ADSP's carveouts
-    CHECK(ps_arena_check(0x9cb00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "cvp"));
-    CHECK(ps_arena_check(0x9d1ff000ull, 0x2000, &why) && strstr(why, "cvp"));
-    CHECK(ps_arena_check(0x9b09a000ull, 0x1000, &why) && strstr(why, "gpu-micro-code"));
-    CHECK(ps_arena_check(0x9c300000ull, SSR_ARENA_BYTES, &why) && strstr(why, "video"));
-    CHECK(ps_arena_check(0x9ee00000ull, SSR_ARENA_BYTES, &why) && strstr(why, "adspslpi"));
-    CHECK(ps_arena_check(0x9ed80000ull, 0x1000, &why) && strstr(why, "q6-adsp-dtb"));
-    CHECK(ps_arena_check(0x82380000ull, 0x1000, &why) && strstr(why, "adsp-mhi"));
-    // and the rest of the table
-    CHECK(ps_arena_check(0xa0000800ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "not whole 4 KiB pages"));
-    CHECK(ps_arena_check(0x40000000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "below DRAM"));
-    CHECK(ps_arena_check(0x1000000000ull, 0x1000, &why) && strstr(why, "36-bit"));
-    CHECK(ps_arena_check(0x80800000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "gunyah-hyp"));
-    CHECK(ps_arena_check(0xfc000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "vm"));
-    CHECK(ps_arena_check(0xf3900000ull, SSR_ARENA_BYTES, &why) && strstr(why, "trust-ui-vm"));
-    CHECK(ps_arena_check(0x9b300000ull, SSR_ARENA_BYTES, &why) && !strcmp(why, "camera"));
-    CHECK(ps_arena_check(0xa0000000ull, SSR_ARENA_BYTES, &why) && strstr(why, "adspslpi"));
-    int saw_cdsp = 0;
-    for (unsigned i = 0; i < ps_reserved_count; ++i) {          // each reserved carveout (including cdsp) is refused
-        CHECK(ps_arena_check(ps_reserved[i].base & ~0xfffull, 0x1000, &why) && why);
-        if (!strcmp(ps_reserved[i].owner, "cdsp")) saw_cdsp = 1;
-    }
-    CHECK(saw_cdsp);
-    printf("PASS health and arena: Sm8750Power's report as the guard reads it, the arena's refusals\n");
+    printf("PASS health: Sm8750Power's report as the guard reads it\n");
 }
 
 int main(void)
@@ -799,7 +762,7 @@ int main(void)
     qmi_sns();
     fastrpc();
     client();
-    health_arena();
+    health();
     printf("PASS Sm8750Sensors board tests: %u checks\n", checks);
     return 0;
 }

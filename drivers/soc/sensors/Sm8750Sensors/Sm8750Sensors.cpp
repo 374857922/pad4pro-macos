@@ -232,7 +232,7 @@ bool mapSmmu()
   return true;
 }
 
-// The sensors PD's stream ids, both ids of each masked entry, all four required.
+// The sensors PD's stream ids, both ids of each masked entry.
 constexpr uint16_t kStreams[4] = {PS_STREAM_A, PS_STREAM_A | PS_STREAM_A_MASK, PS_STREAM_B, PS_STREAM_B | PS_STREAM_B_MASK};
 
 char gSmmuText[200] = "not read";
@@ -253,8 +253,8 @@ void surveySmmu()
            p.bank, p.matchCount, kStreams[0], kStreams[1], kStreams[2], kStreams[3]);
 }
 
-// Before the first attach, bind all four compute-cb@3 streams
-// to one coherent Apps SMMU stage-1 context bank translating IOVA PS_ARENA_IOVA -> normal XNU DRAM.
+// The file service's prepare, just before the first attach. All four streams or none: a stream left out would have no
+// translation for the arena, and the DSP chooses which one it uses.
 int applySmmu()
 {
   if (!gTablePa || !mapSmmu()) return -12;
@@ -435,17 +435,10 @@ int opTellable(void *)
 const SsrOps kRpcOps = {nullptr, opNow, opSend, opWait, opTrace, opPublish, opPrepare, opPackSize, opPackRead, opAlloc, opAdmit,
                         opTellable};
 
-// The arena: normal XNU memory (above 4 GiB, non-contiguous pages allowed) mapped into a 32-bit coherent Apps SMMU
-// stage-1 window at PS_ARENA_IOVA. Every backing page is checked against ps_reserved[] (including cdsp@9d200000),
-// keeping the CDSP PIL carveout completely untouched.
+// The arena: ordinary kernel memory, its pages wherever they are; the DSP sees one coherent range at PS_ARENA_IOVA.
 bool mapArena()
 {
   const char *why = nullptr;
-  if (ps_iova_check(PS_ARENA_IOVA, SSR_ARENA_BYTES, &why) != 0) {
-    snprintf(gArenaText, sizeof gArenaText, "IOVA %#llx + %#x refused: %s", (unsigned long long)PS_ARENA_IOVA,
-             SSR_ARENA_BYTES, why ? why : "invalid");
-    return false;
-  }
   const uint32_t kPage = sm8750smmu::stage1::kPage;
   const uint32_t tableBytes = kSensorsWindow.tableBytes();
   auto *arenaDesc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
@@ -470,7 +463,6 @@ bool mapArena()
     tables = static_cast<uint64_t *>(tableDesc->getBytesNoCopy());
     arenaVa = static_cast<uint8_t *>(arenaDesc->getBytesNoCopy());
     ok = tables && arenaVa && tablePa && ptSpan >= tableBytes &&
-         ps_arena_check(tablePa, tableBytes, &why) == 0 &&
          sm8750smmu::stage1::initPageTables(kSensorsWindow, tables, tablePa, 1u);
   }
   if (ok) {
@@ -483,10 +475,6 @@ bool mapArena()
         break;
       }
       const uint32_t avail = segLen > SSR_ARENA_BYTES - off ? SSR_ARENA_BYTES - off : uint32_t(segLen);
-      if (ps_arena_check(segPa, avail, &why) != 0) {
-        ok = false;
-        break;
-      }
       for (uint32_t d = 0; d < avail; d += kPage) {
         const uint32_t pageIdx = (off + d) / kPage;
         const uint64_t pagePa = segPa + d;

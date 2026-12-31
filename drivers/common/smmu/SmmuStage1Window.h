@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Portable ARM SMMUv2 multi-stream 32-bit coherent stage-1 window (VMSAv8-64, 4 KiB granule).
-// Shared by SM8750 DSP clients (Sm8750Sensors compute-cb@3 and Sm8750Cdsp compute-cb@2) that map
-// normal XNU DRAM above 4 GiB into a contiguous 32-bit IOVA window without touching PIL carveouts.
-// Register definitions and coherent attributes follow ARM IHI 0062, Linux io-pgtable-arm.c,
-// drivers/soc/wifi/Sm8750Wifi/WifiSmmuWindow.h, and drivers/soc/audio/StreamMap.h.
+// A 32-bit window of scattered 4 KiB pages for the streams of one coherent device (ARM SMMUv2 stage 1, VMSAv8-64).
+// Registers: ARM IHI 0062. Attributes: Linux io-pgtable-arm.c for a dma-coherent device.
 #pragma once
 #include <stdint.h>
 #include <string.h>
@@ -16,11 +13,10 @@ constexpr uint32_t kPage = 4096u;
 constexpr uint32_t kL3Entries = 512u;
 constexpr uint32_t kL2BlockBytes = kL3Entries * kPage;   // 2 MiB per L3 table
 constexpr uint32_t kMaxL3Tables = kL3Entries;           // one 4 KiB L2 table
-constexpr unsigned kMaxStreams = 5u;  // sm8750.dtsi: compute-cb@3 has four exact SIDs, CDSP compute-cb@2 has five
+constexpr unsigned kMaxStreams = 4u;                    // sm8750.dtsi adsp compute-cb@3: two masked entries of two ids
 
 // Apps SMMU global and stage-1 context bank register offsets (ARM IHI 0062).
 constexpr uint32_t kScr0 = 0x000u, kIdr0 = 0x020u, kIdr1 = 0x024u, kIdr2 = 0x028u;
-constexpr uint32_t kGfsr = 0x048u, kGfsynr0 = 0x050u;
 constexpr uint32_t kTlbiAllNsNh = 0x068u, kTlbGSync = 0x070u, kTlbGStatus = 0x074u;
 constexpr uint32_t smrOffset(unsigned n) { return 0x800u + 4u * n; }
 constexpr uint32_t s2crOffset(unsigned n) { return 0xc00u + 4u * n; }
@@ -29,8 +25,7 @@ constexpr uint32_t cba2rOffset(unsigned n) { return 0x1800u + 4u * n; }
 
 constexpr uint32_t kCbSctlr = 0x000u, kCbTcr2 = 0x010u, kCbTtbr0Lo = 0x020u, kCbTtbr0Hi = 0x024u;
 constexpr uint32_t kCbTtbr1Lo = 0x028u, kCbTtbr1Hi = 0x02cu, kCbTcr = 0x030u, kCbContextIdr = 0x034u;
-constexpr uint32_t kCbMair0 = 0x038u, kCbMair1 = 0x03cu, kCbFsr = 0x058u, kCbFarLo = 0x060u;
-constexpr uint32_t kCbFarHi = 0x064u, kCbFsynr0 = 0x068u;
+constexpr uint32_t kCbMair0 = 0x038u, kCbMair1 = 0x03cu, kCbFsr = 0x058u;
 constexpr uint32_t kCbTlbiAll = 0x618u, kCbTlbSync = 0x7f0u, kCbTlbStatus = 0x7f4u;
 
 constexpr uint32_t kIdr0S1ts = 1u << 30, kIdr2Ptfs4k = 1u << 12, kScr0ExidEnable = 1u << 3;
@@ -82,10 +77,6 @@ struct Plan {
     const char *error = nullptr;
 };
 
-struct Fault {
-    uint32_t fsr = 0, farLo = 0, farHi = 0, fsynr0 = 0, gfsr = 0, gfsynr0 = 0;
-};
-
 inline bool initPageTables(const WindowConfig &cfg, uint64_t *tables, uint64_t tablePa, unsigned pasize = 1u)
 {
     if (!cfg.valid() || !tables || !tablePa || (tablePa & (kPage - 1u))) return false;
@@ -109,30 +100,6 @@ inline bool mapPage(const WindowConfig &cfg, uint64_t *tables, uint32_t pageInde
     uint64_t *l3 = tables + 1024u;
     l3[pageIndex] = (physAddr & kOutMask) | kDescPageCoherent;
     return true;
-}
-
-inline bool mapPages(const WindowConfig &cfg, uint64_t *tables, uint32_t firstPage, const uint64_t *physAddrs,
-                     uint32_t pageCount, unsigned pasize = 1u)
-{
-    if (!cfg.valid() || !tables || !physAddrs || !pageCount || firstPage >= cfg.totalPages() ||
-        pageCount > cfg.totalPages() - firstPage)
-        return false;
-    const unsigned bits = paBitsFor(pasize);
-    for (uint32_t i = 0; i < pageCount; ++i) {
-        const uint64_t pa = physAddrs[i];
-        if (!pa || (pa & (kPage - 1u)) || (((pa + kPage - 1u) >> bits) != 0u)) return false;
-    }
-    uint64_t *l3 = tables + 1024u;
-    for (uint32_t i = 0; i < pageCount; ++i) l3[firstPage + i] = (physAddrs[i] & kOutMask) | kDescPageCoherent;
-    return true;
-}
-
-inline void unmapPages(const WindowConfig &cfg, uint64_t *tables, uint32_t firstPage, uint32_t pageCount)
-{
-    if (!cfg.valid() || !tables || firstPage >= cfg.totalPages()) return;
-    if (pageCount > cfg.totalPages() - firstPage) pageCount = cfg.totalPages() - firstPage;
-    uint64_t *l3 = tables + 1024u;
-    for (uint32_t i = 0; i < pageCount; ++i) l3[firstPage + i] = 0;
 }
 
 inline uint64_t walk(const WindowConfig &cfg, const uint64_t *tables, uint64_t tablePa, uint32_t iova)
@@ -295,12 +262,6 @@ inline bool rollback(const Plan &p, unsigned written, Read rd, Write wr, Expired
 }
 
 template <class Read, class Write, class Expired>
-inline bool teardown(const Plan &p, Read rd, Write wr, Expired expired)
-{
-    return rollback(p, p.matchCount, rd, wr, expired);
-}
-
-template <class Read, class Write, class Expired>
 inline const char *apply(const Plan &p, uint64_t tablePa, uint32_t tableBytes, Read rd, Write wr, Expired expired,
                          bool *rolledBackOut = nullptr)
 {
@@ -365,63 +326,6 @@ inline const char *apply(const Plan &p, uint64_t tablePa, uint32_t tableBytes, R
     }
     return nullptr;
 }
-
-template <class Read>
-inline Fault readFault(const Plan &p, Read rd)
-{
-    Fault f;
-    if (p.error || p.bank == ~0u) return f;
-    f.fsr = rd(p.cb + kCbFsr);
-    f.farLo = rd(p.cb + kCbFarLo);
-    f.farHi = rd(p.cb + kCbFarHi);
-    f.fsynr0 = rd(p.cb + kCbFsynr0);
-    f.gfsr = rd(kGfsr);
-    f.gfsynr0 = rd(kGfsynr0);
-    return f;
-}
-
-// First-fit contiguous 4 KiB IOVA allocator with 1 unmapped guard page after every allocation.
-template <uint32_t TotalPages>
-struct IovaPool {
-    static_assert(TotalPages >= 2u && (TotalPages % 32u) == 0u, "TotalPages must be a positive multiple of 32");
-    uint32_t bits[TotalPages / 32u]{};
-
-    void reset() { memset(bits, 0, sizeof(bits)); }
-    bool used(uint32_t page) const { return page < TotalPages && ((bits[page / 32u] >> (page % 32u)) & 1u) != 0u; }
-    void set(uint32_t page, bool on) {
-        if (page >= TotalPages) return;
-        if (on) bits[page / 32u] |= 1u << (page % 32u);
-        else bits[page / 32u] &= ~(1u << (page % 32u));
-    }
-
-    bool alloc(uint32_t pageCount, uint32_t *firstPageOut, uint32_t startSearch = 0u) {
-        if (!pageCount || !firstPageOut || pageCount >= TotalPages || startSearch >= TotalPages) return false;
-        const uint32_t need = pageCount + 1u;   // +1 unmapped trailing guard page
-        uint32_t run = 0u;
-        for (uint32_t i = startSearch; i < TotalPages; ++i) {
-            if (!used(i)) {
-                if (++run == need) {
-                    const uint32_t first = i + 1u - need;
-                    for (uint32_t j = 0; j < need; ++j) set(first + j, true);
-                    *firstPageOut = first;
-                    return true;
-                }
-            } else {
-                run = 0u;
-            }
-        }
-        return false;
-    }
-
-    bool release(uint32_t firstPage, uint32_t pageCount) {
-        if (!pageCount || firstPage >= TotalPages || pageCount + 1u > TotalPages - firstPage) return false;
-        const uint32_t span = pageCount + 1u;
-        for (uint32_t j = 0; j < span; ++j)
-            if (!used(firstPage + j)) return false;
-        for (uint32_t j = 0; j < span; ++j) set(firstPage + j, false);
-        return true;
-    }
-};
 
 }  // namespace stage1
 }  // namespace sm8750smmu

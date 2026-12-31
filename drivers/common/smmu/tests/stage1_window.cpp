@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host tests for SmmuStage1Window.h: page tables, multi-stream planning, ASID isolation,
-// rollback on partial apply failure, symmetric teardown/reapply, and IOVA guard-page pool.
+// SmmuStage1Window.h: the page tables, the plan's bank and ASID, and the rollback of a bind that failed part of the way.
 #include "SmmuStage1Window.h"
 #include <cassert>
 #include <cstdio>
@@ -78,7 +77,7 @@ void testPageTablesAndWalk()
     std::vector<uint64_t> pas(sensCfg.totalPages());
     for (uint32_t i = 0; i < sensCfg.totalPages(); ++i)
         pas[i] = 0x8e0000000ull + uint64_t((i * 7u) % 4096u) * kPage;
-    assert(mapPages(sensCfg, tables.data(), 0u, pas.data(), sensCfg.totalPages(), 1u));
+    for (uint32_t i = 0; i < sensCfg.totalPages(); ++i) assert(mapPage(sensCfg, tables.data(), i, pas[i], 1u));
     for (uint32_t i = 0; i < sensCfg.totalPages(); ++i) {
         const uint32_t iova = sensCfg.iovaBase + i * kPage + (i & 0xfffu);
         assert(walk(sensCfg, tables.data(), tablePa, iova) == (pas[i] | (i & 0xfffu)));
@@ -86,17 +85,9 @@ void testPageTablesAndWalk()
     // Unmapped pages below and above the window fault (walk == 0).
     assert(walk(sensCfg, tables.data(), tablePa, sensCfg.iovaBase - kPage) == 0u);
     assert(walk(sensCfg, tables.data(), tablePa, sensCfg.iovaBase + sensCfg.windowBytes()) == 0u);
-    // Unmap slice and verify.
-    unmapPages(sensCfg, tables.data(), 100u, 8u);
-    assert(walk(sensCfg, tables.data(), tablePa, sensCfg.iovaBase + 99u * kPage) == pas[99u]);
-    assert(walk(sensCfg, tables.data(), tablePa, sensCfg.iovaBase + 100u * kPage) == 0u);
-    assert(walk(sensCfg, tables.data(), tablePa, sensCfg.iovaBase + 107u * kPage) == 0u);
-    assert(walk(sensCfg, tables.data(), tablePa, sensCfg.iovaBase + 108u * kPage) == pas[108u]);
-    assert(mapPage(sensCfg, tables.data(), 100u, 0x8f0000000ull, 1u));
-    assert(walk(sensCfg, tables.data(), tablePa, sensCfg.iovaBase + 100u * kPage) == 0x8f0000000ull);
 }
 
-void testPlanApplyTeardownAndMaskedSmr()
+void testPlanApplyRollbackAndMaskedSmr()
 {
     FakeSmmu smmu;
     // Sensors streams: compute-cb@3 -> 0x1003/mask 0x80 (0x1003, 0x1083) and 0x1043/mask 0x20 (0x1043, 0x1063).
@@ -132,40 +123,36 @@ void testPlanApplyTeardownAndMaskedSmr()
     assert(apply(p, tablePa, cfg.tableBytes(), rd, wr, never, &rb) == nullptr);
     assert((smmu.read(p.cb + kCbSctlr) & kSctlrRequired) == kSctlrRequired);
     assert((smmu.read(s2crOffset(5u)) & 0x300ffu) == 93u);
-    smmu.regs[p.cb + kCbFsr] = 0x40000002u;
-    smmu.regs[p.cb + kCbFarLo] = 0x40800000u;
-    const Fault f = readFault(p, rd);
-    assert(f.fsr == 0x40000002u && f.farLo == 0x40800000u);
 
-    // Symmetric teardown restores slot 5 to bank 40, invalidates newly created slots, and disables bank 93.
-    assert(teardown(p, rd, wr, never));
+    // A rollback of every slot restores slot 5 to bank 40, invalidates newly created slots, and disables bank 93.
+    assert(rollback(p, p.matchCount, rd, wr, never));
     assert((smmu.read(p.cb + kCbSctlr) & kSctlrM) == 0u);
     assert(smmu.read(smrOffset(5u)) == (0x80000000u | (0x80u << 16) | 0x1003u));
     assert(smmu.read(s2crOffset(5u)) == 40u);
     for (unsigned i = 1; i < p.matchCount; ++i)
         assert((smmu.read(smrOffset(p.matches[i].slot)) & 0x80000000u) == 0u);
 
-    // Re-planning and re-applying succeeds identically after teardown (even when unused slots keep last legal S2CR).
+    // Re-planning and re-applying succeeds identically after the rollback (even when unused slots keep last legal S2CR).
     const Plan p2 = plan(sensorSids, 4u, FakeSmmu::kWindowBytes, rd);
     assert(!p2.error && p2.bank == 93u);
     assert(apply(p2, tablePa, cfg.tableBytes(), rd, wr, never, &rb) == nullptr);
-    assert(teardown(p2, rd, wr, never));
+    assert(rollback(p2, p2.matchCount, rd, wr, never));
 
     // If QHEE refuses to restore an old S2CR, never republish its SMR against the new bank.
     const Plan p3 = plan(sensorSids, 4u, FakeSmmu::kWindowBytes, rd);
     assert(!p3.error && apply(p3, tablePa, cfg.tableBytes(), rd, wr, never, &rb) == nullptr);
     smmu.failWriteOffset = s2crOffset(5u);
-    assert(!teardown(p3, rd, wr, never));
+    assert(!rollback(p3, p3.matchCount, rd, wr, never));
     assert(!(smmu.read(smrOffset(5u)) & 0x80000000u));
     smmu.failWriteOffset = ~0u;
 
-    // Fresh unused slots with QHEE out-of-range reset S2CR (0x0300006e) tear down & reapply across multiple cycles.
-    const uint16_t cdspSids[5] = {0x1962u, 0x0c02u, 0x0c22u, 0x0c42u, 0x19c2u};
+    // Fresh unused slots with QHEE out-of-range reset S2CR (0x0300006e) bind and roll back again and again.
+    smmu.regs[smrOffset(5u)] = 0u;
     for (unsigned cycle = 0; cycle < 3u; ++cycle) {
-        const Plan cp = plan(cdspSids, 5u, FakeSmmu::kWindowBytes, rd);
-        assert(!cp.error && cp.matchCount == 5u && cp.bank == 93u);
+        const Plan cp = plan(sensorSids, 4u, FakeSmmu::kWindowBytes, rd);
+        assert(!cp.error && cp.matchCount == 4u && cp.bank == 93u);
         assert(apply(cp, tablePa, cfg.tableBytes(), rd, wr, never, &rb) == nullptr);
-        assert(teardown(cp, rd, wr, never));
+        assert(rollback(cp, cp.matchCount, rd, wr, never));
         for (unsigned i = 0; i < cp.matchCount; ++i) {
             assert((smmu.read(smrOffset(cp.matches[i].slot)) & 0x80000000u) == 0u);
             assert((smmu.read(s2crOffset(cp.matches[i].slot)) & 0x300ffu) == cp.bank);
@@ -212,29 +199,13 @@ void testForeignMaskRejectedAndPartialRollback()
     assert((smmu.read(smrOffset(p.matches[0].slot)) & 0x80000000u) == 0u);
 }
 
-void testIovaPool()
-{
-    IovaPool<64u> pool;
-    uint32_t a = 99u, b = 99u, c = 99u;
-    assert(pool.alloc(4u, &a) && a == 0u);       // pages 0..3 + guard 4
-    assert(pool.alloc(3u, &b) && b == 5u);       // pages 5..7 + guard 8
-    assert(!pool.release(20u, 2u));              // unallocated range rejected
-    assert(pool.release(0u, 4u));      // frees 0..3 + guard 4
-    assert(!pool.release(a, 4u));                // double release rejected
-    assert(pool.alloc(4u, &c) && c == 0u);       // reuses freed run
-    assert(pool.release(b, 3u));
-    assert(pool.release(c, 4u));
-    assert(!pool.alloc(64u, &c));                // needs +1 guard page
-}
-
 }  // namespace
 
 int main()
 {
     testPageTablesAndWalk();
-    testPlanApplyTeardownAndMaskedSmr();
+    testPlanApplyRollbackAndMaskedSmr();
     testForeignMaskRejectedAndPartialRollback();
-    testIovaPool();
     std::printf("PASS SmmuStage1Window host tests\n");
     return 0;
 }
