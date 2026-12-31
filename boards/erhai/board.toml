@@ -548,11 +548,26 @@ gpio_vol_up_bit = 0x00
 near_volume_bit = 0x02
 
 [touch]
-# Linux sm8750-erhai.dts nt36536@0: the SE4 pins (MISO, MOSI, CLK, CS), driven as GPIO, spi-max-frequency and the interrupt.
+# Linux sm8750-erhai.dts nt36536@0: the SE4 pins (MISO, MOSI, CLK, CS), spi-max-frequency and the interrupt.
 tlmm = 0x0f100000
 spi_pins = [48, 49, 50, 51]
 irq = 162
 spi_max_hz = 12000000
+
+[touch.engine]
+# QUPv3_1 SE4 (sm8750.dtsi spi4), its clocks in gcc-sm8750.c, and the wrapper's stream in the apps SMMU.
+engine = 0x00a90000
+gcc = 0x00100000
+vote_register = 0x52008
+wrapper_votes = 0x3c0000
+engine_vote = 0x4000000
+engine_votes = 0x1fc00000
+engine_rcg = 0x183dc
+smmu = 0x15000000
+smmu_size = 0x100000
+wrapper_sid = 0xa3
+# m-ahb, s-ahb, core, core2x and the engine's.
+branches = [0x23140, 0x23144, 0x23148, 0x2315c, 0x183cc]
 
 [rtc]
 # Linux sm8750-erhai.dts: pmk8550_sdam_2 rtc-offset@bc.
