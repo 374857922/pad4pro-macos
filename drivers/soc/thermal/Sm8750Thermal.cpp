@@ -498,18 +498,21 @@ void Sm8750Thermal::scaleCpu(unsigned d, unsigned thermalCeilingLevel, unsigned 
 
     int current = -1;
     int readStatus = 0;
+    unsigned publishedTarget = ceiling;
+    const bool fastTarget = schedState.fcSet[d].ready() && dom.canSet;
     if (fcGet[d].ready()) {
+        // The scheduler changes the level between two reads: the target and the level belong to one moment.
+        FcGuard guard(schedState.fcLock[d]);
         if (!scmi::fastLevelGet(fcGet[d], dom, current)) readStatus = -2;
+        if (fastTarget) publishedTarget = __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED);
     } else {
         readStatus = scmi::levelGet(channel, dom, d, current);
         if (!readStatus && current < 0) readStatus = -2;
+        if (fastTarget) publishedTarget = __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED);
     }
     if (!status) status = readStatus;
     residencyLevel[d] = (!status && current >= 0) ? current : -1;
 
-    const unsigned publishedTarget = (schedState.fcSet[d].ready() && dom.canSet)
-        ? __atomic_load_n(&ds.nextLevel, __ATOMIC_RELAXED)
-        : ceiling;
     if (!status && current == int(dom.count - 1) && publishedTarget == dom.count - 1) ++boostSamples[d];
 
     char name[48];
