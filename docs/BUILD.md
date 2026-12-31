@@ -457,7 +457,7 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 | 内容 | 升级时 |
 | --- | --- |
 | System 卷和 Preboot 卷 | 系统变了时换掉：新系统先写进空闲空间，它的元数据和存储位图读回核对，最后一步才切换过去；在这一步之前中断，旧系统还在，照常启动 |
-| ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，新的再换上来；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统） |
+| ESP 上的 `BOOT.BIN`、`UniXNU.efi` | 旧的先改名为 `BOOT.PREV.BIN`、`UniXNU.prev.efi`，新的再换上来；换了系统时改为删掉 `BOOT.PREV.BIN`（它配的是旧系统）；旧的 `BOOT.BIN` 上次启动没到桌面、又有 `BOOT.PREV.BIN` 时，它不留，`BOOT.PREV.BIN` 不动 |
 | ESP 上的 `VERSION`、`Ext4Dxe.efi`、`EFI/DARWIN/scan/`（系统扫描结果） | 换成新的 |
 | `boot_a` | 与新安装包相同时不动；不同时先试启动新的启动镜像，确认能进系统后再写入并整分区读回核对，失败时恢复原来的 `boot_a` 和 ESP 文件。两种情况都[标记为“启动成功”](INSTALL.md#会写哪些分区) |
 | 菜单配置 `EFI/UniXNU/unixnu.toml`、本机身份、传感器校准包 | 保留；没有传感器校准包时补上 |
@@ -469,9 +469,9 @@ python3 tools/install update --serial SERIAL --bundle ~/erhai-macos/build/bundle
 
 项目自己的组件（图形驱动、Wi‑Fi 和蓝牙服务、相机应用、命令行工具、外设固件）都在 `BOOT.BIN` 里，所以 `update` 会一起更新它们，见[架构](ARCHITECTURE.md#项目映像)。
 
-**含 Linux 的布局**：启动守卫的计数从 0.14.0 起存在 `macos_nvram` 分区，Ubuntu 里的 `boot-switch` 要跟着更新，否则 Ubuntu 连续开两次后会停在启动菜单。升级后在平板的 Ubuntu 里取得同一版本的源码，执行 `sudo apt install gcc python3`，再在源码目录执行 `sudo tools/boot-switch/linux/install`。
+**含 Linux 的布局**：从 1.2.0 或更早的版本升级后，Ubuntu 里的 `boot-switch` 要再更新一次，以前更新过的也一样：旧的每次进 Ubuntu 都会清掉 macOS 的失败计数，新版本起不来、中间又进过 Ubuntu 时，就不会自动改用上一版。0.14.0 之前的不认识存在 `macos_nvram` 分区的计数，Ubuntu 连续开两次后还会停在启动菜单。在平板的 Ubuntu 里取得同一版本的源码，执行 `sudo apt install gcc python3`，再在源码目录执行 `sudo tools/boot-switch/linux/install`。
 
-**回退**：新版本连续启动失败时，启动固件自动改用上一个版本 `BOOT.PREV.BIN`（这次升级换了系统时没有它）。要回到旧版本，用它的安装包和同版本的 `tools/install` 再运行一次 `update`：保留 Data 卷，旧版本的 macOS 不同时连 macOS 一起换回去。新 macOS 的应用升级过的数据（如照片、邮件的资料库）在旧版本里可能打不开。
+**回退**：新版本连续两次启动失败时，启动固件自动改用上一个版本 `BOOT.PREV.BIN`，下次开机再试一次新版本，还是起不来就一直用上一个版本，直到再次更新。从 1.2.0 或更早的版本第一次升级后不会一直用它：那个旧版本会清掉失败计数，每次开机都先试两次新版本；以后的升级就如上所说。这次升级换了系统时没有上一个版本。要回到旧版本，用它的安装包和同版本的 `tools/install` 再运行一次 `update`：保留 Data 卷，旧版本的 macOS 不同时连 macOS 一起换回去。新 macOS 的应用升级过的数据（如照片、邮件的资料库）在旧版本里可能打不开。
 
 ### 只重装 macOS
 

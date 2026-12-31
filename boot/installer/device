@@ -144,6 +144,10 @@ clear-boot-state)
 clear-guard)
     write_guard ''
     ;;
+fail-guard)
+    # A guard record (sequence 1) with boot_bin at 2: BOOT.PREV.BIN starts next (boot/guard/boot_guard.h).
+    write_guard '\102\107\122\104\001\000\000\000\001\000\000\000\000\002\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\265\275\370\326'
+    ;;
 set-next-boot)
     # One-shot request [target, ~target] at SDAM_OFFSET+0..+1 (boot/stage0/handoff.h).
     case "${2:-}" in

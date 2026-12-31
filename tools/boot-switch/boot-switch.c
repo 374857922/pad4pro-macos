@@ -584,12 +584,12 @@ static void nvram_close(struct nvram_ctx *c)
     free(c->block);
 }
 
-static int linux_guard_clear(const char *file_override)
+static int linux_guard_unpause(const char *file_override)
 {
     struct nvram_ctx c;
     struct boot_guard_io io;
     if (nvram_open(file_override, 1, &c, &io) != 0) return -1;
-    int rc = boot_guard_clear(&io);
+    int rc = boot_guard_unpause(&io);
     if (rc != 0) fprintf(stderr, "boot-switch: failed to write the boot guard to %s\n", BOOT_GUARD_PART_NAME);
     nvram_close(&c);
     return rc;
@@ -719,7 +719,7 @@ int main(int argc, char **argv)
 #ifdef __linux__
         if (check_target_installed(target_id, canonical) != 0) return 1;
         if (linux_sdam_op(opts.mailbox_file, 1, target_id) != 0) return 1;
-        (void)linux_guard_clear(opts.nvram_file);
+        (void)linux_guard_unpause(opts.nvram_file);
         if (!opts.no_reboot && trigger_os_reboot() != 0) {
             (void)linux_sdam_op(opts.mailbox_file, 2, 0);
             return 1;
@@ -741,7 +741,7 @@ int main(int argc, char **argv)
     if (strcmp(opts.cmd, "boot-stage") == 0) {
         return linux_sdam_boot_stage(opts.mailbox_file) == 0 ? 0 : 1;
     }
-    return linux_guard_clear(opts.nvram_file) == 0 ? 0 : 1;
+    return linux_guard_unpause(opts.nvram_file) == 0 ? 0 : 1;
 #elif defined(__APPLE__)
     return macos_kext_op("clear-attempts", kCFBooleanTrue) == 0 ? 0 : 1;
 #endif

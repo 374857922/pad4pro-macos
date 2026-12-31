@@ -109,24 +109,35 @@ static inline enum boot_launcher_outcome boot_launcher_timeout_outcome(
         : BOOT_OUTCOME_FASTBOOT;
 }
 
-/* DarwinBoot bundle selection from the guard's `boot_bin` count. */
+/* DarwinBoot bundle selection from the guard's `boot_bin` (boot_guard.h). */
 enum boot_darwin_bundle_choice {
     BOOT_DARWIN_TRY_PRIMARY = 0, /* load BOOT.BIN (fall back to BOOT.PREV.BIN on pre-exit error) */
-    BOOT_DARWIN_USE_PREV    = 1  /* BOOT.BIN failed twice in a row; load BOOT.PREV.BIN directly */
+    BOOT_DARWIN_USE_PREV    = 1  /* BOOT.BIN failed; load BOOT.PREV.BIN directly */
 };
 
-static inline enum boot_darwin_bundle_choice boot_darwin_select_bundle(stage0_u32 boot_bin_attempts)
+static inline enum boot_darwin_bundle_choice boot_darwin_select_bundle(stage0_u32 boot_bin)
 {
-    return (boot_bin_attempts >= BOOT_GUARD_PAUSE_ATTEMPTS)
+    return (boot_bin != 0U && boot_bin % 2U == 0U)
         ? BOOT_DARWIN_USE_PREV
         : BOOT_DARWIN_TRY_PRIMARY;
+}
+
+/* Once the file a start chose does not load: the other one, a single time. Returns 0 when both were tried. */
+static inline int boot_darwin_try_other(int *used_prev, int *tried_other)
+{
+    if (*tried_other) {
+        return 0;
+    }
+    *tried_other = 1;
+    *used_prev = !*used_prev;
+    return 1;
 }
 
 /*
  * Record a DarwinBoot launch right before ExitBootServices:
  *   - Clears `launcher` because UniXNU.efi reached OS handoff;
- *   - Increments `boot_bin` when booting primary BOOT.BIN, or latches it to
- *     at least BOOT_GUARD_PAUSE_ATTEMPTS when falling back to BOOT.PREV.BIN;
+ *   - Moves `boot_bin` on by the file that boots, to 1 when BOOT.PREV.BIN was to start and did
+ *     not load;
  *   - Increments `macos` on every macOS boot attempt.
  */
 static inline int boot_darwin_record_attempt(const struct boot_guard_io *io, int used_prev)
@@ -141,11 +152,11 @@ static inline int boot_darwin_record_attempt(const struct boot_guard_io *io, int
     g = st.g;
     g.launcher = 0U;
     if (used_prev) {
-        if (g.boot_bin < BOOT_GUARD_PAUSE_ATTEMPTS) {
-            g.boot_bin = BOOT_GUARD_PAUSE_ATTEMPTS;
-        }
+        g.boot_bin = g.boot_bin < BOOT_GUARD_ON_PREV ? BOOT_GUARD_ON_PREV : BOOT_GUARD_ON_PREV_AGAIN;
+    } else if (boot_darwin_select_bundle(g.boot_bin) == BOOT_DARWIN_USE_PREV) {
+        g.boot_bin = 1U;
     } else {
-        g.boot_bin = boot_guard_inc(g.boot_bin);
+        g.boot_bin = g.boot_bin < BOOT_GUARD_ON_PREV ? boot_guard_inc(g.boot_bin) : BOOT_GUARD_ON_PREV + 1U;
     }
     g.macos = boot_guard_inc(g.macos);
     return boot_guard_store(io, &st, &g);
@@ -171,14 +182,14 @@ static inline int bh_str_eq(const char *a, const char *b)
     return *a == '\0' && *b == '\0';
 }
 
-/* Consecutive unconfirmed attempts of `entry_id` (macOS counts BOOT.BIN too; Android is not counted). */
+/* Consecutive unconfirmed attempts of `entry_id` (Android is not counted). */
 static inline unsigned boot_entry_attempts(const char *entry_id, const struct boot_guard *guard)
 {
     if (!entry_id || !guard) {
         return 0U;
     }
     if (bh_str_eq(entry_id, "macos")) {
-        return guard->macos >= guard->boot_bin ? guard->macos : guard->boot_bin;
+        return guard->macos;
     }
     if (bh_str_eq(entry_id, "linux")) {
         return guard->linux_os;
@@ -190,8 +201,8 @@ static inline unsigned boot_entry_attempts(const char *entry_id, const struct bo
  * Whether `entry_id` has exhausted its automatic boot budget:
  *   - Linux pauses after 2 consecutive unconfirmed boots;
  *   - macOS without BOOT.PREV.BIN pauses after 2 consecutive unconfirmed boots;
- *   - macOS with BOOT.PREV.BIN lets DarwinBoot fall back on attempts 3..4 and
- *     pauses after 4 consecutive unconfirmed boots (2 on BOOT.BIN + 2 on BOOT.PREV.BIN);
+ *   - macOS with BOOT.PREV.BIN pauses after 4 consecutive unconfirmed boots
+ *     (BOOT.BIN twice, BOOT.PREV.BIN, and BOOT.BIN once more);
  *   - Android is never counted and never paused here.
  */
 static inline int boot_entry_should_pause(
@@ -359,7 +370,7 @@ static inline struct boot_menu_decision boot_apply_handoff_policy_ex(
                 d.notice        = "macOS failed twice in a row; Install and update selected";
             }
         } else if (bh_str_eq(chosen_id, "macos") && has_macos_prev &&
-                   guard->boot_bin >= BOOT_GUARD_PAUSE_ATTEMPTS &&
+                   boot_darwin_select_bundle(guard->boot_bin) == BOOT_DARWIN_USE_PREV &&
                    d.notice == (const char *)0) {
             d.notice = "BOOT.BIN failed twice; loading previous BOOT.BIN";
         }
@@ -585,10 +596,15 @@ static inline int boot_record_entry_failure(
         return boot_guard_note_linux(io) != 0U ? 0 : -1;
     }
     if (bh_str_eq(entry_id, "macos")) {
+        struct boot_guard_state st;
         struct boot_guard g;
-        boot_guard_read(io, &g);
-        int used_prev = (boot_darwin_select_bundle(g.boot_bin) == BOOT_DARWIN_USE_PREV) ? 1 : 0;
-        return boot_darwin_record_attempt(io, used_prev);
+
+        /* Neither file was started: `boot_bin` stays. */
+        boot_guard_load(io, &st);
+        g = st.g;
+        g.launcher = 0U;
+        g.macos = boot_guard_inc(g.macos);
+        return boot_guard_store(io, &st, &g);
     }
     return 0;
 }

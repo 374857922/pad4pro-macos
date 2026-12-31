@@ -171,18 +171,22 @@ On the tablet:
 2. When there is a new version, "Update installer to N" is shown; hold to start. The tablet downloads the new version's `installer.img` (96 MiB), checks it and writes it to the ESP in the place of the installation environment there. This step does not touch macOS, Android, Ubuntu or `boot_a`; if the network or the power goes, the environment there still works, and doing it again takes the download up where it stopped. When it does not fit on the ESP, nothing is written and the screen says how much it takes and how much is free.
 3. Tap "Restart". The tablet stops at the boot menu; choose "Install and update" again, which now starts the new version's environment, then "Update to N", and hold to start. Without a choice the tablet starts the default system after a while as usual, and this step can be done from the boot menu at any later time.
 
+An update does not touch Ubuntu. With Ubuntu installed, and coming from 1.2.0 or earlier, start Ubuntu once after the update and [update `boot-switch` there](BUILD.en.md#upgrading-from-a-computer). The old one clears the count of macOS's failed starts whenever Ubuntu starts, so a new version that does not start is not replaced by the previous one when Ubuntu is used in between.
+
+After the first update from 1.2.0 or earlier, the previous version does not stay when the new one does not start: that older version clears the count as well, so every start tries the new one twice first. Later updates behave as described below.
+
 With the same macOS version, "Update to N" downloads only the one Apple file the kernel collection needs and this version's prebuilt archives, about 45 MiB together, and `installer.img` (96 MiB) when the ESP does not hold this version's environment yet, and builds the new boot payload in memory:
 
 | Item | On update |
 | --- | --- |
-| `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are kept as `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written |
+| `BOOT.BIN`, `UniXNU.efi` on the ESP | The old ones are kept as `BOOT.PREV.BIN` and `UniXNU.prev.efi`, then the new ones are written; a `BOOT.BIN` whose last start did not reach the desktop is not kept when there is a `BOOT.PREV.BIN`, which then stays |
 | `VERSION`, `Ext4Dxe.efi` and the installation environment on the ESP | Replaced |
 | `boot_a` | Unchanged when it equals the new version's; otherwise the new one is written and read back, and on failure the original `boot_a` and ESP files are restored. Either way it is marked as started successfully, as on a fresh installation |
 | Menu configuration, device identity, sensor calibration pack | Kept |
 | The macOS system with your files and settings, Android, Ubuntu, the partition layout | Not touched |
 | The iBoot system container (on the `macos` partition, with none of your files) | Given the iSCPreboot volume when it lacks it |
 
-The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command line tools, peripheral firmware) are all in `BOOT.BIN`, so an update replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image). When the new version fails to boot repeatedly, the boot firmware falls back to the previous `BOOT.PREV.BIN` by itself.
+The project's own components (graphics driver, Wi‑Fi and Bluetooth services, camera app, command line tools, peripheral firmware) are all in `BOOT.BIN`, so an update replaces them too; see [Architecture](ARCHITECTURE.en.md#project-image). When the new version fails to start twice in a row, the boot firmware falls back to the previous `BOOT.PREV.BIN` by itself. The next start tries the new version once more; if that fails too, the previous one stays until the next update; the status panel then shows its version as "Previous".
 
 The macOS system and its data stay as they are, and so do the accounts, passwords and files on it. On a system updated from 0.14.x or earlier where another administrator was created in Users & Groups, the account created during installation still cannot pass the password checks of Find My Mac and Open Anyway; that administrator can enable it in Terminal: `sysadminctl -secureTokenOn INSTALLED_ACCOUNT -password - -adminUser ADMINISTRATOR -adminPassword -`.
 

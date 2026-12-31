@@ -5,7 +5,6 @@
 """Standalone host installation, upgrade and recovery transactions."""
 import argparse
 import base64
-import binascii
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 import hashlib
@@ -160,6 +159,7 @@ UNFINISHED = ('Android has not finished a system update, and this erases the par
 
 class Installer:
     boot_unmarked = False
+    failed = False   # an update found starts of BOOT.BIN that did not reach the desktop, and a BOOT.PREV.BIN beside it
     earlier_backup = None   # the tablet's, from its ESP
 
     def __init__(self, args, fastboot=None, serial=None, board_toml=BOARD['TOML'], gop_toml=BOARD['GOP']):
@@ -930,9 +930,10 @@ class Installer:
 
     def name_files(self, files, esp, replaced=False):
         """Give the staged files their names: (ESP path, the name the file there keeps, or None) pairs. With the system REPLACED,
-        the previous BOOT.BIN, which was for the system before, goes first."""
+        the previous BOOT.BIN, which was for the system before, goes first, and before it the count that starts it."""
         with self.mounted_esp(esp, write=True):
             if replaced:
+                self.channel.run('installer-device clear-guard')
                 self.channel.run('rm -f /run/esp/EFI/DARWIN/BOOT.PREV.BIN')
             for target, previous in files:
                 path = '/run/esp/' + target
@@ -988,12 +989,15 @@ class Installer:
         except TimeoutError as exc:
             raise TimeoutError(f'Trial boot did not return to the RAM installer within {TRIAL_RECONNECT_SECONDS} s ({exc}); '
                                + timed_out) from None
+        return self.boot_guard() == (0, 0, 0, 0)
+
+    def boot_guard(self):
+        """The boot guard counters (decode_guard), None when they do not read."""
         guard = re.search(r'^GUARD_B64=(\S*)$', self.channel.run('installer-device check-default-boot'), re.M)
         try:
-            guard = base64.b64decode(guard[1]) if guard else b''
-        except binascii.Error:
-            return False
-        return len(guard) == 2 * GUARD_RECORD_BYTES and decode_guard(guard) == (0, 0, 0, 0)
+            return decode_guard(base64.b64decode(guard[1])) if guard else None
+        except ValueError:
+            return None
 
     def verify_boot_target(self, table, boot_target):
         """Try the hooked boot_a image before it is flashed."""
@@ -1175,6 +1179,7 @@ class Installer:
         with self.mounted_esp(esp_device):
             need(self.esp_has(identity.FILE), f'The ESP has no {identity.FILE}: an installation stopped part way. Finish it the way it '
                  'was started, with tools/install resume or on the tablet; nothing was written')
+            has_previous = self.esp_has('EFI/DARWIN/BOOT.PREV.BIN')
         code = (self.name_staged(system, esp_device) or installed).get('root_code_sha256')
         replace = self.args.reinstall_system or system.differs() or code != self.manifest['root_code_sha256']
         new_system = None
@@ -1202,7 +1207,9 @@ class Installer:
             self.preview('remove EFI/DARWIN/BOOT.PREV.BIN (the previous BOOT.BIN is for the replaced system)')
         else:
             print(f'System: {system.system(system.installed)[0]}, this bundle\'s; the System and Preboot volumes are not written', flush=True)
-        managed = [(role, rel, None if replace and role == 'payload' else previous)
+        # While a start of BOOT.BIN has not reached the desktop, the previous one, which is of the same system, stays.
+        self.failed = has_previous and (self.boot_guard() or (0, 0, 0, 0))[1] != 0
+        managed = [(role, rel, None if (replace or self.failed) and role == 'payload' else previous)
                    for role, rel, previous in ESP_FILES if role in self.manifest['files']]
 
         backup = self.work / 'update-backup' / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
@@ -1306,6 +1313,8 @@ class Installer:
         if changed:
             self.name_files([(rel, prev_rel if role in live and rel not in before else None) for role, rel, prev_rel in changed],
                             esp_device, replace)
+            # At once: with the new BOOT.BIN in place, the count of the old one would start BOOT.PREV.BIN.
+            self.channel.run('installer-device clear-guard')
 
         # The tool reads the store anew, as the system written above marked its pages there. Before boot_a: a failure here must not
         # come between writing boot_a and marking it.
@@ -1348,10 +1357,7 @@ class Installer:
                              'rm -f /run/esp/EFI/UniXNU/unixnu.toml && sync; '
                              'if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
         if not healthy:
-            # The previous BOOT.BIN is for the system replaced: with a new system, the ESP keeps this bundle's files.
-            if backed_up and not replaced:
-                self.install_files(backed_up, esp_device)
-            self.channel.run('installer-device clear-guard')
+            self.put_back(backed_up, replaced, esp_device)
             self.to_bootloader()
             self.fb.flash('boot_a', backup / 'boot_a.img')
             self.reconnect()
@@ -1367,13 +1373,19 @@ class Installer:
         got = self.channel.run('sha256sum /dev/disk/by-partlabel/boot_a').split()[:1]
         if got != [want_boot_sha]:
             print('WARNING updated boot_a readback differed; restoring original boot_a.', flush=True)
-            if backed_up and not replaced:
-                self.install_files(backed_up, esp_device)
+            self.put_back(backed_up, replaced, esp_device)
             self.to_bootloader()
             self.fb.flash('boot_a', backup / 'boot_a.img')
             self.fb.run('reboot')
             need(False, 'Updated boot_a readback mismatch; restored original boot_a ' +
                  (REPLACED_ROLLBACK if replaced else 'and ESP files'))
+
+    def put_back(self, backed_up, replaced, esp_device):
+        """The ESP files from before this update, BACKED_UP, but none when the system they go with was REPLACED: the ESP then keeps
+        this bundle's. The boot guard goes with the BOOT.BIN that is there now, which may be the one that failed before."""
+        if backed_up and not replaced:
+            self.install_files(backed_up, esp_device)
+        self.channel.run('installer-device ' + ('fail-guard' if self.failed and not replaced else 'clear-guard'))
 
     def write_system(self, update):
         """Write a system_disk.StoreUpdate, which replaces the System and Preboot volumes: the new pages, all free in the installed

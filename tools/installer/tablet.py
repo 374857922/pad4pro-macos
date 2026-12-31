@@ -993,8 +993,7 @@ class TabletInstaller(main.Installer):
         try:
             self.fb.flash('boot_a', sealed)
         except (ValueError, OSError):
-            if backed_up and not replaced:
-                self.install_files(backed_up, esp_device)
+            self.put_back(backed_up, replaced, esp_device)
             self.fb.flash('boot_a', backup / 'boot_a.img')
             raise
 

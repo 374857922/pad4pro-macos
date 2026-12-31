@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline acceptance of the installer on the tablet: the local backend over partition files and a scratch sysfs, the
 four transactions against the host route's writes, a stop after every write, and the interface protocol."""
+import base64
 import contextlib
 from dataclasses import replace
 import io
@@ -216,6 +217,9 @@ class FakeShell(LocalSerial):
         if command == 'installer-device clear-guard':
             t.failed_starts = 0
             return ''
+        if command == 'installer-device check-default-boot':
+            guard = host.guard_record(1, boot_bin=t.failed_starts) + bytes(64)
+            return f'GUARD_B64={base64.b64encode(guard).decode()}\nCONSOLE\n'
         if words[:2] == ['installer-device', 'write-table']:
             fake = host.FakeSerial(t.table, b'')
             fake.run(command)

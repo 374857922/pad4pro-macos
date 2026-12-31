@@ -13,19 +13,20 @@
 //   - "request-next" = "macos" | "linux" | "android" | "menu" | "fastboot" | "none"
 //     (root or the console user, CallerPrivilege.h): rejects OS targets not
 //     present in installed-os, writes the Stage 0 one-shot request to PMIC
-//     SDAM2 via serialized kernel SPMI helpers and clears the guard, or clears
-//     the one-shot request when given "none". A pending "fastboot" request is
-//     cleared on kIOMessageSystemWillPowerOff so powering off never enters
-//     fastboot on the next cold boot.
+//     SDAM2 via serialized kernel SPMI helpers and clears the guard's counts
+//     that pause the menu, or clears the one-shot request when given "none".
+//     A pending "fastboot" request is cleared on kIOMessageSystemWillPowerOff
+//     so powering off never enters fastboot on the next cold boot.
 //   - "clear-attempts" = true (root or the console user, for the
 //     LoginWindow/Aqua LaunchAgent): clears the boot guard counters once
-//     macOS reaches the login window or desktop.
+//     macOS reaches the login window or desktop, and publishes "on-previous".
 //
 // Read-only IORegistry properties:
 //   - "have-android" (boolean): STAGE0_ID_ANDROID bit from installed-os.
 //   - "have-linux" (boolean): STAGE0_ID_LINUX bit from installed-os.
 //   - "pending-next" (string, present only while a valid SDAM2 request exists):
 //     "macos" | "linux" | "android" | "menu" | "fastboot".
+//   - "on-previous" (boolean): macOS runs from BOOT.PREV.BIN, as BOOT.BIN failed to start.
 
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
@@ -304,7 +305,7 @@ IOReturn ErhaiBootMailbox::setProperties(OSObject *properties)
         IOLockLock(fLock);
         const struct stage0_sdam_io io = sdamIo();
         const int wrote = stage0_sdam_request_write(&io, target);
-        if (wrote == 0) (void)boot_guard_clear(&kGuardIo);
+        if (wrote == 0) (void)boot_guard_unpause(&kGuardIo);
         publishPendingLocked();
         IOLockUnlock(fLock);
         return wrote == 0 ? kIOReturnSuccess : kIOReturnIOError;
@@ -317,6 +318,9 @@ IOReturn ErhaiBootMailbox::setProperties(OSObject *properties)
 
         IOLockLock(fLock);
         const int rc = boot_guard_clear(&kGuardIo);
+        struct boot_guard guard;
+        boot_guard_read(&kGuardIo, &guard);
+        setProperty("on-previous", boot_guard_settled(guard.boot_bin) != 0 ? kOSBooleanTrue : kOSBooleanFalse);
         IOLockUnlock(fLock);
         if (rc == 0) {
             IOLog("ErhaiBootMailbox: clear-attempts ok\n");

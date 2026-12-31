@@ -73,8 +73,8 @@ Apple 设备树的主体在构建时由 `boot/adt/` 从板级参数生成，随 
 安装包里的系统用 `--reset-after 0` 构建，打开启动守卫：
 
 - 开机时内核让 Gunyah 看门狗一直上膛，180 秒内没有启动 WindowServer 就复位，回到 Stage 0；
-- 桌面就绪后，`org.erhai.boot-healthy` 运行 `boot-switch clear-attempts`，清零尝试计数；
-- UniXNU 和 DarwinLoader 按计数回退：`BOOT.BIN` 连续两次没有清零就改用 `BOOT.PREV.BIN`（上一个版本），仍然失败就暂停 macOS 的自动启动，菜单改选“安装与更新”，见[安装环境](#安装环境)。
+- 桌面就绪后，`org.erhai.boot-healthy` 运行 `boot-switch clear-attempts`，清零尝试计数；Ubuntu 到了登录界面也运行它，但和点名要下一次启动哪个系统、从菜单进 fastboot 一样，只清掉让菜单暂停的计数，不清 `BOOT.BIN` 的；
+- UniXNU 和 DarwinLoader 按计数回退：`BOOT.BIN` 连续两次没到桌面，就改用 `BOOT.PREV.BIN`（上一个版本）。起不来，和中途没电、被强按关机，固件分不出来，所以用过一次 `BOOT.PREV.BIN` 之后，下一次开机再试一次 `BOOT.BIN`：到了桌面就照常用它；又没到，就回到 `BOOT.PREV.BIN`，它到了桌面以后每次开机直接用它，直到更新换掉坏的 `BOOT.BIN`。`BOOT.BIN` 上次启动没到桌面、又有 `BOOT.PREV.BIN` 时，更新不留它；这次更新撤回时，放回去的 `BOOT.BIN` 仍算失败过。没有 `BOOT.PREV.BIN` 或它读不出来时，再试 `BOOT.BIN`。这些都记在一个数 `boot_bin` 里，见 `boot/guard/boot_guard.h`。macOS 连续四次（没有 `BOOT.PREV.BIN` 时两次）没到桌面，就暂停它的自动启动，菜单改选“安装与更新”，见[安装环境](#安装环境)。
 
 尝试计数存在 `macos_nvram` 分区开头的两个 4 KiB 槽里，每个槽一条带序号和 CRC32 的记录，两个槽轮流写，写盘用强制写入（FUA）；读的时候取有效且序号较新的一条，两条都无效就当作全零。所以断电最多丢掉最后一次更新。板级 UEFI、macOS 的驱动和 Ubuntu 的 `boot-switch` 都按 GPT 类型和名字认出这个分区，只写这一个分区。PMIC SDAM2 只放丢了也没有害处的东西：一次性启动请求丢了只是按默认项开机，其余是诊断字节。
 
