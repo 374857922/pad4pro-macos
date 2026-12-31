@@ -33,6 +33,14 @@ COVER_RULE = 'Erhai cover multitouch'
 SANDBOX = 'com.apple.security.sandbox'
 SANDBOX_SYSCTLBYNAME = '_k27_sandbox_sysctlbyname'
 
+# Sysctls for the kernel's own tests that any program may write: a series patch keeps them in DEBUG kernels.
+TEST_SYSCTLS = (
+    'debug_num_swap_files_configured', 'kern_file_perm_guard_exception', 'kern_sched_task_set_no_smt',
+    'kern_sched_thread_set_no_smt', 'kern_thread_block_hint', 'kern_turnstiles_test_lock', 'kern_turnstiles_test_unlock',
+    'kern_unwedge_thread', 'kern_wedge_thread', 'vm_dbg_range_lock_wakeup', 'vm_dbg_vm_entry_lock_block',
+    'vm_dbg_vm_entry_read_count', 'vm_fbdp_no_panic', 'vm_footprint_suspend', 'vm_footprint_suspend_allowed',
+    'vm_panic_object_not_alive', 'vm_task_no_footprint_for_debug')
+
 CODE = '__TEXT_EXEC'
 # A moved code segment keeps its offset in the collection's 16 KiB page, so the low 12 bits that
 # ADD and LDR add to an ADRP page stay valid.
@@ -127,6 +135,15 @@ def check_trackpad(bundles, executables):
     print(f'{MT_RULE} and {COVER_RULE} backed by {MT_DRIVER} fileset entry')
 
 
+def check_sysctls(symbols):
+    symbols = set(symbols)
+    if '_sysctl__vm_region_footprint' not in symbols:
+        raise ValueError('The kernel has no symbols of its sysctls to check')
+    left = [name for name in TEST_SYSCTLS if f'_sysctl__{name}' in symbols]
+    if left:
+        raise ValueError(f'Test sysctls that any program may write are in the kernel: {", ".join(left)}')
+
+
 def readback(path, expected, codeless):
     sys.path.insert(0, str(KC_DIR))
     from fileset_kc import Kernelcache
@@ -136,6 +153,7 @@ def readback(path, expected, codeless):
     plist = plistlib.loads(collection.data[start:start + info['size']].rstrip(b'\0'))
     bundles = plist['_PrelinkInfoDictionary']
     check_trackpad(bundles, collection.entries)
+    check_sysctls(name for name, *_ in collection.symbols(collection.macho('com.apple.kernel')))
     names = {b['CFBundleIdentifier'] for b in bundles}
     for b in bundles:
         missing = set(b.get('OSBundleLibraries', {})) - names

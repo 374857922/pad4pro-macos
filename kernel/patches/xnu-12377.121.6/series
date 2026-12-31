@@ -102,7 +102,7 @@ local/arm64-inner-shareable-normal-memory.patch
 local/persona-serve-pidinfo-by-audit-token.patch
 local/sched-keep-the-compositor-s-thread-groups-critical-and-fix-c.patch
 local/codesign-pass-exec-and-the-caller-in-launch-constraint-data.patch
-local/vm-build-the-footprint_suspend-sysctls-only-in-DEBUG-kernels.patch
+local/sysctl-build-test-switches-anybody-can-write-only-for-DEBUG.patch
 local/arm64-el0-timebase-fasttrap.patch
 local/vm-preserve-transient-shared-cache-page-faults.patch
 local/vm-16-KiB-pages-for-programs-on-a-kernel-of-4-KiB-pages.patch
