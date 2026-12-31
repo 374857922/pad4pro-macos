@@ -1120,12 +1120,16 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(t.table, table)
                 self.assertFalse([event for event in t.events if event[0] in ('erase', 'format', 'table')])
 
+    def beside_games(self, table):
+        """TABLE with a partition of the user's own after macOS."""
+        macos = table.part(MACOS_NAME)
+        first = macos.last - host.GIB // host.SECTOR + 1
+        return replace(table, parts=[replace(p, last=first - 1) if p is macos else p for p in table.parts] + [
+            replace(macos, number=macos.number + 1, name='games', first=first, guid=host.GUID)])
+
     def test_a_partition_of_the_users_stays_and_stops_what_changes_the_table(self):
         t, _ = self.install('android-macos')
-        macos = t.table.part(MACOS_NAME)
-        first = macos.last - host.GIB // host.SECTOR + 1
-        t.table = table = replace(t.table, parts=[replace(p, last=first - 1) if p is macos else p for p in t.table.parts] + [
-            replace(macos, number=macos.number + 1, name='games', first=first, guid=host.GUID)])
+        t.table = table = self.beside_games(t.table)
         games = t.root / 'dev/disk/by-partlabel/games'
         games.write_bytes(b'saves' * 1000)
         t.sysfs()
@@ -1382,6 +1386,22 @@ class TabletFlows(unittest.TestCase):
                 self.run_installer(self.installer(t, 'install', layout, run=1))
                 self.run_installer(self.installer(t, 'restore-android'))
                 self.assertEqual(t.table, before)
+
+    def test_restore_android_does_not_ask_for_a_partition_of_the_users_that_is_gone(self):
+        t, _ = self.install('android-macos')
+        t.table = self.beside_games(t.table)
+        t.sysfs()
+        # Android installed again, so the reinstallation makes a new backup, of the table with the partition.
+        (t.root / 'dev/disk/by-partlabel/boot_a').write_bytes(
+            host.sealed_android(self.fx.android_kernel, VERSION_PROPS | {'com.android.build.boot.security_patch': '2026-11-05'}))
+        self.run_installer(self.installer(t, 'reinstall-macos', run=1))
+        self.assertIn(b'games', self.esp_files(t)[tablet.BACKUP + '/table.txt'])
+        with self.assertRaisesRegex(ValueError, r'does not know: games \(number 19\)'):
+            self.run_installer(self.installer(t, 'restore-android', run=2))
+        t.table = replace(t.table, parts=[p for p in t.table.parts if p.name != 'games'])
+        t.sysfs()
+        self.run_installer(self.installer(t, 'restore-android', run=3))
+        self.assertEqual(t.table, host.stock_table())
 
     def test_restore_android_asks_what_the_android_there_now_needs(self):
         """Boot images from before an update do not start the updated system, and macOS would be gone (#970)."""

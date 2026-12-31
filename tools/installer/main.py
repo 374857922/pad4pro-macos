@@ -1445,7 +1445,7 @@ class Installer:
         need(digest(backup / 'table.txt') == record['table_sha256'], 'GPT backup differs from saved record')
         validate_own(self.table)
         saved = parse((backup / 'table.txt').read_text())
-        kind = validate_own(saved)
+        kind = validate(saved)   # a partition of the user's own in it may be gone by now, and stock() leaves it out
         place = lambda table: [(p.number, p.first, p.last, p.name, p.guid) for p in table.parts[:14]]
         need(place(saved) == place(self.table), 'Protected partitions differ from backup')
         saved.parts[:14] = self.table.parts[:14]

@@ -146,7 +146,8 @@ def captured(table):
              'Disk identifier (GUID): ' + table.guid,
              f'First usable sector is 6, last usable sector is {table.last}']
     for p in table.parts:
-        lines.append(f'{p.number:3} {p.first} {p.last} 1.0 GiB  FFFF {p.name}')
+        shown = p.name if len(p.name) <= 22 else p.name[:19] + '...'
+        lines.append(f'{p.number:4} {p.first:15} {p.last:15}   1.0 GiB     FFFF  {shown}')
     for p in table.parts:
         lines += [f'Partition GUID code: {p.kind}', f'Partition unique GUID: {p.guid}',
                   f'First sector: {p.first}', f'Last sector: {p.last}', f'Attribute flags: {p.flags}',
@@ -628,7 +629,8 @@ class MailboxReport(unittest.TestCase):
             (fakebin / 'sgdisk').write_text(
                 '#!/bin/sh\n'
                 'case "$1" in\n'
-                '--print) printf "   6  1  2  1.0 KiB  EF00  macos_esp\\n   7  3  4  8.0 MiB  FFFF  macos_nvram\\n" ;;\n'
+                '--print) printf "   6  1  2  1.0 KiB  EF00  macos_esp\\n   7  3  4  8.0 MiB  FFFF  macos_nvram\\n"\n'
+                '    printf "   8  5  6  1.0 GiB  8300  my macos_nvram\\n   9  7  8  1.0 GiB  8300   macos_nvram\\n" ;;\n'
                 f'--info=7) printf "Partition GUID code: %s (Unknown)\\n" "$(cat {shlex.quote(str(nvram_type))})" ;;\n'
                 'esac\n'
             )
@@ -1013,6 +1015,31 @@ class Acceptance(unittest.TestCase):
         for writes in (lambda: plan(table, 'macos', 0), lambda: give_to_macos(table, linux_gib=61)):
             with self.assertRaisesRegex(ValueError, r'does not know: games \(number 21\).*nothing was written'):
                 writes()
+
+    def test_partitions_of_the_users_may_have_any_name(self):
+        table, _ = self.with_another(distinct(installed_table()))
+        *rest, mine = table.parts
+        size = 1024
+        for names_ in (('',), ('', ''), ('My games',), ('Games', 'Games'), ("it's mine", ' macos'),
+                       ('Games and saves of mine: 1', 'Games and saves of mine: 2')):
+            with self.subTest(names=names_):
+                own = [replace(mine, number=30 + i, name=name, first=mine.first + i * size, last=mine.first + (i + 1) * size - 1)
+                       for i, name in enumerate(names_)]
+                found = parse(captured(replace(table, parts=rest + own)))
+                self.assertEqual(found, replace(table, parts=rest + own))
+                self.assertEqual((validate(found), others(found)), ('linux-macos', own))
+                with self.assertRaisesRegex(ValueError, 'does not know: .*number 30.*nothing was written'):
+                    plan(found, 'macos', 0)
+        # One the installer finds by its name is not another's to have.
+        for name in (MACOS_NAME, 'userdata', 'persist', 'boot_a'):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    ValueError, 'Duplicate partition names|Expected exactly one|Unrecognized partition layout'):
+                validate(replace(table, parts=rest + [replace(mine, last=mine.first, name=name)]))
+        # What sgdisk lists on one side only is never left out.
+        lines = captured(table).split('\n')
+        for left_out in ([line for line in lines if not line.startswith('  21 ')], lines[:-6]):
+            with self.assertRaisesRegex(ValueError, 'sgdisk lists no partition|Missing identity of partition 21'):
+                parse('\n'.join(left_out))
 
     @both_formats
     def test_update_leaves_a_partition_of_the_users(self):

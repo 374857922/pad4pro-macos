@@ -150,24 +150,22 @@ def parse(text):
     last = int(field(r'last usable sector is (\d+)'))
     need(sector == SECTOR, f'Expected {SECTOR}-byte logical sectors; the disk has {geometry(sectors, sector, last)}')
     guid = field(r'Disk identifier \(GUID\): ([A-Fa-f0-9-]+)').upper()
-    rows = re.findall(r'^\s*(\d+)\s+(\d+)\s+(\d+)\s+.*?\s+[0-9A-Fa-f]{4}\s+(\S+)\s*$', text, re.M)
-    infos = {}
-    for match in re.finditer(r'Partition GUID code: ([\s\S]*?)(?=Partition GUID code:|\Z)', text):
-        info = 'Partition GUID code: ' + match[1]
-        name = field(r"Partition name: '([^']+)'", info)
-        infos[name] = (field(r'Partition GUID code: ([A-Fa-f0-9-]+)', info).upper(),
-                       field(r'Partition unique GUID: ([A-Fa-f0-9-]+)', info).upper(),
-                       field(r'Attribute flags: ([A-Fa-f0-9]+)', info))
+    rows = [tuple(map(int, row)) for row in re.findall(r'^ *(\d+) +(\d+) +(\d+) +[\d.]+ \w+ +[0-9A-F]{4}\b', text, re.M)]
+    # A record does not say its number, and a row shortens the name: the first sector is in both.
+    numbers = {first: n for n, first, _ in rows}
     # Recorded lsblk output can supply identities for the protected prefix.
-    for line in text.splitlines():
-        m = re.search(r'\b(sda\d+)\s+\d+\s+4096\s+(\S+)\s+([a-fA-F0-9-]{36})\s+([a-fA-F0-9-]{36})', line)
-        if m and m[2] not in infos:
-            infos[m[2]] = (m[3].upper(), m[4].upper(), '0000000000000000')
-    parts = []
-    for n, start, end, name in rows:
-        need(name in infos, f'Missing partition identity for {name}')
-        parts.append(Partition(int(n), int(start), int(end), name, *infos[name]))
-    return Table(sectors, last, guid, parts)
+    infos = {int(m[1]): (m[2], m[3].upper(), m[4].upper(), '0000000000000000') for m in re.finditer(
+        r'\bsda(\d+)\s+\d+\s+4096\s+(\S+)\s+([a-fA-F0-9-]{36})\s+([a-fA-F0-9-]{36})', text)}
+    for info in re.split(r'^(?=Partition GUID code: )', text, flags=re.M)[1:]:
+        first = int(field(r'^First sector: (\d+)', info))
+        need(first in numbers, f'sgdisk lists no partition that starts at sector {first}')
+        infos[numbers[first]] = (field(r"^Partition name: '(.*)'\s*$", info),
+                                 field(r'^Partition GUID code: ([A-Fa-f0-9-]+)', info).upper(),
+                                 field(r'^Partition unique GUID: ([A-Fa-f0-9-]+)', info).upper(),
+                                 field(r'^Attribute flags: ([A-Fa-f0-9]+)', info))
+    for n, _, _ in rows:
+        need(n in infos, f'Missing identity of partition {n}')
+    return Table(sectors, last, guid, [Partition(*row, *infos[row[0]]) for row in rows])
 
 
 def validate(table):
@@ -176,7 +174,9 @@ def validate(table):
     need(table.sectors >= MIN_DISK_SECTORS and table.last == table.sectors - 6,
          'Only supported UFS disk geometries (>= 256 GB) are accepted; the disk has '
          + geometry(table.sectors, SECTOR, table.last))
-    need(len({p.name for p in table.parts}) == len(table.parts), 'Duplicate partition names')
+    # Those of the user's own may repeat each other's names, not one that is looked up by name (table.part, by-partlabel).
+    taken = {p.name for p in others(table)} & {*(p.name for p in table.parts[:15]), *TRIPLET, *BOOTLOADER}
+    need(not taken, f'Duplicate partition names: {", ".join(sorted(taken))}')
     model = identify(table)
     data = table.part('userdata')
     need(data.number == 15 and data.first == model['super_last_lba'] + 1 and data.kind == ANDROID,

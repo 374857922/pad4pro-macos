@@ -22,7 +22,8 @@ sdam_nvmem() {
 
 # The number of the partition named $1 now: the by-partlabel links are of the table this session started with.
 number() {
-    n=$(sgdisk --print "$DISK" | awk -v name="$1" '$NF == name {print $1}')
+    n=$(sgdisk --print "$DISK" |
+        awk -v name="$1" '{n = $1} sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[0-9.]+ [A-Za-z]+ +[0-9A-F]+  /, "") && $0 == name {print n}')
     [ -n "$n" ] && echo "$n"
 }
 
