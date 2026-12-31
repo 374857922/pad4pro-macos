@@ -13,7 +13,7 @@
 //   the SNS client (SensorsClient.c): SUID lookups and attributes, the sensor list published;
 //   the streams (SensorsStream.c, sensors.md §5c): the ambient light on change and the accelerometer at 10 Hz, each on a QRTR port (a
 //   QMI client) of its own, only while a consumer needs it (the light: native IOHIDEventService clients and the display on; the
-//   accelerometer: sm8750-rotated (sm8750-rotate), the display on, the cover detached, or a streaming camera); sm8750-sensors-lux,
+//   accelerometer: sm8750-rotated (sm8750-rotate), the display on, or a streaming camera); sm8750-sensors-lux,
 //   -edge, -seq published; joins the power tree: a system sleep disables both first (a port closed if the hub does not answer in time).
 // Properties on the Sm8750Sensors service (stable; sensors.md §5 lists them with their units).
 //
@@ -43,7 +43,7 @@
 #include <Sm8750PowerContract.h>
 #include <Sm8750SensorsContract.h>
 #include "BootArg.h"
-#include "SensorsWatch.h"
+#include <Sm8750DisplayFollow.h>
 #include "SensorsColour.h"
 extern "C" {
 #include "FatVolume.h"
@@ -656,41 +656,12 @@ void ssClosePort(void *, int stream)
   gStreamServer[stream] = Sm8750QrtrServer{};
 }
 
-// The services whose properties are the streams' conditions, followed by publish notifications:
-// NativeGopDisplay through Sm8750DisplayFollow.h (sm8750-display-power), the board's keyboard through gIOFirstPublishNotification
-// (CoverConnected, notified via erhai-keyboard-attached) and an interest notification registered on publication.
-sm8750sensors::ConditionWatch gWatch;
+// The display's power is a condition of the streams.
+sm8750display::Follow gDisplay;
 
-void conditionWake(void *)
+void displayChanged(void *, int)
 {
   wake(&gMainEvents, kEvConditions);
-}
-
-void conditionFound(void *, const char *cls, bool interested)
-{
-  note("streams: found %s (its properties are conditions of the streams%s)",
-       cls, interested ? ", its changes wake the thread" : "");
-}
-
-void startConditionWatches()
-{
-  if (!gWatch.startDisplay(conditionWake, conditionFound, nullptr)) {
-    note("streams: failed to watch NativeGopDisplay");
-  }
-  if (!gWatch.startKeyboard(conditionWake, conditionFound, nullptr)) {
-    note("streams: failed to watch " SM8750_KEYBOARD_SERVICE);
-  }
-}
-
-// A number or boolean property of a watched service: its value, or fallback when absent.
-int64_t property(IOService *s, const char *key, int64_t fallback)
-{
-  OSObject *o = s ? s->copyProperty(key) : nullptr;
-  int64_t v = fallback;
-  if (OSNumber *n = OSDynamicCast(OSNumber, o)) v = int64_t(n->unsigned64BitValue());
-  else if (OSBoolean *b = OSDynamicCast(OSBoolean, o)) v = b->isTrue() ? 1 : 0;
-  OSSafeReleaseNULL(o);
-  return v;
 }
 
 const char *gLightWhy = "?", *gAccelWhy = "?";
@@ -698,9 +669,8 @@ const char *gLightWhy = "?", *gAccelWhy = "?";
 SsConditions readConditions()
 {
   SsConditions c;
-  c.display = gWatch.displayState();   // unknown (not yet published) counts as on
-  c.lid = -1;   // ErhaiKeyboard reports attachment; display power gates the light stream.
-  c.attached = property(gWatch.keyboard(), "CoverConnected", 0) == 1;
+  c.display = gDisplay.state();   // unknown (not yet published) counts as on
+  c.lid = -1;   // nothing reports it; display power gates the light stream
   if (gAlsService && gAlsService->isOpen()) {
     c.light_consumer = 1;
     gLightWhy = "IOHIDEventService client";
@@ -1064,7 +1034,7 @@ void Sm8750Sensors::run()
   uint64_t published = 0;
   bool first = true;
   uint32_t waitMs = 250;
-  startConditionWatches();
+  if (!gDisplay.start(displayChanged, nullptr)) note("streams: failed to watch NativeGopDisplay");
   // joined once this loop runs, so that a sleep's kOff always finds the thread that acknowledges it
   const IOReturn joined = sm8750power::join(this);
   note("streams: joined the power tree (%#x): a system sleep disables them first", joined);
@@ -1129,7 +1099,7 @@ void Sm8750Sensors::run()
 
 // On the main thread after the list: the guard's word, the ports, the list's sensors, the conditions, a sleep under way, then
 // the engine's tick. Returns how long the thread may wait: until the engine's deadline, at most 1 s (what comes with no event: the
-// DSP's health and whether an ALS client has the service open; packets, the display and the cover wake the thread), 250 ms while the
+// DSP's health and whether an ALS client has the service open; packets and the display wake the thread), 250 ms while the
 // sensor list still settles, 20 ms while a sleep waits for the disables.
 uint32_t Sm8750Sensors::runStreams(uint64_t t, int state)
 {

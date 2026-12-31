@@ -140,30 +140,24 @@ static void policy(void)
         if (poses[i].edge == PS_EDGE_NONE) CHECK(state == SNO_FACE_UP);
     }
     CHECK(!strcmp(ps_edge_name(PS_EDGE_LEFT), "left") && !strcmp(ps_edge_name(PS_EDGE_NONE), "none"));
-    // rotation: the cover forces the normal landscape at once; detached, an edge must settle; the lock keeps; flat keeps
+    // rotation: an edge must settle; the lock keeps; flat keeps
     PsRotationConfig rc;
     PsRotation r;
     ps_rotation_defaults(&rc);
     ps_rotation_init(&r);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 1, 0, 0) == 0);          // attached: normal, whatever the sensor says
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 1, 0, 5000) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 0, 6000) == -1);      // detached: the edge settles first
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 0, 6599) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 0, 6600) == 90);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_NONE, 0, 0, 7000) == -1);      // laid flat: keep 90
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_BOTTOM, 0, 0, 7100) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_BOTTOM, 0, 0, 7700) == 180);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 7710) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 8310) == -1);     // settled, but within a second of the last rotation
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 8700) == 270);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 0, 1, 9000) == -1);       // locked
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 0, 1, 20000) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 0, 0, 20001) == 0);       // unlocked: the settled edge applies
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 30000) == -1);
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 1, 0, 30700) == -1);    // attached while already normal: nothing to do
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 30800) == -1);    // detached again: settles afresh
-    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 0, 31400) == 270);
-    printf("PASS policy: SSC axes to the panel's edges, rotation with the cover and the lock\n");
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 6000) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 6599) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_LEFT, 0, 6600) == 90);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_NONE, 0, 7000) == -1);      // laid flat: keep 90
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_BOTTOM, 0, 7100) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_BOTTOM, 0, 7700) == 180);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 7710) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 8310) == -1);     // settled, but within a second of the last rotation
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_RIGHT, 0, 8700) == 270);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 1, 9000) == -1);       // locked
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 1, 20000) == -1);
+    CHECK(ps_rotation_step(&r, &rc, PS_EDGE_TOP, 0, 20001) == 0);       // unlocked: the settled edge applies
+    printf("PASS policy: SSC axes to the panel's edges, rotation with the lock\n");
 }
 
 // ---------------------------------------------------------------- QMI and SNS against libqmi / libssc

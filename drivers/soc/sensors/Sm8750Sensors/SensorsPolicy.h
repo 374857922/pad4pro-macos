@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Copyright (c) 2026, Leo Zhang. All rights reserved. */
 /* Piano's sensor facts and the macOS-side policies over the hub's samples (docs/drivers/sensors.md sections 2 and 5): which data types
- * and DSP resources, the accelerometer's axes in the panel's frame, and the display rotation with the keyboard cover's lock.
+ * and DSP resources, the accelerometer's axes in the panel's frame, and the display rotation.
  * Portable C, integer only (kernel code builds with -mgeneral-regs-only), no C library; host-tested (tests/erhai_board.c).
  * The kext and the rotation agent use the same functions. */
 #ifndef SENSORS_POLICY_H
@@ -49,9 +49,9 @@ typedef struct {
     uint64_t edge_since, changed_ms;
 } PsRotation;
 void ps_rotation_init(PsRotation *r);
-/* The rotation to apply now (0/90/180/270), or -1 to keep the current one. attached: the keyboard cover is attached (then always 0,
- * Ubuntu's rule: docked is the normal landscape); locked: the user's rotation lock (keep whatever is shown). */
-int ps_rotation_step(PsRotation *r, const PsRotationConfig *c, int edge, int attached, int locked, uint64_t now_ms);
+/* The rotation to apply now (0/90/180/270), or -1 to keep the current one. locked: the user's rotation lock (keep whatever
+ * is shown). */
+int ps_rotation_step(PsRotation *r, const PsRotationConfig *c, int edge, int locked, uint64_t now_ms);
 
 #ifdef __cplusplus
 }

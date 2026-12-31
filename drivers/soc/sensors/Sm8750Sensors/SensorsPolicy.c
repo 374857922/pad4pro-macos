@@ -50,15 +50,8 @@ void ps_rotation_init(PsRotation *r)
     r->edge_since = r->changed_ms = 0;
 }
 
-int ps_rotation_step(PsRotation *r, const PsRotationConfig *c, int edge, int attached, int locked, uint64_t now_ms)
+int ps_rotation_step(PsRotation *r, const PsRotationConfig *c, int edge, int locked, uint64_t now_ms)
 {
-    if (attached) {
-        r->edge = PS_EDGE_NONE;          /* after a detach the edge must settle afresh */
-        if (r->rotation == 0) return -1;
-        r->rotation = 0;
-        r->changed_ms = now_ms;
-        return 0;
-    }
     if (edge < PS_EDGE_TOP || edge > PS_EDGE_RIGHT) {r->edge = PS_EDGE_NONE; return -1;}
     if (edge != r->edge) {
         r->edge = edge;
