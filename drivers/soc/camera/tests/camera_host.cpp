@@ -198,7 +198,8 @@ struct Board {
   bool titanStuck = false, rearAbsent = false, frontAbsent = false, sdaStuck = false, pllNoLock = false;
   bool requireMxc = false, mxcVoted = false;   // CAMCC stalls without MXC (the tablet's case is unknown: the strict model)
   uint16_t rearId = 0xc658, frontId = 0xd154;
-  int vrmFail = -1, wrongMv = -1;
+  int vrmFail = -1, wrongMv = -1, slowOff = -1;   // slowOff: this rail still reads as on right after its vote is withdrawn
+  bool lagging = false;
   uint16_t wrongMvValue = 0;
   bool rearReleased = false, smmuHeld = false;
   std::map<unsigned,uint8_t> resetRegs;
@@ -1129,6 +1130,7 @@ struct Board {
       if (cmds[i].reg == kVrmEnable) {
         const bool was = l.en & 0x80;
         l.en = cmds[i].value ? 0x80 : 0;
+        if (int(rail) == slowOff) lagging = !cmds[i].value;
         if (!was && cmds[i].value) {
           if (rail == kRailRearLens) {
             lens.railAt = now;
@@ -1402,6 +1404,7 @@ struct TestOps {
     r.mv = uint16_t(vs[0] | vs[1] << 8);
     r.mode = me[0];
     r.en = me[1];
+    if (int(rail) == b.slowOff && b.lagging) { r.en = 0x80; b.lagging = false; }
     r.read = true;
     return 0;
   }
@@ -2312,6 +2315,18 @@ static void testCciResetTimeoutReinitialises() {
   CHECK(cci.write(0x36, val, 3) == CciResult::ok);
 }
 
+// A regulator that is read before it has followed the withdrawn vote leaves the camera usable.
+static void testRailsThatFollowLate() {
+  for (const Sensor &sensor : kSensors) for (int rail : sensor.supply) {
+    if (sharedRail(unsigned(rail))) continue;
+    LiveRun l(&sensor == &kSensors[1]);
+    l.r.b.slowOff = rail;
+    const auto &res = l.run();
+    dumpOnFailure(l, res, "RailsThatFollowLate");
+    CHECK(res.ok && res.cleanOff && !l.r.b.lagging && sensorRailsOff(l.r.b));
+  }
+}
+
 static void testRearEvenExposureCeiling() {
   LiveRun l(false);
   l.opt.ae = true;
@@ -2340,6 +2355,7 @@ int main() {
   testPairLayout(); testLiveTargets(); testLens();
   testPllStandbyReopen();
   testAntiBanding();
+  testRailsThatFollowLate();
   testRearEvenExposureCeiling();
   testSmmuL3ScatterGatherAndLifecycle();
   testCciWaitPastErrors();
