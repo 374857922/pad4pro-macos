@@ -183,6 +183,21 @@ static void testModes()
   CHECK(deaf.regs == before && deaf.scans(kModes[0]) && deaf.votes.back().first == scanoutKbps(kModes[0]));
 }
 
+// A mode asked for in the panel's sleep and refused as it wakes: what is told is the mode that is scanned out, and nothing is left to ask for.
+static void testWake()
+{
+  unsigned mode = 0, asked = 1;
+  Lit p(0);
+  p.deaf = true;
+  const auto change = [&](const Mode &from, const Mode &to) { return timing::change(p, kCtl, from, to); };
+  CHECK(timing::take(mode, asked, change) && !mode && !asked && p.scans(kModes[0]));
+  p.deaf = false;
+  p.stores = 0;
+  CHECK(!timing::take(mode, asked, change) && !p.stores);
+  asked = 2;
+  CHECK(!timing::take(mode, asked, change) && mode == 2 && asked == 2 && p.scans(kModes[2]));
+}
+
 static void testStill()
 {
   for (const Mode &m : kModes) {
@@ -238,6 +253,7 @@ static void testArgs()
 int main()
 {
   testModes();
+  testWake();
   testStill();
   testGuard();
   testArgs();

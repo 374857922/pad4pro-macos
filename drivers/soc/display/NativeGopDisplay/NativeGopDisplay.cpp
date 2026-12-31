@@ -279,6 +279,7 @@ private:
     void setExternalMode_gated();
     void setRefresh_gated(uint32_t hz);
     IOReturn selectExternal(unsigned int timingID);
+    unsigned int panelTiming();
     IOReturn selectMode_gated(unsigned int timingID);
     IOReturn publishMode(unsigned int timingID);
     IOReturn askDisplayPort(Sm8750DpDisplayOp, bool on = false, const Sm8750DpuTiming *timing = nullptr);
@@ -1614,6 +1615,8 @@ IOReturn NativeGopDisplay::do_power_state_change_gated()
         __atomic_store_n(&fCalibratedPeriodAbs, 0ull, __ATOMIC_RELEASE);
         fLastVsyncNotifyAbs = 0;
     }
+    if (on && !isExternal() && panelTiming() != fTimingID)   // before WindowServer asks for the mode, which it does as the display wakes
+        selectMode_gated(panelTiming());
     // With sm8750-dpu-panel=1 the copy worker hands transitions to Sm8750Dpu synchronously (setPanelPower); without it,
     // Sm8750Dpu tracks display power and replays Night Shift from publishDisplayPower() via Sm8750DisplayFollow.
     powerstate_notify(true, on);
@@ -3379,23 +3382,32 @@ IOReturn NativeGopDisplay::set_digital_out_mode(unsigned int colorID, unsigned i
         return kIOReturnBadArgument;
     if (isExternal())
         return selectExternal(timingID);
+    IOReturn result = kIOReturnSuccess;
     if (timingID != fTimingID) {
         const uintptr_t mode = timingID - kTimingID;
         if (mode >= kPanelModes)
             return kIOReturnBadArgument;
         // Outside the work loop's gate: it takes a few frames, and swaps go on meanwhile.
         IOService *dpu = dpuService(true);
-        const IOReturn result = dpu ? dpu->callPlatformFunction(kSm8750DpuModeFunction, false, reinterpret_cast<void *>(mode), nullptr,
-                                                                nullptr, nullptr)
-                                    : kIOReturnNotReady;
-        if (result != kIOReturnSuccess) {
+        result = dpu ? dpu->callPlatformFunction(kSm8750DpuModeFunction, false, reinterpret_cast<void *>(mode), nullptr, nullptr, nullptr)
+                     : kIOReturnNotReady;
+        if (result != kIOReturnSuccess)
             GOPLOG("the panel stays at %u Hz, not %u (%#x)\n", fRefreshHz, sm8750dpu::kModes[mode].hz, result);
-            return result;
-        }
     }
-    return getWorkLoop()->runAction([](OSObject *owner, void *id, void *, void *, void *) -> IOReturn {
-        return static_cast<NativeGopDisplay *>(owner)->selectMode_gated(unsigned(reinterpret_cast<uintptr_t>(id)));
-    }, this, reinterpret_cast<void *>(uintptr_t(timingID)));
+    const IOReturn told = getWorkLoop()->runAction([](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+        auto *self = static_cast<NativeGopDisplay *>(owner);
+        return self->selectMode_gated(self->panelTiming());
+    }, this);
+    return result != kIOReturnSuccess ? result : told;
+}
+
+// As Sm8750Dpu has it, never as a call asked for it: a later call may have changed it, and a panel that slept may have refused it.
+unsigned int NativeGopDisplay::panelTiming()
+{
+    uint32_t mode = 0;
+    IOService *dpu = dpuService(true);
+    return dpu && dpu->callPlatformFunction(kSm8750DpuModeNowFunction, false, &mode, nullptr, nullptr, nullptr) == kIOReturnSuccess
+               ? kTimingID + mode : fTimingID;
 }
 
 // The panel runs in the mode by now, or takes it as it wakes.

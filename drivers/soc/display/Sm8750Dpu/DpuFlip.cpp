@@ -657,18 +657,15 @@ unsigned gModeAsked;   // under gLock; the panel's is gFlipper.mode, another one
 // Under gLock, the panel awake.
 const char *takeMode()
 {
-  const unsigned from = gFlipper.mode, to = gModeAsked;
-  if (to == from) return nullptr;
-  TimingIo io;
-  gFlipper.hold();
-  const char *why = timing::change(io, unsigned(gFlipper.path.ctl), kModes[from], kModes[to]);
-  if (!why) {
-    gFlipper.mode = to;
-    gOwner->setProperty("sm8750-dpu-refresh-mhz", kModes[to].hz * 1000ull, 64);
-  }
-  gFlipper.vsyncOff();
-  note("panel: %u Hz -> %u Hz: %s", kModes[from].hz, kModes[to].hz, why ? why : "done");
-  return why;
+  return timing::take(gFlipper.mode, gModeAsked, [](const Mode &from, const Mode &to) {
+    TimingIo io;
+    gFlipper.hold();
+    const char *why = timing::change(io, unsigned(gFlipper.path.ctl), from, to);
+    if (!why) gOwner->setProperty("sm8750-dpu-refresh-mhz", to.hz * 1000ull, 64);
+    gFlipper.vsyncOff();
+    note("panel: %u Hz -> %u Hz: %s", from.hz, to.hz, why ? why : "done");
+    return why;
+  });
 }
 }  // namespace
 
@@ -679,10 +676,10 @@ IOReturn modeFunction(unsigned mode)
   IOLockLock(gLock);
   gModeAsked = mode;
   const char *why = gPanelPaused ? nullptr : takeMode();
-  if (why) gModeAsked = gFlipper.mode;
   IOLockUnlock(gLock);
   return why ? kIOReturnIOError : kIOReturnSuccess;
 }
+uint32_t modeNow() { return __atomic_load_n(&gModeAsked, __ATOMIC_ACQUIRE); }
 #endif
 
 void flipPanelBegin()
