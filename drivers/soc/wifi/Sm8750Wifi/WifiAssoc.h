@@ -762,8 +762,7 @@ inline bool assocParsePeerAssocConf(PeerAssocConf &out, const uint8_t *payload, 
 {
   uint32_t size = 0;
   const uint8_t *ev = wmiFind(payload, length, kWmiTagPeerAssocConfEvent, &size);
-  // OnePlusOSS SM8750 d50b305f7d fw-api/fw/wmi_unified.h:30422–30434, and C.34 amss20.bin at 0x17d2e88:
-  // the status word follows the VDEV and MAC (0: OK, 1: peer not present). A short event cannot confirm success.
+  // qcacld fw-api wmi_unified.h wmi_peer_assoc_conf_event_fixed_param: the status after the address, 0 accepted.
   if (!ev || size < 4 * 4) return false;
   out.seen = true;
   out.vdevId = wmiGet(ev, 0);
