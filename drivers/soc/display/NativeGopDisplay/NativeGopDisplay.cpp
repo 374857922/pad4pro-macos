@@ -2672,11 +2672,11 @@ int NativeGopDisplay::shotRead(void *context, const OSObject *surface, IOMemoryM
     const SurfaceInUse inUse(reinterpret_cast<IOSurface *>(const_cast<OSObject *>(surface)));
     uint32_t format = GOP_SHOT_BGRA8;
     if (surface) {
-        format = ioSurfacePixelFormat(reinterpret_cast<const IOSurface *>(surface));
-        if (format != GOP_SHOT_BGRA8 && format != GOP_SHOT_BGA)
+        format = gopcompose::plainFormat(ioSurfacePixelFormat(reinterpret_cast<const IOSurface *>(surface)));
+        if (format != GOP_SHOT_BGRA8 && format != GOP_SHOT_ARGB2101010 && format != GOP_SHOT_BGR10_XR)
             return ENOTSUP;
         if (flagsBytes) {   // as it lies in memory: for gop-shot one row of all of it
-            format = GOP_SHOT_UBWC;
+            format = format == GOP_SHOT_BGR10_XR ? GOP_SHOT_UBWC_XR : GOP_SHOT_UBWC;
             width = static_cast<uint32_t>(ioSurfaceWidth(reinterpret_cast<const IOSurface *>(surface)));
             height = static_cast<uint32_t>(ioSurfaceHeight(reinterpret_cast<const IOSurface *>(surface)));
         }
