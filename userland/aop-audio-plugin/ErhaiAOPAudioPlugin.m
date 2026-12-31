@@ -620,8 +620,13 @@ static OSStatus Erhai_GetPropertyData(AudioServerPlugInDriverRef inDriver, Audio
                                       pid_t inClientPID, const AudioObjectPropertyAddress *inAddress,
                                       UInt32 inQualifierDataSize, const void *inQualifierData,
                                       UInt32 inDataSize, UInt32 *outDataSize, void *outData) {
-    (void)inDriver; (void)inClientPID;
     const AudioObjectPropertySelector s = inAddress->mSelector;
+    UInt32 size;
+    const OSStatus known = Erhai_GetPropertyDataSize(inDriver, inObjectID, inClientPID, inAddress,
+                                                     inQualifierDataSize, inQualifierData, &size);
+    if (known != kAudioHardwareNoError) return known;
+    // The list of custom properties is cut to the caller's buffer; the others are written whole.
+    if (inDataSize < size && s != kAudioObjectPropertyCustomPropertyInfoList) return kAudioHardwareBadPropertySizeError;
 
     if (inObjectID == kObjectID_PlugIn) {
         switch (s) {
@@ -814,9 +819,11 @@ static OSStatus Erhai_SetPropertyData(AudioServerPlugInDriverRef inDriver, Audio
     (void)inDriver; (void)inQualifierDataSize; (void)inQualifierData;
     if (inObjectID == kObjectID_Device) {
         const AudioObjectPropertySelector s = inAddress->mSelector;
-        // These two load a model and turn the microphone on, without a permission prompt or the indicator.
-        if ((s == kProp_AVTC || s == kProp_AVTE) && !erhai_aop_platform_client(inClientPID)) {
-            os_log_error(gLog, "refused to set '%{public}s' for pid %d", s == kProp_AVTC ? "avtc" : "avte", inClientPID);
+        // The first two load a model and turn the microphone on, without a permission prompt or the indicator; without the
+        // third, what was said right after the trigger is lost.
+        if ((s == kProp_AVTC || s == kProp_AVTE || s == kProp_DPEL) && !erhai_aop_platform_client(inClientPID)) {
+            os_log_error(gLog, "refused to set '%{public}s' for pid %d",
+                         s == kProp_AVTC ? "avtc" : s == kProp_AVTE ? "avte" : "dpel", inClientPID);
             return kAudioDevicePermissionsError;
         }
         pthread_mutex_lock(&gLock);

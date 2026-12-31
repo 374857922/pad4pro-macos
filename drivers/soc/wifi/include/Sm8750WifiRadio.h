@@ -66,7 +66,6 @@ struct sm8750_wifi_awdl_stats {
   uint32_t freq_mhz;
   uint32_t peers_active;
   uint32_t hw_tsf_seen;
-  uint32_t vdev_restarts;
   uint32_t teardowns;
   uint32_t last_start_status;
   uint32_t tx_action_ok;

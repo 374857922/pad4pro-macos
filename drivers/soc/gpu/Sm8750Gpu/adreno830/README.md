@@ -27,12 +27,8 @@ generated device-tree constants and the embedded gen80000 firmware, parses the `
 | S9 | `METAL` | `GpuPublish`: the device starts and the service programs open appears |
 | S10 | `DCVS` | power state machine, recovery and the DCVS service thread (`pagani-gpu-dcvs=0`: one fixed vote) |
 
-A failure stops at its stage with step, reason code, IOReturn and register (no retry but the S5 cold boot, no publication);
-`pagani-gpu-stop=N` stops after S_N. With `pagani-gpu-trace=1` (the default while the bring-up runs on hardware;
-`A830Trace.h`, ARCHITECTURE 8.7) every register access and SMC of S0-S10, of the power operations that re-run a stage body
-and of a recovery is written to BootProgress's ramoops log before it is made (`g<S>.<step> <block> w|r <phys> ...`, polls
-and long sequential blocks counted), so after a hang and a manual reset the last access line names the register that hung
-the bus; `=2` writes every access, `=0` turns it off, and nothing is written while the ramoops log is off. The status block `adreno830_status` (`Adreno830Status.h`, ARCHITECTURE 8) is written
+A failure stops at its stage with step, reason code, IOReturn and register (no retry but the S5 cold boot, no publication).
+The status block `adreno830_status` (`Adreno830Status.h`, ARCHITECTURE 8) is written
 by the stages and modules, laid out as overlay rows (BootProgress, text rows 10-13; `pagani-gpu-status=0..2`) and, after
 S9, the registry property `Adreno830Status` of `NativeAdrenoGpuPublished`. After the bring-up the power state machine
 (`A830PowerState`) and the recovery (`A830Recovery`) re-run the stage bodies through the operations the orchestrator binds.
@@ -51,7 +47,7 @@ frames the display waits for need, no more; `machdep.sm8750_gpu_busy` shows the 
 The stages follow ARCHITECTURE (Linux/KGSL defaults): 332 is the one hard interrupt of S8, OOB_GPU is cleared at the end of S7,
 and the GMU gets the whole fuse-selected level table. The DCVS ceiling is the table top unless ACD did not come up (then the
 fastest level without an ACD value); Sm8750Thermal and the power profile lower it through the ceiling slots. The GPU sensors are
-reported only (`adreno830_thermal_state()`). `pagani-gpu-irq=1` makes fence waits wake on 332; a refused attach or a fence
+reported only. `pagani-gpu-irq=1` makes fence waits wake on 332; a refused attach or a fence
 interrupt that never arrives falls back to polled fences for the boot, never an S8 failure (the RUN row then ends with `i0`).
 
 `pagani-gpu-hwsched` is reserved for the GMU hardware scheduler, the proven fallback if the ring buffer fails after

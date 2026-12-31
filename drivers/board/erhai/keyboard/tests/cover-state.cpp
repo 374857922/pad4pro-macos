@@ -44,9 +44,15 @@ int main() {
     assert(erhaiwire::touchpadStatus(status,3)==1 && erhaiwire::touchpadStatus(battery,4)==-1);
     erhaiwire::CoverBattery level;
     assert(level.percent==-1 && !erhaiwire::batteryStatus(status,3,level) && !erhaiwire::batteryStatus(battery,3,level));
-    assert(erhaiwire::batteryStatus(battery,4,level) && level.percent==80 && level.charge==0);
-    uint8_t charging[]={0x0e,2,100,0x1f}, absurd[]={0x0e,2,101,0};
-    assert(erhaiwire::batteryStatus(charging,4,level) && level.percent==100 && level.charge==1);
+    assert(erhaiwire::batteryStatus(battery,4,level) && level.percent==80 && !level.charging);
+    uint8_t charging[]={0x0e,2,87,0x3f}, full[]={0x0e,2,100,0x20}, empty[]={0x0e,2,0,0x30}, absurd[]={0x0e,2,101,0};
+    assert(erhaiwire::batteryStatus(charging,4,level) && level.percent==87 && level.charging);
+    assert(erhaiwire::batteryStatus(empty,4,level) && level.percent==0 && level.charging);
+    for(uint8_t state : {0x00,0x10,0x20}) {       // a cover without a battery
+        uint8_t none[]={0x0e,2,0,state};
+        assert(erhaiwire::batteryStatus(none,4,level) && !(level!=erhaiwire::CoverBattery{}));
+    }
+    assert(erhaiwire::batteryStatus(full,4,level) && level.percent==100 && !level.charging);
     assert(!erhaiwire::batteryStatus(absurd,4,level) && level.percent==100);
     // The host command is the vendor's 3a 03 11 01 00 in the standard frame.
     uint8_t tx[32];uint16_t crc;

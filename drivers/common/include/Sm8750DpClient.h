@@ -16,7 +16,7 @@
 #define kSm8750DpDisplayVersion 1u
 
 // Boot argument sm8750-dp, on without it. The test runs the whole path with no display: an open link, and one made up that
-// machdep.sm8750_dp_test_plug pulls (0) and plugs in again (1).
+// machdep.sm8750_dp_test_plug pulls (0) and plugs in again (1), or one of 2560x1440 alone (2).
 enum Sm8750DpMode : uint32_t { kSm8750DpOff = 0, kSm8750DpHotplug, kSm8750DpTest, kSm8750DpModes };
 #ifdef KERNEL
 inline Sm8750DpMode sm8750DpMode()
@@ -49,6 +49,7 @@ struct Sm8750DpClient {
   // The stream started in modes[current] and is black until a flip. Without an `unplugged` since the last call it is the same display,
   // back from its sleep, a new training or another mode; asleep, it is to wake in modes[current].
   void (*plugged)(void *context, const Sm8750DpDisplay *display);
+  void (*scans)(void *context, bool on);   // as the stream starts, before `plugged`, and once it stopped: no frame is taken any more
   void (*unplugged)(void *context);
 };
 

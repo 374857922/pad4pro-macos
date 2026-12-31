@@ -13,7 +13,7 @@ sys.path.insert(0, str(PROJECT / 'tools'))
 from project_identity import bundle as stamp_bundle
 
 NAME = 'ErhaiAOPAudioPlugin'
-BUNDLE = f'Library/Audio/Plug-Ins/HAL/{NAME}.driver'
+BUNDLE = f'System/Library/Audio/Plug-Ins/HAL/{NAME}.driver'
 FACTORY_UUID = '6A91D48E-3B7F-4D58-9E2C-1A84F702E311'
 PLUGIN_TYPE_UUID = '443ABAB8-E7B3-491A-B985-BEB9187030DB'  # kAudioServerPlugInTypeUUID
 

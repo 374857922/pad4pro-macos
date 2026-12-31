@@ -23,7 +23,7 @@ BINARIES = ('usr/local/bin/gop-shot', 'usr/local/bin/erhai-torch', 'usr/local/bi
             'usr/local/libexec/erhai-panel-rate', 'usr/local/libexec/erhai-cover', 'usr/local/libexec/erhai-wake-agent', 'usr/local/libexec/erhai-thermald',
             'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/MacOS/ErhaiCameraExtension',
             'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/MacOS/Sm8750VideoService',
-            'Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/Contents/MacOS/ErhaiAOPAudioPlugin')
+            'System/Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/Contents/MacOS/ErhaiAOPAudioPlugin')
 DEV_BINARIES = ('usr/local/bin/erhai-bt-probe', 'usr/local/bin/erhai-abi-probe')
 REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist',
                     'Applications/ErhaiStatus.app/Contents/Info.plist',
@@ -41,8 +41,8 @@ REQUIRED_RELEASE = (*BINARIES, 'Applications/ErhaiCamera.app/Contents/Info.plist
                     'usr/local/libexec/ErhaiCameraExtension.systemextension/Contents/_CodeSignature/CodeResources',
                     'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/Info.plist',
                     'System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/Contents/_CodeSignature/CodeResources',
-                    'Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/Contents/Info.plist',
-                    'Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/Contents/_CodeSignature/CodeResources',
+                    'System/Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/Contents/Info.plist',
+                    'System/Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/Contents/_CodeSignature/CodeResources',
                     'Library/LaunchDaemons/org.erhai.sm8750-usb-shell.plist',
                     'Library/LaunchDaemons/org.erhai.thermald.plist',
                     'Library/LaunchDaemons/org.erhai.camera.extension.plist',
@@ -87,7 +87,8 @@ def stage_erhaistatus(work, root, signer):
 def version():
     """Content key covering every source, header, pin and tool that builds the native utilities."""
     pin = tomllib.loads((PROJECT / 'pins/kernel-build.lock.toml').read_text())
-    board = runpy.run_path(str(PROJECT / 'tools/board.py'))['CONFIG']
+    files = runpy.run_path(str(PROJECT / 'tools/board.py'))
+    board = files['CONFIG']
     layout = runpy.run_path(str(PROJECT / 'tools/installer/layout.py'))
     meta = {
         'container': pin['container'],
@@ -98,6 +99,7 @@ def version():
             'esp_label': board.get('boot', {}).get('menu', {}).get('esp_label') or layout['ESP_NAME'],
         },
         'erhaistatus': erhaistatus_pin(),
+        'product': board['adt']['product']['string']['product-name'],
     }
     state = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
     pc = runpy.run_path(str(PROJECT / 'tools/build-support/product_cache.py'))
@@ -113,6 +115,7 @@ def version():
         PROJECT / 'drivers/soc/frametrace/FrameTrace.h',
         PROJECT / 'drivers/common/include/Sm8750BoardServices.h',
         *pc['sources'](PROJECT / 'drivers/soc/camera', '*.h', recursive=False),
+        files['DRIVERS'] / 'camera',
         # The video service's Info.plist is the video driver's decoder list, built from its sources.
         PROJECT / 'drivers/soc/video',
     ]

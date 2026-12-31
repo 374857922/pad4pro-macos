@@ -23,9 +23,6 @@ using namespace vtwire;
 using sm8750video::native::Frame;
 namespace contract = sm8750video::vtcontract;
 extern "C" {
-volatile uint32_t droidvm_vthost_sessions, droidvm_vthost_frames_in, droidvm_vthost_frames_out, droidvm_vthost_errors;
-volatile uint32_t droidvm_vthost_error_stage, droidvm_vthost_replies, droidvm_vthost_unknown, droidvm_vthost_last_unknown;
-volatile int32_t droidvm_vthost_error_value;
 int arm_aperture_contains_pa(unsigned long long pa);
 boolean_t pmap_valid_address(uint64_t pa);
 vm_offset_t phystokv_range(uint64_t pa, vm_size_t *length);
@@ -83,7 +80,7 @@ struct Session {
   bool frameDbufSent[sm8750video::stream::Credits] = {};
   unsigned spareSurfaces = 0; // surfaces the firmware holds beyond one for each frame: a frame that asked for one had no picture
   uint64_t currentToken=0;
-  bool current=false, currentAccepted=false, currentEmitted=false, currentImage=false;
+  bool current=false, currentAccepted=false, currentEmitted=false;
   int currentError=0;
   unsigned guestHighWater=0;
   contract::FragmentAssembler frag;
@@ -99,16 +96,12 @@ struct Client {
 };
 Session *find(Client *c, const uint8_t uuid[16]);
 void failure(Session *s, uint32_t stage, int error) {
-  droidvm_vthost_errors = droidvm_vthost_errors + 1;
-  droidvm_vthost_error_stage = stage;
-  droidvm_vthost_error_value = error;
   if (s) { IOLockLock(s->lock); if (!s->firstError) s->firstError = error; IOLockUnlock(s->lock); sm8750_video_native_wake(); }
   IOLog("Sm8750VideoVT V5a: first-error stage %u status %d session %u\n", stage, error, s ? s->native : 0);
 }
 bool send(Client *c, const Writer &w, const uint8_t *b) {
   const bool ok = w.ok() && c->send(c->transport,b,w.size());
-  if (ok) droidvm_vthost_replies = droidvm_vthost_replies + 1;
-  else failure(nullptr,20,kDecodeError);
+  if (!ok) failure(nullptr,20,kDecodeError);
   return ok;
 }
 bool status(Client *c, const Header &h, int error) {
@@ -247,7 +240,7 @@ void emitCompletion(Session *s,int error,bool image,const uint8_t *uuid){
   uint8_t b[192];const uint64_t id=s->nextRequest++;Writer w(b,sizeof b);
   // Asynchronous=1, FrameDropped=2.
   const uint32_t type=completionMessage(s,w,id,int64_t(s->currentToken),error,contract::completionInfo(async,image,error),uuid);
-  s->currentError=error;s->currentImage=image&&!error;
+  s->currentError=error;
   const bool sent=request(s,w,b,id,type);
   IOLockLock(s->lock);s->currentEmitted=sent;if(s->currentAccepted){auto *f=s->frames.find(s->currentToken);if(f){f->completion.sent(sent);if(sent||f->completion.synchronous)f->phase=sm8750video::stream::Phase::Emitted;}}IOLockUnlock(s->lock);
 }
@@ -443,7 +436,6 @@ void worker(void *arg,wait_result_t){
         }
       }else{
         if(replyError){failure(s,31,replyError);break;}
-        if(s->currentAccepted&&s->currentImage)droidvm_vthost_frames_out=droidvm_vthost_frames_out+1;
         IOLockLock(s->lock);auto *completed=s->currentAccepted?s->frames.find(s->currentToken):nullptr;
         bool syncFailed=false;
         if(completed){
@@ -806,7 +798,7 @@ int admit(Session *s,uint64_t request,contract::InputReport &r,sm8750video::vtsu
   if(s->tiles){s->tile[index].at=r.at;memcpy(s->tile[index].canvas,r.canvas,16);s->tile[index].surface=canvas;canvas={};}
   // Successful admission keeps the session lock through reply publication so a worker failure cannot
   // settle an unpublished frame; error paths unlock themselves.
-  droidvm_vthost_frames_in=droidvm_vthost_frames_in+1;return 0;
+  return 0;
 }
 // A dfrm, or in a tile session a dtil with its canvas, the one surface the message carries.
 int queue(Session *s,const uint8_t *m,uint32_t n,uint64_t request,contract::InputReport &r,bool tile,const uint32_t *ids,unsigned surfaces){
@@ -928,7 +920,7 @@ int droidvm_vthost_message(void *host,const uint8_t *m,uint32_t n,const uint32_t
       s=new Session();if(s)s->lock=IOLockAlloc();
       if(!s||!s->lock){delete s;status(c,h,kNoMemory);}
       else{
-        s->selectedCodec=uint32_t(codec);s->client=c;memcpy(s->uuid,h.uuid,16);*slot=s;droidvm_vthost_sessions=droidvm_vthost_sessions+1;
+        s->selectedCodec=uint32_t(codec);s->client=c;memcpy(s->uuid,h.uuid,16);*slot=s;
         Plist *p=new Plist();if(!p)status(c,h,kNoMemory);else{
           uint8_t b[320];const int key=p->string("VTHostBuildVersion"),value=p->string("Sm8750Video native V11 AVC HEVC VP9 AV1");const int info=p->dict(&key,&value,1);
           Writer w(b,sizeof b);w.header(h.type,FlagReply,h.uuid,h.request);w.s32(cc(",err"),0);w.u32(cc(",ver"),6);w.plist(cc(",hin"),*p,info);send(c,w,b);delete p;
@@ -1033,7 +1025,6 @@ int droidvm_vthost_message(void *host,const uint8_t *m,uint32_t n,const uint32_t
     case cc("dcop"):{Param p;char key[96]="";if(param(m,n,cc(",key"),p)&&plistString(p.value,p.size,key,sizeof key)&&!strcmp(key,"UsingHardwareAcceleratedVideoDecoder"))properties(c,h,true);else status(c,h,-12900);break;}
     case cc("dset"):case cc("dmul"):status(c,h,kPropNotSupported);break;
     default:
-      droidvm_vthost_unknown=droidvm_vthost_unknown+1;droidvm_vthost_last_unknown=h.type;
       IOLog("Sm8750VideoVT: request %c%c%c%c not known, refused\n",int(h.type>>24),int((h.type>>16)&255),int((h.type>>8)&255),int(h.type&255));
       if(h.flags&FlagRequest)status(c,h,kPropNotSupported);break;
   }

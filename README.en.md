@@ -3,19 +3,19 @@
 
 # Native macOS on OPPO Pad 4 Pro (OPD2409)
 
-**OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`) adaptation branch based on upstream `v1.1.0`**
+**OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`) adaptation branch based on upstream `v1.2.0`**
 
-[![base](https://img.shields.io/badge/base-v1.1.0-brightgreen)](CHANGELOG.en.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![base](https://img.shields.io/badge/base-v1.2.0-brightgreen)](CHANGELOG.en.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
 [Upstream `v1.0.0`](#upstream-v100-official-release) · [On-Tablet Upgrade](#recommended-on-tablet-upgrade-to-v100-no-build-required) · [Computer Upgrade](#fallback-computer-assisted-upgrade) · [Hardware Verification](#hardware-verification-status) · [Repo Additions](#opd2409-additions-kept-here) · [Docs](#documentation) · [简体中文](README.md)
 
 </div>
 
-> **DP branch** (`integration/oppo-dp`) includes OPPO revision `ecde285` and upstream `v1.1.0`. The upgrade reports and prebuilt packages below are upstream's. Use matching [builds from this fork](docs/BUILD.en.md) for its USB-C display changes, double-tap wake, and signed GitHub or LAN installer updates. Back up your data and keep the previous installer.
+> **DP branch** (`integration/oppo-dp`) includes OPPO revision `ecde285` and upstream `v1.2.0`. The upgrade reports and prebuilt packages below are upstream's. Use matching [builds from this fork](docs/BUILD.en.md) for its USB-C display changes, double-tap wake, and signed GitHub or LAN installer updates. Back up your data and keep the previous installer.
 >
 > Use `erhai-wake` or `sysctl machdep.erhai_touch_double_tap_wake` for screen-off and deep sleep gestures. Closing the lid disables gesture wake. Test both cable orientations, hotplug, sleep, audio and powered docks.
 >
-> This branch now includes upstream `dev` (`bc8648c`). TurnipMetal `39d81f48` already fixes shader stage tracking. The [old test patch](tests/turnipmetal/retain-stages.patch) is only for reproducing 1.0.0 tests.
+> This branch now includes upstream `dev` (`f54fbf6c`). TurnipMetal `13d1782c` already fixes shader stage tracking. The [old test patch](tests/turnipmetal/retain-stages.patch) is only for reproducing 1.0.0 tests.
 
 > **Release & Data Warning**: A clean install repartitions storage and **erases all user data** (Android, Linux, macOS). To upgrade while keeping your data, follow [On-Tablet Upgrade](#recommended-on-tablet-upgrade-to-v100-no-build-required) below (~140 MiB download from `v0.16.0`). Back up important files and stock partitions first (see [RECOVERY_PLAN.md](RECOVERY_PLAN.md)).
 

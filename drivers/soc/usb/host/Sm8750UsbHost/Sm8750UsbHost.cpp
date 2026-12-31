@@ -20,7 +20,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
-#include "CmdDb.h"
+#include "CmdDbCopy.h"
 #include "ComboPhy.h"
 #include "HostTrace.h"
 #include "NubInterrupt.h"
@@ -143,16 +143,12 @@ ComboPhy<KernelHal> gPhy(gHal);
 
 bool KernelHal::voteRail(const char *name, uint32_t mv)
 {
-  constexpr uint64_t kCmdDb = 0x81c60000;   // AOP's command database
-  constexpr uint32_t kCmdDbBytes = 0x20000;
-  IODeviceMemory *memory = IODeviceMemory::withRange(kCmdDb, kCmdDbBytes);
-  IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-  OSSafeReleaseNULL(memory);
-  uint32_t address = 0;
-  const bool found = map && !sm8750_rpmh::cmdDbFind(reinterpret_cast<const uint8_t *>(map->getVirtualAddress()), kCmdDbBytes, name, &address);
-  OSSafeReleaseNULL(map);
+  uint8_t *db = sm8750CmdDbCopy();
+  Sm8750CmdDbEntry vrm;
+  const bool found = !sm8750_cmd_db_find(db, name, Sm8750CmdDbSlaveVrm, &vrm);
+  sm8750CmdDbFree(db);
   // qcom-rpmh-regulator.c: mode (7, high power), voltage, enable.
-  const sm8750_rpmh_cmd c[] = {{address + 8, 7, 1}, {address, mv, 1}, {address + 4, 1, 1}};
+  const sm8750_rpmh_cmd c[] = {{vrm.addr + 8, 7, 1}, {vrm.addr, mv, 1}, {vrm.addr + 4, 1, 1}};
   return found && !sm8750_rpmh_write_batch(0, c, 3);
 }
 

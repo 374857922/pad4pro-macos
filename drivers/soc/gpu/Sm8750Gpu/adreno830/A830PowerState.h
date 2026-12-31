@@ -17,8 +17,8 @@
  * Other modules are reached through two injected tables, so this file depends on no other driver header:
  *  - A830PowerIo: 32-bit MMIO in the GPU, GMU, RSCC and CX_MISC windows (byte offsets of A830Regs.h, ARCHITECTURE 0.3);
  *  - A830PowerOps: the design-named operations of the other modules (each member says which one it is bound to).
- * Kernel services (time, sleep, the power mutex, the service thread event) come through A830PowerEnv; the kernel
- * implementation is a830_kernel_power_env(), host tests drive a virtual clock.
+ * Kernel services (time, sleep, the power mutex, event waits) come through A830PowerEnv, which the orchestrator fills;
+ * host tests drive a virtual clock.
  *
  * Concurrency. One mutex (env lock) serializes every power transition, every DCVS vote and the recovery. Submitters
  * hold an activity reference (acquire/release) while they touch the ring or GX registers; slumber starts only when no
@@ -39,8 +39,7 @@ struct A830PowerIo {
 };
 
 /* Kernel services. nowNs is monotonic; sleepUs may block (thread context); delayUs spins; lock/unlock is the power
- * mutex (sleepable); wait blocks the service thread until wake() or the absolute deadline; wake is interrupt-safe;
- * startThread starts the one service thread (A830Dcvs::run). waitEvent blocks (thread context) until wakeEvent(event), ready(argument)
+ * mutex (sleepable); startThread starts the one service thread (A830Dcvs::run). waitEvent blocks (thread context) until wakeEvent(event), ready(argument)
  * or deadline_ns (0: none); ready is looked at once the wait is armed, so a wake between the caller's look and the block is not lost.
  * wakeEvent is interrupt-safe. */
 struct A830PowerEnv {
@@ -50,8 +49,6 @@ struct A830PowerEnv {
     void (*delayUs)(void *context,uint32_t us);
     void (*lock)(void *context);
     void (*unlock)(void *context);
-    void (*wait)(void *context,uint64_t deadline_ns);
-    void (*wake)(void *context);
     IOReturn (*startThread)(void *context,void (*body)(void *argument),void *argument);
     void (*waitEvent)(void *context,const void *event,bool (*ready)(void *argument),void *argument,uint64_t deadline_ns);
     void (*wakeEvent)(void *context,const void *event);
@@ -205,6 +202,9 @@ public:
 
     /* Service thread: idle -> slumber, touch pre-wake, IFPC switch, the screen rule. Returns the next deadline it needs (ns). */
     uint64_t tick(uint64_t now);
+    /* The service thread between two ticks: until wakeService() (any context) or deadlineNs. A wake that came during the tick counts. */
+    void waitService(uint64_t deadlineNs);
+    void wakeService();
     void noteTouch();                       /* a touch was seen (service thread, from the DCVS touch sampler) */
     /* The display's power as the DCVS service thread read it (pagani_screen_state bit 0) at `now`; ignored without
      * config.screenSlumber. screenSlept: the GPU sleeps and the display was off when it went to sleep (the display coming back
@@ -261,13 +261,12 @@ public:
     uint8_t targetBus() const {return __atomic_load_n(&targetBus_,__ATOMIC_RELAXED);}
     uint8_t votedLevel() const {return __atomic_load_n(&votedLevel_,__ATOMIC_RELAXED);}
     uint8_t votedBus() const {return __atomic_load_n(&votedBus_,__ATOMIC_RELAXED);}
-    uint32_t submittedSeqno() const {return ops_.lastSubmitted(ops_.context);}
-    uint32_t retiredSeqno() const {return ops_.retired(ops_.context);}
     /* Work submitted and not yet retired (memptrs fence behind the last seqno written). */
     bool inFlight() const {return ops_.retired(ops_.context)!=ops_.lastSubmitted(ops_.context);}
     uint32_t holders() const {return __atomic_load_n(&refs_,__ATOMIC_SEQ_CST);}
     bool registerAccessInProgress() const {return __atomic_load_n(&access_,__ATOMIC_SEQ_CST)!=0;}
     uint64_t lastActivityNs() const {return __atomic_load_n(&lastActivity_,__ATOMIC_ACQUIRE);}
+    uint64_t upSince() const {return __atomic_load_n(&upSince_,__ATOMIC_ACQUIRE);}   /* the last wake or recovery ended then */
     const A830PowerStats &stats() const {return stats_;}
     const A830PowerConfig &config() const {return config_;}
     const A830RsccSnap &lastRsccSnap() const {return lastRsccSnap_;}
@@ -311,7 +310,8 @@ private:
     uint8_t phase_=A830PowerDown;
     uint32_t refs_=0,access_=0,gxAccess_=0;
     uint32_t waiters_=0;   /* threads in waitFor; also its wait channel */
-    uint64_t lastActivity_=0,sleptAt_=0,idleSince_=0,nextSlumberRow_=0;
+    bool serviceWoken_=false;   /* since the service thread's last wait; also its wait channel */
+    uint64_t lastActivity_=0,upSince_=0,sleptAt_=0,idleSince_=0,nextSlumberRow_=0;
     uint32_t seenSubmitted_=0;
     uint8_t targetLevel_=2,targetBus_=2,submitLevel_=0,submitBus_=0,touchLevel_=0,touchBus_=0;
     uint8_t votedLevel_=0,votedBus_=0,slumberMode_=A830SlumberOff;
@@ -327,9 +327,6 @@ private:
 uint8_t A830PowerStepStage(uint16_t step);
 
 extern "C" {
-/* Kernel services (IOLock, IOSleep/IODelay, assert_wait_deadline/thread_block, thread_wakeup) for one service thread.
- * Returns a static environment; nullptr when the mutex cannot be allocated. Not built in host tests. */
-const A830PowerEnv *a830_kernel_power_env(void);
 /* The power state the rest of the driver consults (accessBegin(false) before reading a GMU
  * counter, which is unreadable once CX collapsed; A830Irq: ifpcActive() for the KEEPALIVE of P2). Set by
  * A830PowerState::start(); nullptr before. */

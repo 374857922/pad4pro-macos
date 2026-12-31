@@ -46,7 +46,7 @@ static uint32_t y(const std::array<uint32_t,3> &vote,unsigned bcm) {return vote[
 static Sm8750RpmhResources resources()
 {
     Sm8750RpmhResources r{};
-    r.sh0={0x50008,4800000,64,1,1,8};r.mc0={0x50004,4800000,16,0,1,8};r.acv={0x50000,0,0,0,1,8};
+    r.sh0={0x50008,4800000,64,1};r.mc0={0x50004,4800000,16,0};r.acv={0x50000,0,0,0};
     return r;
 }
 static const Sm8750RpmhResources res=resources();
@@ -150,7 +150,6 @@ static void sums()
     CHECK(!q.votes.settle() && q.votes.report().sent.average==6232000+3000000);
     q.votes.need(SM8750_BANDWIDTH_EXTERNAL,{2458000,800000});      /* a second display adds its own, at once too */
     CHECK(!q.votes.settle() && q.votes.report().sent.average==6232000+2458000+3000000);
-    CHECK(!q.votes.park(true) && q.votes.report().sent.average==6232000+2458000 && !q.votes.unpark());
     q.votes.need(SM8750_BANDWIDTH_EXTERNAL,{});
     pass(Hold);
     q.votes.need(9,{0,UINT32_MAX});
@@ -167,7 +166,8 @@ static void storage()
         q.votes.need(SM8750_BANDWIDTH_STORAGE,{0,5836800});run();
     }
     CHECK(sent.size()==1);
-    CHECK(!q.votes.park(true) && (q.votes.report().sent==Rate{Panel.average,Lowest}) && !q.votes.unpark());
+    q.votes.need(SM8750_BANDWIDTH_DISPLAY,{});
+    CHECK(!q.votes.park() && (q.votes.report().sent==Rate{}) && !q.votes.unpark());
     q.votes.need(SM8750_BANDWIDTH_STORAGE,{});pass(Hold);
     CHECK(q.votes.report().sent.peak==Lowest);
 }
@@ -187,9 +187,11 @@ static void sleep()
 {
     Quiet q;
     q.votes.need(SM8750_BANDWIDTH_CPU1,{0,4761*4000});
-    CHECK(!q.votes.park(true) && (q.votes.report().sent==Rate{Panel.average,Lowest}));
-    q.votes.need(SM8750_BANDWIDTH_DISPLAY,{});
-    CHECK(!q.votes.park(false) && q.votes.report().parked);
+    CHECK(q.votes.park()==Sm8750RpmhBusy && !q.votes.report().parked);
+    q.votes.need(SM8750_BANDWIDTH_DISPLAY,{});q.votes.need(SM8750_BANDWIDTH_EXTERNAL,Panel);
+    CHECK(q.votes.park()==Sm8750RpmhBusy);
+    q.votes.need(SM8750_BANDWIDTH_EXTERNAL,{});
+    CHECK(!q.votes.park() && q.votes.report().parked);
     CHECK(sent.back()[0]==0x60004001 && sent.back()[1]==0x20004001 && sent.back()[2]==0x40000000);   /* keepalive, as Linux idles them */
     const size_t before=sent.size();
     q.votes.need(SM8750_BANDWIDTH_CPU1,{0,Lowest});q.votes.need(SM8750_BANDWIDTH_CPU0,{0,1353*4000});

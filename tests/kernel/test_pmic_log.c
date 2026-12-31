@@ -32,17 +32,28 @@ push(unsigned event, unsigned data)
 	pmic.bytes[0][2] = (uint8_t)(at / ERHAI_PMIC_LOG_RING);
 }
 
-// A start as the tablet logs it.
+// A start as the tablet logs it, by its one or two triggers.
 static void
-start(void)
+start_by(unsigned trigger, unsigned second)
 {
 	push(0x03, 0x0078);
 	push(0x05, 0x03eb);
-	push(0x01, 0x0085);
+	push(0x01, trigger);
+	if (second) {
+		push(0x01, second);
+	}
 	push(0x0d, 0);
+	push(0x05, 0x03eb);
 	push(0x0f, 0x70b2);
 	push(0x08, 0);
 	push(0x0e, 0);
+}
+
+// After a reset, which starts the tablet by itself, with a cable connected.
+static void
+start(void)
+{
+	start_by(0x71c2, 0x0085);
 }
 
 static const char *
@@ -60,13 +71,25 @@ main(void)
 {
 	assert(!strcmp(text(512), "the PMIC's log does not read"));   // never read: all 0
 
-	start();
+	pmic.bytes[0][0] = 1;         // an empty log
+	pmic.bytes[0][1] = 0x4b;
 	assert(!strcmp(text(512), "the PMIC's resets, newest first: none"));
+
+	// The oldest start in the log, by the charger.
+	start_by(0x71c2, 0);
+	assert(!strcmp(text(512), "the PMIC's resets, newest first: "
+	    "the log begins here, as after a battery cut off or empty, started by a charger (01:71c2)"));
 
 	push(0x06, 0x0084);
 	push(0x07, 0x0007);
 	start();
-	assert(!strcmp(text(512), "the PMIC's resets, newest first: software or a watchdog (06:0084 07:0007)"));
+	assert(!strcmp(text(512), "the PMIC's resets, newest first: software or a watchdog (06:0084 07:0007); "
+	    "the log begins here, as after a battery cut off or empty, started by a charger (01:71c2)"));
+
+	push(0x06, 0x0084);           // a power-off, then the power key
+	push(0x07, 0x0004);
+	start_by(0x0087, 0);
+	assert(strstr(text(512), "first: software or a watchdog (06:0084 07:0004), started by the power key (01:0087); software"));
 
 	push(0x06, 0x0084);           // the supply falls during a reset: the fault says more than the trigger
 	push(0x09, 0x0040);
@@ -75,8 +98,9 @@ main(void)
 	push(0x06, 0x41d0);           // PMIC 4's over-current
 	push(0x07, 0x0007);
 	start();
-	assert(!strcmp(text(512), "the PMIC's resets, newest first: a PMIC fault (06:41d0 07:0007); "
-	    "a drop of the supply voltage (06:0084 09:0040 07:0004); software or a watchdog (06:0084 07:0007)"));
+	assert(!strcmp(text(512), "the PMIC's resets, newest first: an over-current (06:41d0 07:0007); "
+	    "a drop of the supply voltage (06:0084 09:0040 07:0004); "
+	    "software or a watchdog (06:0084 07:0004), started by the power key (01:0087)"));
 
 	// Round the ring many times: three are listed, whole, wherever the position is.
 	for (unsigned i = 0; i < 200; i++) {
@@ -96,7 +120,13 @@ main(void)
 	push(0x09, 0x4800);           // FAULT_N and RESTART_PON alone are no fault
 	start();
 	assert(strstr(text(512), "first: no reset logged; overheating (12:8000); no reset logged"));
-	for (size_t len = 1; len < 200; len++) {
+	push(0x0c, 0x4000);           // XVDD alone, and with the key combination that makes a stage 3 reset
+	start();
+	push(0x0c, 0x8080);
+	start_by(0x18c0, 0);
+	assert(strstr(text(512), "first: the keys held down (0c:8080), started by another source (01:18c0); "
+	    "a drop of the supply voltage (0c:4000); no reset logged"));
+	for (size_t len = 1; len < 260; len++) {
 		(void)text(len);
 	}
 

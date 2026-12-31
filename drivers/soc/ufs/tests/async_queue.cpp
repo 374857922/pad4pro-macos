@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host ASan+UBSan tests for UfsAsyncQueue.h, UfsCpuQos.h, and RootTransportLayout.h:
+// Host ASan+UBSan tests for UfsAsyncQueue.h, Sm8750CpuQos.h, and RootTransportLayout.h:
 //   1. Slot allocation, atomic batch allocation, reclamation, and panic slot (slot 31) isolation
 //   2. Non-blocking 31-slot async submission, out-of-order IRQ completion, lazy one-shot watchdog, and timing counters
 //   3. Direct primary-IRQ wakeup (zero thread_call hop); a timeout or fatal IRQ takes mixed direct/callback commands back for the
@@ -10,7 +10,7 @@
 //   6. Fatal controller interrupt handling (IE masked, fatal IS preserved, finished commands completed, the rest requeued)
 //   7. CPU exit-latency QoS hold/linger/quiesce/resume state machine
 #include "../UfsAsyncQueue.h"
-#include "../UfsCpuQos.h"
+#include "Sm8750CpuQos.h"
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -246,7 +246,7 @@ static void testSlotPoolAndRecoverySlot ()
   assert (!seen[31]);
   assert (pool.tryAlloc (false) == -1);
   assert (pool.freeCount () == 0);
-  assert (pool.busy == 31 && pool.peak == 31);
+  assert (pool.busy == 31);
   assert (!pool.isIdle ());
 
   // Freeing recovery slot 31 through normal pool must be refused.
@@ -359,7 +359,6 @@ static void testOutOfOrderAsyncCompletion ()
   assert (engine.checkTimeouts (1000) == 0);
   assert (!engine.isDown ());
   assert (engine.completions == 31);
-  assert (engine.devTicks > 0 && engine.irq2cbCount == 31 && engine.irq2cbTicks > 0);
   for (unsigned i = 0; i < 31; ++i) assert (recs[i].called);
 
   // Explicit disarmTimeout() cancels an armed watchdog (suspend / stop).
@@ -395,7 +394,7 @@ static void testDirectWaitWakeAndRecovery ()
     assert (port.deliveryScheduled == 0);
     assert (port.directWakes[2].woken && port.directWakes[2].status == kUfsAsyncOk &&
             port.directWakes[2].ocs == 0 && !port.directWakes[2].live);
-    assert (engine.devTicks == 40 && engine.completions == 1 && engine.irq2cbCount == 0);
+    assert (engine.completions == 1);
   }
 
   // Case 2: a timeout with mixed direct-wait and callback slots in flight: nothing completes, the error handler is scheduled; after
@@ -633,7 +632,42 @@ static void testFatalInterrupt ()
   // An externally started recovery (a register state before a command): the caller runs the handler itself.
   assert (engine.startRecovery () && !engine.startRecovery ());
   assert (port.recoveriesScheduled == 1 && engine.isRecovering ());
+  assert (engine.takeReset ());
   assert (engine.finishRecovery (true, true) == 0 && !engine.isRecovering ());
+}
+
+// The thread call of a recovery the controller's sleep put off, and the wake: whichever comes first resets the controller, and the
+// other leaves it as it is, during the recovery and after it.
+static void testOneResetPerRecovery ()
+{
+  FakeMmio mmio;
+  FakePort port { mmio };
+  UfsSdbQueue<FakeMmio> queue { mmio };
+  UfsAsyncEngine<UfsSdbQueue<FakeMmio>, FakePort> engine (queue, port);
+  engine.reset (32);
+  assert (!engine.takeReset ());
+  std::mutex handler;
+  std::atomic<unsigned> resets {0};
+  auto recover = [&] {
+    {
+      std::lock_guard<std::mutex> hold (handler);
+      if (!engine.takeReset ()) return;
+      ++resets;
+      mmio.write32 (0x24, 0);
+      mmio.is = 0;
+    }
+    std::this_thread::yield ();
+    engine.finishRecovery (true, true);
+  };
+  for (unsigned round = 1; round <= 200; ++round) {
+    mmio.is |= 0x10000U; // CONTROLLER_FATAL_ERROR
+    engine.handleInterrupt ();
+    assert (port.recoveriesScheduled == round && engine.isRecovering ());
+    std::thread call (recover), wake (recover);
+    call.join ();
+    wake.join ();
+    assert (resets == round && !engine.isRecovering () && mmio.ie != 0);
+  }
 }
 
 static void testRetryVerdict ()
@@ -839,66 +873,123 @@ static void testDeliveryThreadsMissNoWake ()
 static void testCpuQosLifecycle ()
 {
   FakeQosPort port;
-  UfsCpuQos q;
+  Sm8750CpuQos q;
 
   // First command acquires latency hold; second concurrent command takes lockless fast path.
-  ufsCpuQosBegin (port, q);
-  assert (port.holdCalls == 1 && port.lastLimit == kUfsCpuQosLimitUs && port.activeHandle >= 0);
+  sm8750CpuQosBegin (port, q);
+  assert (port.holdCalls == 1 && port.lastLimit == kSm8750CpuQosLimitUs && port.activeHandle >= 0);
   const unsigned locksAfterFirst = port.lockCalls;
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosBegin (port, q);
   assert (port.holdCalls == 1 && port.lockCalls == locksAfterFirst);
 
   // First command completes while second is still in flight -> no linger timer armed yet.
   port.nowUs += 50;
-  ufsCpuQosEnd (port, q);
+  sm8750CpuQosEnd (port, q);
   assert (port.armCalls == 0 && port.activeHandle >= 0);
 
   // Last command completes -> arms one-shot 10 ms linger timer.
   port.nowUs += 50;
-  ufsCpuQosEnd (port, q);
-  assert (port.armCalls == 1 && port.lastDelayUs == kUfsCpuQosLingerUs && port.activeHandle >= 0);
+  sm8750CpuQosEnd (port, q);
+  assert (port.armCalls == 1 && port.lastDelayUs == kSm8750CpuQosLingerUs && port.activeHandle >= 0);
 
   // New command runs within linger window -> fast path, no re-hold; early timer firing re-arms remaining window.
   port.nowUs += 4000;
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosBegin (port, q);
   port.nowUs += 100;
-  ufsCpuQosEnd (port, q);
+  sm8750CpuQosEnd (port, q);
   assert (port.holdCalls == 1 && port.armCalls == 1);
   port.nowUs += 2000; // only 2 ms idle since lastIdle, need 8 ms more
-  ufsCpuQosTimer (port, q);
+  sm8750CpuQosTimer (port, q);
   assert (port.releaseCalls == 0 && port.activeHandle >= 0);
-  assert (port.armCalls == 2 && port.lastDelayUs == kUfsCpuQosLingerUs - 2000);
+  assert (port.armCalls == 2 && port.lastDelayUs == kSm8750CpuQosLingerUs - 2000);
 
-  // Timer fires after full linger idle -> releases hold and accounts heldTicks.
-  port.nowUs += kUfsCpuQosLingerUs;
-  ufsCpuQosTimer (port, q);
-  assert (port.releaseCalls == 1 && port.activeHandle < 0 && q.heldTicks > 0);
+  // Timer fires after full linger idle -> releases hold.
+  port.nowUs += kSm8750CpuQosLingerUs;
+  sm8750CpuQosTimer (port, q);
+  assert (port.releaseCalls == 1 && port.activeHandle < 0);
 
   // Re-acquires on next burst, then quiesce immediately releases and suppresses holds during sleep.
   port.nowUs += 50000;
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosBegin (port, q);
   assert (port.holdCalls == 2 && port.activeHandle >= 0);
-  ufsCpuQosEnd (port, q);
-  ufsCpuQosQuiesce (port, q);
+  sm8750CpuQosEnd (port, q);
+  sm8750CpuQosQuiesce (port, q);
   assert (port.releaseCalls == 2 && port.activeHandle < 0 && port.cancelCalls == 1);
 
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosBegin (port, q);
   assert (port.holdCalls == 2 && port.activeHandle < 0); // suppressed while quiesced
-  ufsCpuQosEnd (port, q);
+  sm8750CpuQosEnd (port, q);
 
   // Resume re-enables holds.
-  ufsCpuQosResume (port, q);
-  ufsCpuQosBegin (port, q);
+  sm8750CpuQosResume (port, q);
+  sm8750CpuQosBegin (port, q);
   assert (port.holdCalls == 3 && port.activeHandle >= 0);
-  ufsCpuQosEnd (port, q);
-  ufsCpuQosQuiesce (port, q);
+  sm8750CpuQosEnd (port, q);
+  sm8750CpuQosQuiesce (port, q);
   assert (port.activeHandle < 0);
+}
+
+// The virtual machine driver does not drain before a sleep: the last end may overlap quiesce or resume.
+struct RacingQosPort {
+  std::atomic<int> active { -1 };
+  std::atomic<bool> pending { false };
+  std::function<void ()> onHold;
+  std::mutex mutex;
+  uint64_t now () { return 1; }
+  uint64_t ticks (uint32_t us) { return us; }
+  int hold (uint32_t) { if (onHold) onHold (); active = 1; return 1; }
+  void release (int) { active = -1; }
+  bool wanted () { return true; }
+  void arm (uint64_t) { pending = true; }
+  void cancel () { pending = false; }
+  void lock () { mutex.lock (); }
+  void unlock () { mutex.unlock (); }
+};
+
+static void testCpuQosEndDuringResume ()
+{
+  RacingQosPort port;
+  Sm8750CpuQos q;
+  sm8750CpuQosQuiesce (port, q);
+  sm8750CpuQosBegin (port, q);
+  port.onHold = [&] { sm8750CpuQosEnd (port, q); };
+  sm8750CpuQosResume (port, q);
+  assert (port.active < 0 || port.pending);   // something will release it
+}
+
+static void testCpuQosEndDuringQuiesce ()
+{
+  RacingQosPort port;
+  Sm8750CpuQos q;
+  std::atomic<unsigned> round { 0 }, done { 0 };
+  constexpr unsigned kRounds = 200000;
+  std::thread ending ([&] {
+    for (unsigned i = 1; i <= kRounds; ++i) {
+      while (round.load () != i) {}
+      sm8750CpuQosEnd (port, q);
+      done = i;
+    }
+  });
+  for (unsigned i = 1; i <= kRounds; ++i) {
+    port.pending = false;
+    q.armed = false;
+    sm8750CpuQosBegin (port, q);
+    round = i;
+    for (volatile unsigned spin = 0; spin < i % 64; spin = spin + 1) {}
+    sm8750CpuQosQuiesce (port, q);
+    while (done.load () != i) {}
+    assert (port.active < 0 && (!q.armed || port.pending));   // or no later end would arm the timer
+    sm8750CpuQosResume (port, q);
+  }
+  ending.join ();
 }
 
 } // namespace
 
 int main ()
 {
+  testCpuQosEndDuringResume ();
+  testCpuQosEndDuringQuiesce ();
   testTransportLayoutPrdCapacity ();
   testRead10RangeBounds ();
   testSlotPoolAndRecoverySlot ();
@@ -907,6 +998,7 @@ int main ()
   testOcsInvalidReread ();
   testTimeoutRecoveryAndRequeue ();
   testFatalInterrupt ();
+  testOneResetPerRecovery ();
   testDisarmSubmitRace ();
   testMixedDeadlineNoLaterOverwrite ();
   testTimeoutStressConcurrency ();

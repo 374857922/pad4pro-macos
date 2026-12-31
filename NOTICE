@@ -30,7 +30,7 @@ Source only; build outputs must not be distributed
   extensions: drivers/board/erhai/keyboard (ErhaiKeyboard.cpp,
   PogoProtocol.h, PogoContacts.h, TrackpadFeatures.h, TrackpadMT.h,
   BleContacts.h, BleReports.h),
-  drivers/soc/audio/Aw88261.cpp and AwRegisters.h,
+  drivers/soc/audio/SpeakerAmps.cpp, Aw88261.cpp, Aw88461.cpp and AwRegisters.h,
   drivers/soc/audio-input/Wcd9390.cpp, drivers/soc/dp/qmp-sm8750-dp.tbl,
   DpSource.h, DpStreamMath.h and DpDsc.h, drivers/soc/camera/SmartSens.h, SmartSensTables.h
   and CameraTables.h, drivers/soc/thermal/Thermistor.h,
@@ -120,21 +120,20 @@ XNU kernel patch inputs (derived from Apple XNU, APSL-2.0)
     patches/xnu-12377/nojop-all-pac-keys-off.patch;
   veil/0050 through 0052, native kernel prerequisites, from lenzhang/veil
     79f4c48623217077700f8a8510936fd2ae26efea, patches/;
-  sm8750/k27/0053 through 0070 and sm8750/k273/0001 from
-    lenzhang/UniXNU-xiaomipad8pro
-    2438556c77c90c22c7b76e57eb8b40c44b35f1af, patches/k27 and patches/k273;
-  sm8750/k27/0075 and 0076 from lenzhang/UniXNU-xiaomipad8pro
-    751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb, patches/k27;
-  sm8750/k273/0002 and 0003 from lenzhang/UniXNU-xiaomipad8pro
-    e6b679160c2bb81d7886ca931bb0d906323fd80b, patches/k273.
+  sm8750/k27/0053, 0054, 0059 and 0065 from lenzhang/UniXNU-xiaomipad8pro
+    2438556c77c90c22c7b76e57eb8b40c44b35f1af, patches/k27.
   Each file is the upstream patch with an Origin: line naming its source
   repository and commit. Original author names, dates and messages are
-  retained. Mailboxes without email addresses (0067 through 0070) use the
-  placeholder noreply@unixnu-piano.invalid; the unformatted syscall diff
-  (k273/0001) carries the attribution recorded when it was imported
-  (UniXNU-piano, 2026-11-18).
-  Local patches append the retained console, framebuffer capture and desktop
-  resource configuration without rewriting the imported changes.
+  retained.
+  Patches in local/ also take in changes of lenzhang/UniXNU-xiaomipad8pro,
+  reworked and merged by subject. Each names their author and has an Origin:
+  line for every one of them:
+  patches/k27/0055 through 0058, 0060 through 0064, 0066, 0067, 0069 and 0070
+    and patches/k273/0001 at 2438556c77c90c22c7b76e57eb8b40c44b35f1af;
+  patches/k27/0075 and 0076 at 751a0a12a6169c1af1d1d9f3e2b7ae2a8bd004cb;
+  patches/k273/0002 and 0003 at e6b679160c2bb81d7886ca931bb0d906323fd80b.
+  Where the upstream patch has no email address, the placeholder is
+  noreply@unixnu-piano.invalid.
   The PMIC RTC carry retry check adapts patches/k27/0060 from
   lenzhang/UniXNU-xiaomipad8pro e6b679160c2bb81d7886ca931bb0d906323fd80b.
   The orderly reboot restart-reason policy adapts patches/k27/0080 from
@@ -302,8 +301,9 @@ UEFI firmware build inputs
 
 Project-SunUEFI (slwyts), e195e1c7f11a2beb89648abf5c74b72d9071a66d,
 BSD-2-Clause-Patent
-  firmware/ufs-loader/PianoUfsDmaLayout.c, PianoUfsDmaLayout.h, PianoGpt.c
-  and PianoGpt.h are uefi/core/storage files at that revision, unchanged.
+  firmware/ufs-loader/UfsDmaLayout.c, UfsDmaLayout.h, UfsGpt.c and UfsGpt.h
+  are the uefi/core/storage files PianoUfsDmaLayout and PianoGpt at that
+  revision, renamed, without the commands the loader does not send.
   The local reader
   supplies the Erhai DMA mapping, read-only ESP window and Darwin bundle handoff.
 
@@ -328,13 +328,21 @@ ErhaiStatus
   pins/erhaistatus.lock.toml and re-signs the app to add the Accessibility
   entitlement; the app is otherwise unchanged.
 
+Virtual machines
+  krunkit (containers/krunkit, Apache-2.0), libkrun (libkrun/libkrun,
+  Apache-2.0, with files under BSD-3-Clause) and the UEFI firmware of its
+  guests (slp/edk2, branch krun-support, BSD-2-Clause-Patent) are fetched at
+  the commits in pins/krunkit.lock.toml. krunkit is unchanged;
+  userland/virt/patches holds the changes to the other two. The crates that
+  the two Cargo.lock files name are linked in, each under its own licence.
+
 WCN7860 Wi-Fi and macOS network services
   lenzhang/UniXNU-xiaomipad8pro (Leo Zhang), BSD-2-Clause-Patent:
   drivers/soc/wifi holds the WCN7860 driver promoted from
   3365412ecd7bfe63fd7a7c83e309a25c8bec6119 and renamed to Sm8750Wifi /
   Sm8750WifiEthernet; userland/wifi-services holds the vendored macOS
-  userland services (sm8750-wifi-supplicant, sm8750-wifi-controls,
-  sm8750-wifi-join, sm8750-airportd-kick) under BSD-2-Clause-Patent.
+  userland services (sm8750-wifi-supplicant, sm8750-airportd-kick) under
+  BSD-2-Clause-Patent.
   drivers/soc/wifi adapts board resources, power, firmware delivery, WLAN
   configuration, PMF (802.11w) / BIP-CMAC-128, and WPA3-SAE Group 19 H&P/H2E
   (importing WifiBip.h and WifiSae.h from 8980e9c353acecf7e3165be9b76bea5ffc78d0c4
@@ -343,8 +351,7 @@ WCN7860 Wi-Fi and macOS network services
   userland/wifi-services/sm8750-wifi-supplicant adds BSD-2-Clause-Patent
   AES-128-CMAC, KDF-384, IGTK KDE, and NIST P-256 WPA3-SAE Group 19 H&P/H2E
   support (SaeP256.h, SaeCrypto.h) per IEEE 802.11-2020 section 12.4/12.7,
-  RFC 4493, RFC 5869, and RFC 9380; sm8750-wifi-join adds WPA3-Personal
-  saved-profile provisioning.
+  RFC 4493, RFC 5869, and RFC 9380.
   The local changes in drivers/soc/wifi also carry the upstream fixes 84efb729
   (join receipts scoped to the current association) and fb0c440f (radio OFF
   acknowledgements across a same-cycle ON).
@@ -407,8 +414,8 @@ UniXNU-xiaomipad8pro (Leo Zhang), revision 3365412ecd7bfe63fd7a7c83e309a25c8bec6
 
 Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
   drivers/soc/audio/AwRegisters.h retains Awinic's register definitions
-  from sound/soc/codecs/aw88261.h. Aw88261.cpp adapts the calibration and
-  amplifier power sequencing of sound/soc/codecs/aw88261.c to the board's
+  from sound/soc/codecs/aw88261.h. Aw88261.cpp and SpeakerAmps.cpp adapt the
+  calibration and amplifier power sequencing of sound/soc/codecs/aw88261.c to the board's
   stock ACF profiles.
   Original codec authors: Jimmy Zhang and Weidong Wang (Awinic).
   drivers/soc/power/ChargeCell.h and
@@ -450,7 +457,7 @@ Linux SM8750, revision 658c139dd9f3f51acd019545febb65f7a7956be2, GPL-2.0-only
 
 OnePlus Pad 2 Pro stock C.34 model audio firmware
   The ACF contains Awinic's model-wide Music register profiles. Member paths,
-  hashes and license provenance are recorded in pins/audio.lock.toml.
+  hashes and license provenance are recorded in pins/vendor-firmware.lock.toml.
 
 Native battery and USB-C contract reporting
   IssacL04/UniXNU-Pagani-Drivers, c888efd3ce1b817d13f28783a77cf689cb2255c9,

@@ -227,7 +227,6 @@ def main():
     # ESP firmware does not (tools/uefi-ufs-stage.py drops it).
     app = "UniXNUPkg/Application/UniXNU/UniXNU.inf"
 
-    old = "erhaiPkg/Diagnostic/Banner.inf"
     dsc = board / "erhai.dsc"
     dsc_text = replace_exact(
         dsc.read_text(),
@@ -250,16 +249,16 @@ def main():
                             "      NULL|erhaiPkg/RtPropertiesLib/RtPropertiesLib.inf\n  }")
         else:
             dsc_mods.append(m)
-    dsc.write_text(replace_exact(dsc_text, old, "\n  ".join([*dsc_mods, app_component]), "erhai.dsc components"))
+    dsc.write_text(replace_exact(dsc_text, "@DXE_COMPONENTS@", "\n  ".join([*dsc_mods, app_component]), "erhai.dsc components"))
 
     fdf = board / "erhai.fdf"
     s = replace_exact(
         fdf.read_text(),
-        "  APRIORI DXE {\n    INF " + old + "\n  }",
-        "  APRIORI DXE {\n" + "".join("    INF " + m + "\n" for m in mods) + "  }",
+        "@DXE_APRIORI@",
+        "\n".join("    INF " + m for m in mods),
         "erhai.fdf APRIORI",
     )
-    fdf.write_text(replace_exact(s, "  INF " + old, "\n".join("  INF " + m for m in [*mods, app]), "erhai.fdf INF"))
+    fdf.write_text(replace_exact(s, "@DXE_MODULES@", "\n".join("  INF " + m for m in [*mods, app]), "erhai.fdf INF"))
 
     memory = board / "Library/MemoryMapLib/MemoryMapLib.c"
     check_mailbox_mapping(memory.read_text(), board_cfg.get("boot", {}).get("stage0", {}).get("mailbox_base", 0))

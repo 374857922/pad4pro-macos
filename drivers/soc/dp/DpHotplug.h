@@ -206,7 +206,6 @@ class DpHotplug {
     // Offered is what the best link carries; the link runs as fast as the mode needs.
     const DpLink best = dp_train_detail::bestDpLink(pinLanes_, caps);
     DpExternalModes modes = buildDpExternalModes(edid_, best, DpPixelFormat::Rgb8);
-    if (!modes.count) return DpHotplugStatus::NoMode;
     DpDscSinkCaps sink;
     DpExternalTiming beyond;
     for (size_t i = 0; compressed && caps.revision >= 0x14 && i < edid_.modeCount; ++i) {
@@ -215,6 +214,7 @@ class DpHotplug {
       addCompressedModes(modes, edid_, best, sink);
       break;
     }
+    if (!modes.count) return DpHotplugStatus::NoMode;
     size_t mode = pick(modes);
     DpLink link;
     if (modes.modes[mode].dsc) {

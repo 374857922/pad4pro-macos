@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "sm8750_ipcc.h"
 #include "sm8750_pdc.h"
 
 static void
@@ -94,27 +95,39 @@ test_rtc_wraparound_and_spmi_dispatch(void)
 	assert(sm8750_rtc_le32(b1) == 0xffu);
 
 	uint32_t acc[4] = { 0u, 0u, 0u, 0u };
-	bool rtc_hit = false, pon_hit = false, foreign = false;
+	bool rtc_hit = false, pon_hit = false;
 
-	/* Foreign APID (99) must set foreign=true and never match RTC (10) or PON (20). */
+	/* Another peripheral's APID (99) never matches RTC (10) or PON (20). */
 	acc[99u / 32u] = 1u << (99u % 32u);
 	sm8750_spmi_dispatch_owned(acc, 4u, 10, SM8750_RTC_ALARM_IRQ_BIT, 20, SM8750_PON_PWRKEY_IRQ_BIT,
-	    &rtc_hit, &pon_hit, &foreign);
-	assert(!rtc_hit && !pon_hit && foreign);
+	    &rtc_hit, &pon_hit);
+	assert(!rtc_hit && !pon_hit);
 
 	/* Owned RTC + PON match strictly on their own APIDs and bits. */
 	acc[0] = (1u << 10) | (1u << 20);
 	acc[99u / 32u] = 0u;
-	sm8750_spmi_dispatch_owned(acc, 4u, 10, SM8750_RTC_ALARM_IRQ_BIT, 20, 0u, &rtc_hit, &pon_hit, &foreign);
-	assert(rtc_hit && !pon_hit && !foreign);
+	sm8750_spmi_dispatch_owned(acc, 4u, 10, SM8750_RTC_ALARM_IRQ_BIT, 20, 0u, &rtc_hit, &pon_hit);
+	assert(rtc_hit && !pon_hit);
 
-	sm8750_spmi_dispatch_owned(acc, 4u, 10, 0u, 20, SM8750_PON_PWRKEY_IRQ_BIT, &rtc_hit, &pon_hit, &foreign);
-	assert(!rtc_hit && pon_hit && !foreign);
+	sm8750_spmi_dispatch_owned(acc, 4u, 10, 0u, 20, SM8750_PON_PWRKEY_IRQ_BIT, &rtc_hit, &pon_hit);
+	assert(!rtc_hit && pon_hit);
+}
+
+/* What a suspend acknowledges by hand it ends too: the PMIC arbiter's line waits for its handler, a doorbell never does. */
+static void
+test_taken_by_hand(void)
+{
+	for (uint32_t intid = 0u; intid < 1020u; intid++) {
+		assert(!sm8750_irq_left_open(intid, false));
+		assert(sm8750_irq_left_open(intid, true) == (intid == SM8750_PDC_SPMI_INTID));
+	}
+	assert(!sm8750_irq_left_open(SM8750_IPCC_INTID, true));
 }
 
 int
 main(void)
 {
+	test_taken_by_hand();
 	test_pdc_ranges_and_spicfg();
 	test_tlmm_wakeup_present_gating();
 	test_keyboard_line();

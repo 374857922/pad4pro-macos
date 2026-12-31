@@ -17,6 +17,7 @@ struct OtgSource {
         uint32_t answerMs = 0, vbusMs = 0, vbusMv = 0;   // after `at`
         bool answered = false, settled = false;
     };
+    static constexpr uint32_t kTag = LeverCount + 1;   // of its writes; charge() tags the others with the lever, from 1
     static constexpr unsigned kRecords = 8;
     static constexpr uint32_t kOnMv = 4750, kOffMv = 800, kWindowMs = 650;   // the ADSP firmware's (stock image, 0x601a4d90)
 

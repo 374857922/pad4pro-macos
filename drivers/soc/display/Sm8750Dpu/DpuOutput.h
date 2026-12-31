@@ -18,7 +18,6 @@ constexpr uint32_t kSolidFill = 1u << 22;            // SRC_FORMAT: the constant
 constexpr uint32_t kOpaque = 0x100, kOpaqueAlpha = 0x03ff0000u;   // BLEND_OP and CONST_ALPHA of the base stage
 constexpr uint32_t kRightMixer = 1u << 31;           // LM_OP_MODE
 constexpr uint32_t kMergeRows = 3;                   // MERGE_3D_MODE: on, BLEND_3D_H_ROW_INT
-constexpr uint32_t kFlushDsc = 1u << 22, kFlushMerge3d = 1u << 23, kFlushPeriph = 1u << 30, kFlushIntf = 1u << 31;
 constexpr uint32_t kDpPhySelect = 1u | 2u << 3 | 1u << 6 | 2u << 9;   // INTF0 to PHY0, INTF1 to PHY1, and back
 constexpr uint32_t kConfigActive = 1u << 29 | 1u << 30, kConfigFetch = 1u << 31;
 constexpr uint32_t kConfig2Wide = 1u << 0, kConfig2DataHctl = 1u << 4, kConfig2Compressed = 1u << 12;
@@ -42,7 +41,7 @@ struct Layout {
   }
   constexpr uint32_t pathFlush() const
   {
-    return mixerFlush() | cursor::kCtlFlushBit | (dsc.slices ? kFlushDsc | kFlushPeriph : 0) | kFlushMerge3d | kFlushIntf |
+    return mixerFlush() | kFlushCtl | (dsc.slices ? kFlushDsc | kFlushPeriph : 0) | kFlushMerge3d | kFlushIntf |
            pipeBits(&Pipe::flushBit);
   }
   constexpr cursor::Plane plane() const

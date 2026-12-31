@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Host test of Sm8750Dpu B1d and M4 (DpuPcc.h and DpuNightShift.h):
-//   - macOS's fixed matrix: S31.32 words, both sign conventions, the +-4 limit, rounding to Q16.16;
-//   - the matrix product, the linear-to-encoded gain table against pow(x, 1 / 2.2), the diagonal kept exact, others flagged;
-//   - the PCC's S3.15 words: rounding, saturation, negative coefficients clamped unless allowed;
+// Host test of the panel's colour (DpuPcc.h and DpuNightShift.h):
+//   - macOS's fixed matrix: two's-complement S31.32 words, the +-4 limit, rounding to Q16.16;
+//   - the PCC's S3.15 words: rounding, saturation, negative coefficients;
 //   - the stores on the register model: both DSPPs of the path identical, enable, CTL_DSPP0/1_FLUSH bit 4, CTL_FLUSH bit 29,
 //     latched at the next frame, read back, nothing else written; the survey's decoder reads the words back as written;
 //   - location 9's matrix in the pipes' UCSC (DpuUcsc.h): Qualcomm's own coefficients, the colours a gamma 2.2 pipeline gives, every
-//     pipe of the panel in the flush of the PCC, the correction alone in the PCC, replay and restore;
-//   - what macOS has set: one matrix per function, their product, the identity clearing a slot, the gamma fit (scaled ramps =
-//     a diagonal; curves, non-monotonic or empty tables refused).
+//     pipe of the panel in the flush of the PCC, the correction alone in the PCC, replay and restore.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. dpu_pcc_host.cpp -o /tmp/dpu_pcc_host && /tmp/dpu_pcc_host
 #include "DpuPcc.h"
 #include "DpuNightShift.h"
@@ -17,12 +14,21 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
-#include <vector>
 
 using namespace sm8750dpu;
 using namespace sm8750dpu::pcc;
 static int failures;
+static int32_t fromMilli(int32_t m) { return int32_t((int64_t(m) * kOne + (m >= 0 ? 500 : -500)) / 1000); }
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
+
+static Matrix diagonal(int32_t r, int32_t g, int32_t b) { return {{{r, 0, 0}, {0, g, 0}, {0, 0, b}}}; }
+template <class Io>
+static Apply apply(Io &io, const LivePath &p, const Matrix &m)   // the same on every DSPP
+{
+  Program programs[kDsppCount];
+  for (Program &program : programs) program = {pccWords(m), true};
+  return applyPrograms(io, p, programs);
+}
 
 static uint64_t s3132(double v)   // two's complement
 {
@@ -34,132 +40,40 @@ static uint64_t signMagnitude(double v)
   return v < 0 ? m | (1ull << 63) : m;
 }
 
+static const uint64_t kUnity[9] = {1ull << 32, 0, 0, 0, 1ull << 32, 0, 0, 0, 1ull << 32};
+
 static void testDecode()
 {
-  uint64_t raw[9] = {1ull << 32, 0, 0, 0, 1ull << 32, 0, 0, 0, 1ull << 32};
-  Decoded d = decodeS3132(raw);
-  CHECK(d.ok && isIdentity(d.m));
+  uint64_t raw[9];
+  std::memcpy(raw, kUnity, sizeof raw);
+  Matrix m;
+  const auto word = [&](uint64_t w) {   // output R from input G
+    raw[1] = w;
+    return decodeS3132(raw, m);
+  };
+  CHECK(decodeS3132(raw, m) && isIdentity(m));
   raw[4] = s3132(0.5);
   raw[8] = s3132(0.45);
-  d = decodeS3132(raw);
-  CHECK(d.ok && d.m.m[1][1] == 32768 && d.m.m[2][2] == 29491 && isDiagonal(d.m));   // 0.45 * 65536 = 29491.2
-  raw[1] = s3132(-0.25);                          // output R from input G, two's complement
-  raw[5] = signMagnitude(-0.125);                 // output G from input B, sign-magnitude (DRM's CTM)
-  d = decodeS3132(raw);
-  CHECK(d.ok && d.m.m[0][1] == -16384 && d.m.m[1][2] == -8192 && d.negativeTwos == 1 && d.negativeSignMagnitude == 1);
-  CHECK(!isDiagonal(d.m));
-  raw[1] = s3132(4.0);
-  CHECK(decodeS3132(raw).ok);                     // exactly 4.0 is in range
-  raw[1] = s3132(4.5);
-  CHECK(!decodeS3132(raw).ok);
-  raw[1] = s3132(-4.5);
-  CHECK(!decodeS3132(raw).ok);
-  raw[1] = 0x8000000500000000ull;                 // -5 sign-magnitude
-  CHECK(!decodeS3132(raw).ok);
-  raw[1] = 0x7fffffffffffffffull;
-  CHECK(!decodeS3132(raw).ok);
-  raw[1] = 0x8000;                                // half a Q16.16 step: rounds up
-  CHECK(decodeS3132(raw).ok && decodeS3132(raw).m.m[0][1] == 1);
-  raw[1] = 0x7fff;
-  CHECK(decodeS3132(raw).m.m[0][1] == 0);
-  raw[1] = 1ull << 63;                            // -0 in sign-magnitude
-  CHECK(decodeS3132(raw).ok && decodeS3132(raw).m.m[0][1] == 0);
-  const uint64_t invalidWords[] = {kS3132Limit + 1, 0ull - kS3132Limit - 1,
-                                   0x7ff8000000000000ull, 0xfff8000000000000ull};
-  for (uint64_t invalid : invalidWords) {
-    raw[1] = invalid;
-    CHECK(!decodeS3132(raw).ok);
-  }
-}
-
-static void testMath()
-{
-  const Matrix a = diagonal(kOne, fromMilli(730), fromMilli(450)), b = diagonal(fromMilli(500), kOne, fromMilli(500));
-  const Matrix ab = multiply(a, b);
-  CHECK(std::abs(ab.m[0][0] - fromMilli(500)) <= 1 && std::abs(ab.m[2][2] - fromMilli(225)) <= 1 && isDiagonal(ab));
-  CHECK(same(multiply(identity(), a), a) && same(multiply(a, identity()), a));
-  Matrix p{{{kOne, kOne / 2, 0}, {0, kOne, 0}, {0, 0, kOne}}}, q{{{kOne, 0, 0}, {kOne / 4, kOne, 0}, {0, 0, 2 * kOne}}};
-  const Matrix pq = multiply(p, q);   // [[1.125, .5, 0], [.25, 1, 0], [0, 0, 2]]
-  CHECK(pq.m[0][0] == kOne + kOne / 8 && pq.m[0][1] == kOne / 2 && pq.m[1][0] == kOne / 4 && pq.m[2][2] == 2 * kOne);
-  CHECK(milli(fromMilli(730)) == 730 && milli(-kOne / 2) == -500);
-  // the gain table: pow(d, 1/2.2), monotonic, ends exact
-  CHECK(encodeGain(0) == 0 && encodeGain(kOne) == kOne && encodeGain(kOne / 2) == 47824 && encodeGain(-5) == 0);
-  CHECK(encodeGain(2 * kOne) == 2 * kOne);   // a gain above 1 is not a white-point reduction: kept
-  int32_t last = -1;
-  double worst = 0;
-  for (int32_t d = 0; d <= kOne; d += 37) {
-    const int32_t e = encodeGain(d);
-    CHECK(e >= last);
-    last = e;
-    if (d >= kOne / 50) {
-      const double want = std::pow(double(d) / kOne, 1 / 2.2), got = double(e) / kOne;
-      worst = std::fmax(worst, std::fabs(got - want) / want);
-    }
-  }
-  CHECK(worst < 0.005);
-  // a Night Shift diagonal, linear 1.0 / 0.73 / 0.45 -> encoded 1.0 / 0.867 / 0.696, exact
-  const Matrix e = encode(diagonal(kOne, fromMilli(730), fromMilli(450)));
-  CHECK(e.m[0][0] == kOne && std::abs(milli(e.m[1][1]) - 867) <= 1 && std::abs(milli(e.m[2][2]) - 696) <= 1);
-  CHECK(same(encode(p), p) && same(encode(identity()), identity()));   // rows that sum to 1 or more
-  // Near-unity Bradford ramp (t = 0.05 of harmony toward identity, max |offdiag| <= kOne / 256): must not snap
-  // to diagonal and drop off-diagonals (which would dip gray red below 1.000).
-  Matrix tinyOff{{{kOne - fromMilli(3) - fromMilli(1), fromMilli(3), fromMilli(1)},
-                  {0, fromMilli(992), 0},
-                  {0, -fromMilli(1), fromMilli(986)}}};
-  const Matrix tinyEnc = encode(tinyOff);
-  CHECK(tinyEnc.m[0][1] == fromMilli(3));
-  CHECK(tinyEnc.m[0][0] + tinyEnc.m[0][1] + tinyEnc.m[0][2] == kOne);
-  // Grayscale (row sums = 1.0) passes through unchanged; grayscale composed with a warm white point keeps all
-  // three rows proportional (warm gray) at exact gamma-2.2 encoded white-point ratios.
-  const Matrix gray{{{fromMilli(213), fromMilli(715), fromMilli(72)},
-                     {fromMilli(213), fromMilli(715), fromMilli(72)},
-                     {fromMilli(213), fromMilli(715), fromMilli(72)}}};
-  CHECK(same(encode(gray), gray));
-  const Matrix warmGray = multiply(diagonal(kOne, fromMilli(700), fromMilli(400)), gray);
-  const Matrix warmGrayEnc = encode(warmGray);
-  CHECK(std::abs((warmGrayEnc.m[0][0] + warmGrayEnc.m[0][1] + warmGrayEnc.m[0][2]) - kOne) <= 2);
-  CHECK(std::abs((warmGrayEnc.m[1][0] + warmGrayEnc.m[1][1] + warmGrayEnc.m[1][2]) - encodeGain(fromMilli(700))) <= 2);
-  CHECK(std::abs((warmGrayEnc.m[2][0] + warmGrayEnc.m[2][1] + warmGrayEnc.m[2][2]) - encodeGain(fromMilli(400))) <= 2);
-  for (unsigned c = 0; c < 3; ++c) {
-    CHECK(std::abs(milli(warmGrayEnc.m[1][c]) - int32_t(std::lround(milli(gray.m[1][c]) * std::pow(0.7, 1.0 / 2.2)))) <= 1);
-    CHECK(std::abs(milli(warmGrayEnc.m[2][c]) - int32_t(std::lround(milli(gray.m[2][c]) * std::pow(0.4, 1.0 / 2.2)))) <= 1);
-  }
-  // Near-unity row with negative off-diagonals scales cleanly (gray sum exact, slight >1.0 diagonal).
-  const Matrix nearOneNeg{{{kOne, 0, 0}, {0, kOne, 0}, {-fromMilli(5), -fromMilli(15), fromMilli(990)}}};
-  const Matrix nearOneNegEnc = encode(nearOneNeg);
-  CHECK(std::abs((nearOneNegEnc.m[2][0] + nearOneNegEnc.m[2][1] + nearOneNegEnc.m[2][2]) - encodeGain(fromMilli(970))) <= 2);
-  CHECK(nearOneNegEnc.m[2][2] > kOne && nearOneNegEnc.m[2][2] < fromMilli(1010));
+  CHECK(word(0) && same(m, diagonal(kOne, 32768, 29491)));   // 0.45 * 65536 = 29491.2
+  CHECK(word(s3132(-0.25)) && m.m[0][1] == -16384);
+  CHECK(word(s3132(4)) && m.m[0][1] == 4 * kOne && word(s3132(-4)) && m.m[0][1] == -4 * kOne);
+  CHECK(word(0x8000) && m.m[0][1] == 1 && word(0x7fff) && m.m[0][1] == 0 && word(0ull - 0x8000) && m.m[0][1] == -1);   // half a step
+  for (uint64_t outside : std::initializer_list<uint64_t>{
+         uint64_t(kS3132Limit) + 1, 0ull - uint64_t(kS3132Limit) - 1, s3132(4.5), s3132(-4.5), signMagnitude(-0.125),
+         0x7fffffffffffffffull, 0x8000000000000000ull, 0x7ff8000000000000ull})
+    CHECK(!word(outside));
 }
 
 static void testWords()
 {
-  Words w = pccWords(identity(), false);
+  Words w = pccWords(identity());
   CHECK(w.w[0][0] == 0x8000 && w.w[1][1] == 0x8000 && w.w[2][2] == 0x8000 && w.w[0][1] == 0 && w.w[2][0] == 0);
-  CHECK(w.clampedNegative == 0 && w.saturated == 0);
-  w = pccWords(diagonal(kOne / 2, 3, 4 * kOne), false);
-  CHECK(w.w[0][0] == 0x4000 && w.w[1][1] == 2 && w.w[2][2] == 0x1ffff && w.saturated == 1);   // 3/2 rounds to 2; 4.0 saturates
-  Matrix n = identity();
-  n.m[0][1] = -kOne / 2;
-  w = pccWords(n, false);
-  CHECK(w.w[0][1] == 0 && w.clampedNegative == 1);
-  w = pccWords(n, true);
-  CHECK(w.w[0][1] == 0x3c000 && w.clampedNegative == 0 && pccMilli(w.w[0][1]) == -500);
-  n.m[0][1] = -8 * kOne;
-  CHECK(pccWords(n, true).w[0][1] == 0x20000 && pccWords(n, true).saturated == 1);
-  w = pccWords(diagonal(INT32_MAX, INT32_MIN, -1), true);
-  CHECK(w.w[0][0] == 0x1ffff && w.w[1][1] == 0x20000 && w.w[2][2] == 0x3ffff && w.saturated == 2);
-
-  const Matrix minRow{{{INT32_MIN, INT32_MIN, INT32_MIN}, {}, {}}};
-  const Matrix extremes{{{INT32_MIN, INT32_MAX, INT32_MAX},
-                         {INT32_MIN, INT32_MAX, 1},
-                         {INT32_MAX, INT32_MAX, INT32_MIN}}};
-  const Matrix product = multiply(minRow, extremes);
-  CHECK(product.m[0][0] == 8 * kOne && product.m[0][1] == -8 * kOne && product.m[0][2] == 0);
-  const Matrix rounded = multiply(diagonal(1, -1, 1), diagonal(kOne / 2, kOne / 2, kOne / 2 - 1));
-  CHECK(same(rounded, diagonal(1, -1, 0)));
-  Matrix extremeCrossTerm = identity();
-  extremeCrossTerm.m[0][1] = INT32_MIN;
-  CHECK(!isDiagonal(extremeCrossTerm, INT32_MIN));
+  w = pccWords(diagonal(kOne / 2, 3, 4 * kOne));
+  CHECK(w.w[0][0] == 0x4000 && w.w[1][1] == 2 && w.w[2][2] == 0x1ffff);   // 3/2 rounds to 2; 4.0 saturates
+  w = pccWords(diagonal(-kOne / 2, -4 * kOne, -8 * kOne));
+  CHECK(w.w[0][0] == 0x3c000 && pccMilli(w.w[0][0]) == -500 && w.w[1][1] == 0x20000 && w.w[2][2] == 0x20000);
+  w = pccWords(diagonal(INT32_MAX, INT32_MIN, -1));
+  CHECK(w.w[0][0] == 0x1ffff && w.w[1][1] == 0x20000 && w.w[2][2] == 0x3ffff);
 }
 
 static void testApply()
@@ -169,7 +83,7 @@ static void testApply()
   const LivePath p = readPath(m);
   CHECK(p.ok && p.dspps == 0x3);
   const size_t before = m.stores.size();
-  Apply a = apply(m, p, identity(), false);
+  Apply a = apply(m, p, identity());
   CHECK(a.ok && a.refused == 0 && a.dspps == 0x3 && a.latchUs >= 0 && a.latchUs < 9000);
   CHECK(m.stores.size() - before == 2 * 10 + 3 && a.stores == 23);
   for (unsigned d = 0; d < 2; ++d) {
@@ -184,7 +98,7 @@ static void testApply()
   // a warm white point with an off-diagonal term: both halves the same, read back by the survey's decoder as written
   Matrix warm = diagonal(kOne, fromMilli(867), fromMilli(696));
   warm.m[0][1] = kOne / 8;
-  a = apply(m, p, warm, false);
+  a = apply(m, p, warm);
   CHECK(a.ok);
   for (unsigned d = 0; d < 2; ++d) {
     DsppRegs r{};
@@ -193,19 +107,17 @@ static void testApply()
     CHECK(v.enabled && !v.identity && v.m[0][0] == 1000 && v.m[0][1] == 125 && v.m[1][0] == 0 && v.m[1][1] == 867 && v.m[2][2] == 696);
   }
   CHECK(std::memcmp(m.pccActive[0], m.pccActive[1], sizeof m.pccActive[0]) == 0);
-  CHECK(m.glitches == 0 && m.refused.empty());
+  CHECK(m.refused.empty());
   CHECK(!m.anyStoreIn(kTlmm, 0x200000) && !m.anyStoreIn(kDsi[0], 0x3000) && !m.anyStoreIn(kMdp + kIntfBase, 0x4000));
   {   // engines stopped: the flush cannot latch (the caller keeps the matrix for the wake)
     model::Dpu s;
     s.sleepMs(2);
     const LivePath q = readPath(s);
-    s.wr(intfReg(1, kIntfEn), 0);
-    s.wr(intfReg(2, kIntfEn), 0);
-    s.sleepMs(20);
-    const Apply b = apply(s, q, identity(), false);
+    s.running = false;
+    const Apply b = apply(s, q, identity());
     CHECK(!b.ok && std::strstr(b.why, "bit 29"));
-    s.wr(intfReg(1, kIntfEn), 1);   // the start latches what was pending
-    s.wr(intfReg(2, kIntfEn), 1);
+    s.running = true;   // the next frame takes what was pending
+    s.sleepMs(9);
     CHECK(s.pccActive[0][0] == 1 && s.ctlFlush == 0);
   }
   {   // a path whose LMs have no DSPP: refused, nothing written
@@ -214,7 +126,7 @@ static void testApply()
     s.sleepMs(2);
     const LivePath q = readPath(s);
     CHECK(q.ok && q.dspps == 0);
-    const Apply b = apply(s, q, identity(), false);
+    const Apply b = apply(s, q, identity());
     CHECK(!b.ok && s.stores.empty());
   }
   {   // LM2 + LM3: DSPP2 + DSPP3
@@ -222,7 +134,7 @@ static void testApply()
     s.regs[ctlReg(0, kCtlLayerActive)] = 0xc;
     s.sleepMs(2);
     const LivePath q = readPath(s);
-    CHECK(q.dspps == 0xc && apply(s, q, identity(), false).ok && s.storesTo(pccReg(2, 0)) == 1 && s.storesTo(pccReg(0, 0)) == 0);
+    CHECK(q.dspps == 0xc && apply(s, q, identity()).ok && s.storesTo(pccReg(2, 0)) == 1 && s.storesTo(pccReg(0, 0)) == 0);
   }
 }
 
@@ -278,7 +190,6 @@ static Rgb exact(const uint64_t (&raw)[9], Rgb in)
 
 constexpr uint32_t kQuadPipes = 0xf0000;   // CTL_FETCH_PIPE_ACTIVE: VIG0..3
 constexpr unsigned kCursorPipes[2] = {8, 9};
-static const uint64_t kUnity[9] = {1ull << 32, 0, 0, 0, 1ull << 32, 0, 0, 0, 1ull << 32};
 static const uint64_t kBlank[9] = {};
 static const uint64_t kWarm[9] = {s3132(1), s3132(0.125), 0, s3132(-0.25), s3132(0.75), 0, 0, 0, s3132(0.5)};
 static const uint32_t kWarmWords[kUcscWords] = {0x00300256, 0x30003c00, 0, 0x3a00b400, 0, 0, 0x3800,
@@ -326,7 +237,7 @@ struct ReadbackFault : model::Dpu {
 };
 
 struct RefusedStore : model::Dpu {
-  bool wr(uint64_t at, uint32_t v, int panelCtl = -1) { return at != ucscReg(1, 0, 3) && model::Dpu::wr(at, v, panelCtl); }
+  bool wr(uint64_t at, uint32_t v) { return at != ucscReg(1, 0, 3) && model::Dpu::wr(at, v); }
 };
 
 static bool ucscIs(const model::Dpu &io, std::initializer_list<unsigned> pipes, const uint32_t (&want)[kUcscWords])
@@ -352,9 +263,6 @@ static void testNightShift()
   raw[3] = s3132(-4.5);
   CHECK(state.setMatrix(raw) == NightShift::Input::invalid && state.ucsc() == warm);
   CHECK(state.setMatrix(kBlank) == NightShift::Input::blank && state.ucsc() == warm);
-
-  const auto wide = pccWords(diagonal(-4 * kOne, 0, 4 * kOne), true);
-  CHECK(wide.w[0][0] == 0x20000 && wide.w[2][2] == 0x1ffff && wide.saturated == 1);
 
   ReadbackFault io;
   io.pccShadow[0][4] = io.pccActive[0][4] = 0x1234;   // disabled firmware state with different dormant coefficients
@@ -411,7 +319,7 @@ static void testNightShift()
   CHECK(io.pccActive[0][4] == 0x1234 && io.pccActive[1][4] == 0x5678);
 
   // An enabled base keeps its matrix, also under the correction, whose product stops at the PCC's range.
-  base.dspp[0] = {pccWords(diagonal(kOne / 2, kOne, kOne), true), true};
+  base.dspp[0] = {pccWords(diagonal(kOne / 2, kOne, kOne)), true};
   base.dspp[0].words.w[2][0] = 0x3e000;   // firmware blue from red = -0.25
   CHECK(nightShiftPrograms(base, state).dspp[0].words.w[0][0] == 0x4000);
   CHECK(state.setMatrix(kWarm) == NightShift::Input::accepted);
@@ -437,7 +345,7 @@ static void testNightShift()
   // A PCC the boot left on with the identity stays on, whatever the matrix.
   model::Dpu enabled;
   const LivePath enabledPath = readPath(enabled);
-  CHECK(apply(enabled, enabledPath, identity(), true).ok);
+  CHECK(apply(enabled, enabledPath, identity()).ok);
   PanelPcc enabledBase;
   CHECK(capturePanelPcc(enabled, enabledPath, enabledBase));
   PanelPcc enabledLast = enabledBase;
@@ -615,81 +523,15 @@ static void testNightShiftColours()
   CHECK(near(shown(io, 0, {{1, 0, 0}}), {{full.c[0] / 2, full.c[1] / 2, full.c[2] / 2}}, 0.5));
 }
 
-static void testState()
-{
-  State s;
-  bool approximate = true;
-  CHECK(isIdentity(s.linear()) && isIdentity(s.pcc(true, &approximate)) && !approximate);
-  CHECK(s.setMatrix(2, diagonal(kOne, fromMilli(730), fromMilli(450))));   // Night Shift (say)
-  Matrix filter = identity();
-  filter.m[1][1] = kOne / 2;
-  CHECK(s.setMatrix(5, filter) && s.functions() == ((1u << 2) | (1u << 5)));
-  CHECK(std::abs(milli(s.linear().m[1][1]) - 365) <= 1 && milli(s.linear().m[2][2]) == 450);
-  const Matrix pc = s.pcc(true, &approximate);
-  CHECK(!approximate && std::abs(milli(pc.m[1][1]) - 633) <= 1);   // 0.365 ^ (1 / 2.2)
-  CHECK(s.setMatrix(5, identity()) && s.functions() == (1u << 2));
-  CHECK(!s.setMatrix(16, filter));
-  Matrix grey{{{kOne / 3, kOne / 3, kOne / 3}, {kOne / 3, kOne / 3, kOne / 3}, {kOne / 3, kOne / 3, kOne / 3}}};
-  s.setMatrix(7, grey);
-  s.pcc(true, &approximate);
-  CHECK(approximate);
-  s.setMatrix(7, identity());
-  s.setMatrix(2, identity());
-  s.setGamma(diagonal(kOne, fromMilli(800), fromMilli(500)));
-  const Matrix g = s.pcc(true, &approximate);
-  CHECK(!approximate && milli(g.m[1][1]) == 800 && milli(g.m[2][2]) == 500);   // the gamma fit is encoded already
-}
-
-static std::vector<uint32_t> table(double r, double g, double b, bool curveB = false)
-{
-  std::vector<uint32_t> t(kGammaWords, 0);
-  const double gain[3] = {r, g, b};
-  for (unsigned c = 0; c < 3; ++c) {
-    t[c * kGammaChannelWords] = 0x100;   // the channel's first word (unknown meaning): ignored
-    for (unsigned k = 0; k < kGammaEntries; ++k) {
-      double x = double(k) / 255;
-      if (curveB && c == 2) x = x * x;
-      t[c * kGammaChannelWords + 1 + k] = uint32_t(std::lround(x * gain[c] * 1023));
-    }
-  }
-  return t;
-}
-
-static void testGamma()
-{
-  std::vector<uint32_t> t = table(1.0, 0.8, 0.5);
-  GammaFit f = fitGamma(t.data(), unsigned(t.size()));
-  CHECK(f.ok && f.reference == 0 && milli(f.m.m[0][0]) == 1000 && std::abs(milli(f.m.m[1][1]) - 800) <= 2 &&
-        std::abs(milli(f.m.m[2][2]) - 500) <= 2 && isDiagonal(f.m));
-  t = table(0.6, 0.9, 0.3);   // the brightest channel is the reference
-  f = fitGamma(t.data(), unsigned(t.size()));
-  CHECK(f.ok && f.reference == 1 && milli(f.m.m[1][1]) == 1000 && std::abs(milli(f.m.m[0][0]) - 667) <= 2);
-  t = table(1.0, 1.0, 1.0, true);
-  f = fitGamma(t.data(), unsigned(t.size()));
-  CHECK(!f.ok && std::strstr(f.why, "scaled copies"));
-  t = table(1.0, 1.0, 1.0);
-  t[1 + 100] = 0;
-  CHECK(!fitGamma(t.data(), unsigned(t.size())).ok);   // not monotonic
-  t.assign(kGammaWords, 0);
-  CHECK(!fitGamma(t.data(), unsigned(t.size())).ok);
-  CHECK(!fitGamma(t.data(), 64).ok && !fitGamma(nullptr, kGammaWords).ok);
-  t = table(1.0, 1.0, 1.0);
-  f = fitGamma(t.data(), unsigned(t.size()));
-  CHECK(f.ok && isIdentity(f.m));
-}
-
 int main()
 {
   testDecode();
-  testMath();
   testWords();
   testApply();
   testNightShift();
   testNightShiftQuadLm();
   testUcscWords();
   testNightShiftColours();
-  testState();
-  testGamma();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

@@ -27,6 +27,7 @@ import zlib
 from layout import (
     BOOTLOADER,
     CFG,
+    ESP_WRITE,
     GIB,
     LAYOUT_SYSTEMS,
     LAYOUTS,
@@ -657,9 +658,12 @@ class Installer:
              'partitions. Restore stock Android first (e.g. tools/install restore-android or erhai-switch) before '
              f'installing --layout {self.args.layout}')
 
+    def unchanged(self, table):
+        need(parse(self.channel.run('installer-device inspect')) == table, 'GPT changed since planning')
+
     def write_table(self, original, new, cmd):
         """Write the planned GPT over the one read at planning, and require the kernel to read back the plan."""
-        need(parse(self.channel.run('installer-device inspect')) == original, 'GPT changed since planning')
+        self.unchanged(original)
         if cmd:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
             self.channel.run(shlex.join(cmd))
@@ -811,7 +815,7 @@ class Installer:
         self.fetch_esp(MENU, local)
         if TRIAL_BOOT_ARGS.encode() in local.read_bytes():
             local.write_text(menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[self.manifest['layout']],
-                                                              board_config=self.board_toml), encoding='utf-8')
+                                                              title=self.product or self.model['product']), encoding='utf-8')
         return local
 
     def keep_installed_files(self, kept):
@@ -870,7 +874,7 @@ class Installer:
         for local, target in files:
             staged = '/run/' + PurePosixPath(target).name
             self.preview(f'upload {local} -> {staged}; sha256sum {staged}')
-        self.preview(f'blockdev --setrw {CFG["disk"]}; mount -t vfat -w {esp} /run/esp')
+        self.preview(f'blockdev --setrw {CFG["disk"]}; mount -t vfat {ESP_WRITE} {esp} /run/esp')
         for _, target in files:
             path = '/run/esp/' + target
             self.preview(f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync && mv {path}.NEW {path} && sync; '
@@ -893,8 +897,7 @@ class Installer:
         """The ESP on the block device ESP mounted at /run/esp on the tablet."""
         if write:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
-        # BusyBox's mount falls back to read-only without a word, also with -o rw; not with -w.
-        self.channel.run(f'mkdir -p /run/esp; mount -t vfat {"-w" if write else "-o ro"} {esp} /run/esp')
+        self.channel.run(f'mkdir -p /run/esp; mount -t vfat {ESP_WRITE if write else "-o ro"} {esp} /run/esp')
         try:
             yield
         finally:
@@ -913,7 +916,10 @@ class Installer:
                 path = '/run/esp/' + target
                 self.channel.run(f'mkdir -p {quote(str(PurePosixPath(path).parent))} && '
                                  f'cp /run/{PurePosixPath(target).name} {path}.NEW && sync')
-                need(self.channel.run(f'sha256sum {path}.NEW').split()[0] == digest(local), f'{target} readback mismatch')
+        # Mounted anew: the one above answers from the page cache.
+        with self.mounted_esp(esp):
+            for local, target in files:
+                need(self.channel.run(f'sha256sum /run/esp/{target}.NEW').split()[0] == digest(local), f'{target} readback mismatch')
 
     def name_files(self, files, esp, replaced=False):
         """Give the staged files their names: (ESP path, the name the file there keeps, or None) pairs. With the system REPLACED,
@@ -964,7 +970,7 @@ class Installer:
         starts the RAM installer in boot_a. Returns whether macOS reached the desktop: ErhaiBootMailbox then clears the
         linux=1 trial sentinel and the counters in macos_nvram."""
         menu = self.work / 'unixnu-trial.toml'
-        menu.write_text(menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[layout], board_config=self.board_toml,
+        menu.write_text(menu_config.generate_unixnu_toml(LAYOUT_SYSTEMS[layout], title=self.product or self.model['product'],
                                                          macos=menu_config.MacosEntry(args=TRIAL_BOOT_ARGS)), encoding='utf-8')
         self.install_files([(menu, MENU)], esp)
         self.channel.run('installer-device clear-boot-state')
@@ -1148,15 +1154,16 @@ class Installer:
         """Upgrade ESP components in place, replace the System and Preboot volumes when the bundle's system is another (the
         Data volume stays), and re-hook Stage 0 / UEFI in boot_a after trial boot if needed."""
         self.check_memory()
-        need(self.channel.run(f'if [ -f {isc_volumes.TOOL} ]; then echo present; fi') == 'present',
-             f'The installer environment has no {isc_volumes.TOOL}: an installer.img goes with the tools/install of its own version; '
-             'nothing was written')
         installed = self.installed_version()
         systems = LAYOUT_SYSTEMS[self.manifest['layout']]
         need((self.existing == 'linux-macos') == ('linux' in systems), 'Linux presence differs from bundle layout')
         self.check_slot('android' in systems, keep=True)
         need(self.table.part(MACOS_NAME).size == self.manifest['store_bytes'], 'macos partition size differs from bundle')
         system = self.installed_system()
+        isc_missing = system.isc_missing()
+        need(not isc_missing or self.channel.run(f'if [ -f {isc_volumes.TOOL} ]; then echo present; fi') == 'present',
+             f'The installer environment has no {isc_volumes.TOOL}, and the iBoot system container lacks {", ".join(isc_missing)}: '
+             'an installer.img goes with the tools/install of its own version; nothing was written')
         esp_device = CFG['disk'] + str(self.table.part('macos_esp').number)
         code = (self.name_staged(system, esp_device) or installed).get('root_code_sha256')
         replace = self.args.reinstall_system or system.differs() or code != self.manifest['root_code_sha256']
@@ -1208,7 +1215,8 @@ class Installer:
         for _, rel, prev_rel in managed:
             keep = f'mv /run/esp/{rel} /run/esp/{prev_rel} && sync; ' if prev_rel else ''
             self.preview(f'when /run/esp/{rel} changes: {keep}mv /run/esp/{rel}.NEW /run/esp/{rel} && sync')
-        self.preview('add to the iBoot system container on the macos partition the volumes it lacks, if any')
+        if isc_missing:
+            self.preview(f'add to the iBoot system container on the macos partition the volumes it lacks: {", ".join(isc_missing)}')
         self.preview('when this bundle changes boot_a: re-hook boot_a, park installer.img (with the boot '
                      'version properties of the re-hooked image) in boot_a, '
                      f'trial-boot with "{TRIAL_BOOT_ARGS}", verify the boot guard counters clear, '
@@ -1291,7 +1299,8 @@ class Installer:
 
         # The tool reads the store anew, as the system written above marked its pages there. Before boot_a: a failure here must not
         # come between writing boot_a and marking it.
-        print(self.channel.run(f'python3 {isc_volumes.TOOL}'), flush=True)
+        if isc_missing:
+            print(self.channel.run(f'python3 {isc_volumes.TOOL}'), flush=True)
 
         if boot_target is not None:
             # The saved VERSION names the system the saved BOOT.BIN is for.
@@ -1325,7 +1334,7 @@ class Installer:
             self.install_files([(backup / 'unixnu.toml', 'EFI/UniXNU/unixnu.toml')], esp_device)
         else:
             self.channel.run('blockdev --setrw ' + CFG['disk'])
-            self.channel.run(f'mkdir -p /run/esp && mount -t vfat -w {esp_device} /run/esp && '
+            self.channel.run(f'mkdir -p /run/esp && mount -t vfat {ESP_WRITE} {esp_device} /run/esp && '
                              'rm -f /run/esp/EFI/UniXNU/unixnu.toml && sync; '
                              'if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi')
         if not healthy:

@@ -78,6 +78,12 @@ acoustic-id = 44
 # RES_FSDIF (0x52) has no board override and retains its inherited value.
 tuning = [[0x51, 0x0b], [0x53, 0x07], [0x54, 0x04], [0x57, 0x03]]
 
+[usb.gadget]
+# The development gadget's USB name, and the MAC addresses of its network but their last byte. Locally administered, derived
+# from nothing on the tablet.
+name = "erhai"
+mac = "02:50:49:41:4e"
+
 [usb.host]
 # SBU and D+/D- switch (qcom,wcd9395-usbss) on i2c3 (qup1_se3: SDA gpio44, SCL gpio45), supplied by L15B.
 sbu_i2c_address = 0x0e
@@ -168,6 +174,8 @@ sleep_in_ms = 65
 # Vendor 0x610 and product 0x8750 match the DisplayVendorID-610 override directory.
 vendor_id = 0x610
 product_id = 0x8750
+# The display's identity in macOS's saved arrangements.
+uuid = "4E474F50-4449-5350-0000-000000008750"
 logical_sizes = [[1908, 1350], [1696, 1200], [1484, 1050], [1272, 900], [1060, 750]]
 
 # The DisplayPort output of the USB-C port. The panel has mixers 0 to 3 with their DSPPs.
@@ -297,10 +305,6 @@ smem_size = 0x200000
 mutex = 0x01f43000
 ipcc = 0x00406000
 aoss = 0x0c300000
-rsc_drv = 0x16520000
-rsc_tcs_offset = 0xd00
-cmd_db = 0x81c60000
-cmd_db_size = 0x20000
 # The SoCCP's carveout (sm8750.dtsi soccp_mem); its D-state register is the kernel's (sm8750_soccp_dstate).
 soccp_base = 0x9ec00000
 soccp_size = 0x180000
@@ -315,8 +319,11 @@ pcm_stream_groups = [[0x1001, 0x80], [0x1041, 0x20]]
 i2c_pins = [[72, 73], [80, 81]]
 # Each bus has amplifiers at 0x34, 0x35, 0x36 in ascending address order.
 amp_channels = [[3, 1, 5], [0, 2, 6]]
-tdm_pins = [121, 122, 123, 124]
-tdm_slots = 8
+# Their registers, by channel: the stock ACF in firmware/vendor.
+amp_profile = "audio/aw88261_acf.bin"
+# The secondary audio interface as TDM: bit clock, data out, frame sync, data in.
+link_pins = [121, 122, 123, 124]
+link_slots = 8
 slot_width = 32
 sample_rate = 48000
 # AudioReach MFC Q14 mixing table from the board speaker topology.
@@ -651,31 +658,48 @@ spmi-channels = 0x0c500000
 
 # Hardware reference: linux-sm8750 658c139dd9f3f51acd019545febb65f7a7956be2, sm8750-erhai.dts.
 [camera]
-rear_address = 0x36
-rear_sda = 115
-rear_scl = 116
-rear_mclk = 1
-rear_mclk_gpio = 90
-rear_reset_ppid = 0x88c
-rear_phy = 4
-rear_link_hz = 600000000
-rear_lens_address = 0x0c     # CN3927 focus motor
-rear_eeprom_address = 0x50
-front_address = 0x10
-front_sda = 4
-front_scl = 5
-front_mclk = 4
-front_mclk_gpio = 93
-front_reset_gpio = 7
-front_phy = 5
-front_link_hz = 368000000
-mclk_hz = 24000000
-lanes = 4
-# cmd-db name, SPMI SID, LDO number, minimum millivolts
-rails = [["ldoi1", 8, 1, 1200], ["ldob4", 1, 4, 1800], ["ldob16", 1, 16, 2800],
-         ["ldob4", 1, 4, 1800], ["ldob11", 1, 11, 1200], ["ldob16", 1, 16, 2800],
-         ["ldob9", 1, 9, 2800],
-         ["ldog3", 6, 3, 1200], ["ldof1", 5, 1, 880], ["ldoi3", 8, 3, 880]]
+chips = ["SmartSens.h"]          # the headers with the SensorChip of each `chip` below
+
+[camera.rails]                   # cmd-db name = [SPMI SID, LDO number, minimum millivolts]
+ldoi1 = [8, 1, 1200]
+ldob4 = [1, 4, 1800]
+ldob16 = [1, 16, 2800]
+ldob11 = [1, 11, 1200]
+ldob9 = [1, 9, 2800]
+ldog3 = [6, 3, 1200]
+ldof1 = [5, 1, 880]
+ldoi3 = [8, 3, 880]
+
+[[camera.sensor]]
+position = "rear"
+chip = "SC1300CS"
+bus = "cci"
+address = 0x36
+sda = 115
+scl = 116
+mclk = 1
+mclk_gpio = 90
+reset_ppid = 0x88c
+phy = 4
+mount = 180                      # degrees clockwise that set the picture upright with the device's top edge up
+supplies = { dovdd = "ldob4", dvdd = "ldoi1", avdd = "ldob16" }
+phy_supplies = ["ldoi3", "ldog3"]
+lens = { address = 0x0c, eeprom = 0x50, supply = "ldob9" }   # CN3927 focus motor
+
+[[camera.sensor]]
+position = "front"
+chip = "SC820CS"
+bus = "gpio"
+address = 0x10
+sda = 4
+scl = 5
+mclk = 4
+mclk_gpio = 93
+reset_gpio = 7
+phy = 5
+mount = 180
+supplies = { dovdd = "ldob4", dvdd = "ldob11", avdd = "ldob16" }
+phy_supplies = ["ldof1", "ldog3"]
 
 [gpu]
 # What the GPU may hold (sm8750-gpu-mem-cap-mib, sm8750-gpu-mem-ws-reserve-mib): 0 auto-scales the total cap

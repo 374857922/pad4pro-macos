@@ -1412,7 +1412,7 @@ void testV11DecodeToEncodeDynamicArenaLifecycle()
   Layout encLayout;
   assert(populateEncLayout(encLayout, eg));
   const uint32_t encSpan = encLayout.arenaBytes();
-  assert(encSpan != 0 && encSpan <= kAvcArenaBytes);
+  assert(encSpan != 0 && encSpan <= 256u << 20);
   std::vector<uint64_t> encPages(encSpan / 4096u);
   for (size_t i = 0; i < encPages.size(); ++i) encPages[i] = basePa + (64ull << 20) + 4096ull * i;
   assert(buildArena(t, encLayout, encPages.data(), encSpan));

@@ -85,7 +85,7 @@ bool Sm8750BandwidthVotes::nextLocked(uint64_t now,Sm8750BandwidthRate *send)
 {
     if(state_==Boot)return false;
     if(state_==Running)lookLocked(now);
-    *send=state_==Parked?parked_:vote_;
+    *send=state_==Parked?Sm8750BandwidthRate{}:vote_;
     return !sent_valid_ || !(*send==report_.sent);
 }
 int Sm8750BandwidthVotes::settle()
@@ -129,15 +129,10 @@ int Sm8750BandwidthVotes::change(State state)
     }
     return settle();
 }
-int Sm8750BandwidthVotes::park(bool scanning)
+int Sm8750BandwidthVotes::park()
 {
-    if(__atomic_load_n(&state_,__ATOMIC_ACQUIRE)==Boot)return Sm8750RpmhOk;
-    {
-        GpuHeld held(lock_);
-        const Sm8750BandwidthRate scanned[SM8750_BANDWIDTH_USERS]={needOf(SM8750_BANDWIDTH_DISPLAY),needOf(SM8750_BANDWIDTH_EXTERNAL)};
-        parked_=scanning?wanted(scanned):Sm8750BandwidthRate{};
-    }
-    return change(Parked);
+    if(needOf(SM8750_BANDWIDTH_DISPLAY).average || needOf(SM8750_BANDWIDTH_EXTERNAL).average)return Sm8750RpmhBusy;
+    return __atomic_load_n(&state_,__ATOMIC_ACQUIRE)==Boot?int(Sm8750RpmhOk):change(Parked);
 }
 int Sm8750BandwidthVotes::unpark()
 {

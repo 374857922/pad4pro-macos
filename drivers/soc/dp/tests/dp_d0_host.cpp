@@ -1106,7 +1106,7 @@ struct HotplugSink : Sink {
   unsigned settleAfter = ~0u;   // pulses' reads until the sink is well again
   bool gone = false;            // the port moved on
   DpExternalTiming runningMode{};
-  bool auxOpen = false, phyOn = false, streamOn = false, failStream = false;
+  bool auxOpen = false, phyOn = false, streamOn = false, failStream = false, takesDsc = false;
 
   Aux readEdid(size_t offset, uint8_t *bytes, size_t size)
   {
@@ -1145,6 +1145,11 @@ struct HotplugSink : Sink {
       if (countReply == Aux::Ack) bytes[0] = sinkCount;
       return countReply;
     }
+    if (addr == kDpFecCapability || addr == kDpDscSupport) {
+      constexpr uint8_t dsc[16]{1, 0x21, 0, 0, 0x0a, 0, 1, 0, 0, 1, 2, 1, 8};   // testDsc's
+      std::copy_n(addr == kDpDscSupport ? dsc : dsc + (takesDsc ? 0 : 2), size, bytes);
+      return Aux::Ack;
+    }
     if (addr == 0x202) CHECK(nextOffset == edid.size());
     return Sink::auxRead(addr, bytes, size);
   }
@@ -1157,7 +1162,7 @@ struct HotplugSink : Sink {
 
   bool wanted() { return !gone; }
 
-  bool compress(const Sm8750DpuDscConfig &) { return false; }
+  bool compress(const Sm8750DpuDscConfig &config) { return takesDsc && config.slices; }
   bool startStream(DpLink link, const DpExternalTiming &mode)
   {
     CHECK(phyOn && !streamOn && current == Pattern::Disabled && mode.pixelHz);
@@ -1266,6 +1271,17 @@ static void testHotplugErrors()
   sink.edid = wireEdid({baseBlock(k4k60Cta)});
   CHECK(port.hpd(sink, true, true, 2) == Hotplug::NoMode && !sink.starts && !sink.attempt);
   checkParked(port, sink);
+
+  // The same display with DSC: compression brings its only mode within the link. One that does not take it after all is left dark.
+  HotplugSink dense{{{kDpHbr2Khz, 2}}, {{kDpHbr2Khz, 2}}};
+  dense.edid = sink.edid;
+  dense.takesDsc = true;
+  DpHotplug one, other;
+  CHECK(one.hpd(dense, true, false, 2) == Hotplug::Active && dense.runningMode.dsc && one.modes().count == 1);
+  one.hpd(dense, false, false, 0);
+  dense.failStream = true;
+  CHECK(other.hpd(dense, true, false, 2) == Hotplug::NoMode && dense.starts == 2);
+  checkParked(other, dense);
   sink.edid = wireEdid({baseBlock(k1080p60)});
   sink.failStream = true;
   CHECK(port.hpd(sink, true, true, 2) == Hotplug::StreamFailed && sink.starts == 1);

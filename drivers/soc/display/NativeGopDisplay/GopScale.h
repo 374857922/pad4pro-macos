@@ -22,6 +22,20 @@ inline BaseGeometry resolve(BaseGeometry g, uint32_t sw, uint32_t sh, uint32_t d
   return g;
 }
 
+// Layer 0 or 1 of a desktop told at twice the mode's size (GopExternal.h), where the mode has it: its size does not change as it moves.
+constexpr BaseGeometry halved(BaseGeometry g)
+{
+  Rect &d = g.destination;
+  d = {d.x >> 1, d.y >> 1, (d.w + 1) >> 1, (d.h + 1) >> 1};
+  return g;
+}
+// Such a frame is a column short of twice its place. Its last one counts twice, so that every pixel is made of its own two.
+constexpr BaseGeometry wholePixels(BaseGeometry g)
+{
+  if (g.source.w + 1 == int64_t(g.destination.w) * 2) ++g.source.w;
+  return g;
+}
+
 inline bool identity(const BaseGeometry &g, uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh)
 {
   // Allocation padding beyond an unshifted native ROI is not a scale operation.
@@ -30,10 +44,10 @@ inline bool identity(const BaseGeometry &g, uint32_t sw, uint32_t sh, uint32_t d
 
 inline Plan plan(const gopcompose::PanelState &panel, const gopcompose::Job &job,
                  const BaseGeometry &geometry, const Rect &cursor, const Rect &whole,
-                 bool scaled, bool flipEnabled, bool retryPending, bool damageOk, bool hwCursor = false)
+                 bool scaled, bool flipEnabled, bool retryPending, bool damageOk)
 {
   if (!scaled)
-    return gopcompose::planJob(panel, job, cursor, whole, damageOk, hwCursor, flipEnabled && retryPending);
+    return gopcompose::planJob(panel, job, cursor, whole, damageOk, flipEnabled && retryPending);
   // A refresh of an already-presented hardware-scaled surface needs no copy or cache clean.
   // A newer frame delayed by a GPU fence timeout (retryPending) still retries hardware scanout.
   if (panel.flipped && job.refresh && !retryPending)
@@ -44,18 +58,17 @@ inline Plan plan(const gopcompose::PanelState &panel, const gopcompose::Job &job
   const bool fullJob = job.kind == gopcompose::Job::kFull;
   if (fullJob || panel.flipped || (!panel.current && job.base) || retryPending) {
     if (panel.flipped && !fullJob && !retryPending) {
-      if (cursor.empty() && (!hwCursor || panel.cursor.empty()))
+      if (cursor.empty() && panel.cursor.empty())
         return draw;
-      if (hwCursor && flipEnabled && job.flip && !job.refresh) {
+      if (flipEnabled && job.flip && !job.refresh) {
         draw.tryFlip = true;
         draw.cursorOnlyFlip = true;
       }
     }
-    const bool canFlip = flipEnabled && job.base && (hwCursor || cursor.empty()) && geometry.destination == whole;
+    const bool canFlip = flipEnabled && job.base && gopcompose::intersect(geometry.destination, whole) == geometry.destination;
     // Try DPU scaling on swaps and post-fence-timeout retries, never on post-fallback VBL refreshes.
     if (canFlip && ((!job.refresh && job.flip && fullJob) || (job.refresh && retryPending)))
       draw.tryFlip = true;
-    draw.cursorForced = !hwCursor && (job.flip || (flipEnabled && retryPending)) && !cursor.empty();
     draw.rect[0] = whole;
     draw.count = 1;
     draw.full = true;

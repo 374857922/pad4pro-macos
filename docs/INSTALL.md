@@ -110,11 +110,11 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 | --- | --- |
 | 分区表 | `userdata` 之后的空间重新划分：含 Linux 时建 `linux_rootfs`（60 GiB）和 `linux_data`；然后是 `macos_esp`（1 GiB）、`macos_nvram`（8 MiB）和 `macos` |
 | `userdata`、`metadata` | 擦除。`userdata` 缩到 16 GiB 或选定的大小 |
-| `macos_esp` | 格式化为 FAT32，写入启动文件、本机身份、传感器校准包、安装环境和安装器的备份（见[恢复](#恢复)） |
+| `macos_esp` | 格式化为 FAT32（已有的 ESP 位置不变时不格式化，只删旧文件），写入启动文件、本机身份、传感器校准包、安装环境和安装器的备份（见[恢复](#恢复)） |
 | `macos_nvram` | 清零 |
 | `macos` | 在分区上直接组装系统盘 |
 | `linux_rootfs`、`linux_data` | 含 Linux 的布局：重新建立并擦除，原有的 Ubuntu 数据会丢失；不写入系统 |
-| `boot_a` | 最后写入，写完整分区读回核对；随后在它所在磁盘的分区表里标记为“启动成功”，只改 `boot_a` 这一项的 A/B 属性位和校验值，改之前的扇区存进 ESP |
+| `boot_a` | 再次安装会移动 `macos_esp` 时，改分区表之前先写回备份里原厂的 `boot_a`；新的 `boot_a` 最后写入，写完整分区读回核对，随后在它所在磁盘的分区表里标记为“启动成功”，只改 `boot_a` 这一项的 A/B 属性位和校验值，改之前的扇区存进 ESP |
 | `init_boot_a`、`vendor_boot_a` | 不写。含 Android 的布局要求它们是原厂内容，否则拒绝安装 |
 | 原厂引导程序和固件（xbl、abl、tz、hyp、aop、devcfg、uefi）、Android 系统分区、B 槽、vbmeta、persist 和校准分区、dtbo、recovery、misc | 不写 |
 
@@ -122,9 +122,9 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 
 ### 中途断电或复位
 
-`boot_a` 是最后一步才写的。在那之前断电、复位或强制重启，平板会启动 `boot_a` 里原来的系统，它可能起不来；正在写 `boot_a` 时断电，平板不能从它启动，处理方法相同。安装做到哪一步记在 ESP 的 `EFI/erhai-installer/state.json` 里。这时：
+新的 `boot_a` 是最后一步才写的。在那之前断电、复位或强制重启，平板会启动 `boot_a` 里原来的系统，它可能起不来；正在写 `boot_a` 时断电，平板不能从它启动，处理方法相同。安装做到哪一步记在 ESP 的 `EFI/erhai-installer/state.json` 里。这时：
 
-1. [进入 fastboot](#进入-fastboot)，再运行一次 `fastboot -s SERIAL boot installer.img`；
+1. 还能进启动菜单的，选“安装与更新”；否则[进入 fastboot](#进入-fastboot)，再运行一次 `fastboot -s SERIAL boot installer.img`；
 2. 欢迎屏的第一项就是中断的那个操作，选它，再走一遍后面的屏，按住开始；
 3. 安装器核对分区表和上次计划的一致后，从中断的地方接着做，已经做完的步骤不重做。布局屏已选好上次的布局和地区；改选地区会重新组装系统盘，改选布局则从头安装。
 

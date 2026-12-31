@@ -265,6 +265,24 @@ class TransportTest(unittest.TestCase):
                              {'boot_a': '/dev/late12', 'init_boot_a': '/dev/late20', 'vendor_boot_a': '/dev/late30',
                               'engineering_cdt_a': '/dev/later4'})
 
+    def test_init_shows_the_charging_screen_when_the_boot_menu_asks(self):
+        init = (REPO / 'boot/installer/init').read_text()
+        init = init[init.index('if grep -qw erhai.charging'):init.index("# The bootloader's identity arguments")]
+        for cmdline, status, want in (('rdinit=/init erhai.charging', 0, 'ui --charging\nreboot -f\n'),
+                                      ('rdinit=/init erhai.charging', 3, 'ui --charging\npoweroff -f\n'),
+                                      ('rdinit=/init erhai.installer=1', 0, 'installer\n')):
+            with self.subTest(cmdline=cmdline, status=status), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / 'cmdline').write_text(cmdline + '\n')
+                ui = Path(directory) / 'erhai-installer-ui'
+                ui.write_text(f'#!/bin/sh\necho "ui $*"\nexit {status}\n')
+                ui.chmod(0o755)
+                script = (f'PATH={directory}:$PATH\n'
+                          'poweroff() { echo "poweroff $*"; exit; }\nreboot() { echo "reboot $*"; exit; }\n' +
+                          init.replace('/proc/cmdline', f'{directory}/cmdline').replace('/dev/fb0', '/dev/null') +
+                          'echo installer\n')
+                run = subprocess.run(['sh', '-c', script], check=True, capture_output=True, text=True)
+                self.assertEqual(run.stdout, want)
+
     def test_init_keeps_pid1_alive_across_tty_hangup(self):
         init_src = (REPO / 'boot/installer/init').read_text()
         gadget_start = init_src.index('g=/sys/kernel/config/usb_gadget/erhai-installer')

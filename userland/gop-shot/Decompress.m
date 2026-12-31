@@ -56,7 +56,7 @@ int gop_shot_decompress(const GopShotHeader *raw, size_t bytes, GopShotHeader **
         if (!frame)
             return ENOMEM;
         *frame = *raw;
-        frame->format = GOP_SHOT_ARGB2101010;
+        frame->format = raw->format == GOP_SHOT_UBWC_XR ? GOP_SHOT_BGR10_XR : GOP_SHOT_ARGB2101010;
         memcpy(frame + 1, out.contents, out.length);
         *plain = frame;
     }

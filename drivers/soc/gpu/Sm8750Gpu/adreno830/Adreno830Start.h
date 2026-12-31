@@ -20,10 +20,6 @@ IOReturn GpuPublish(GpuDevice *,const GpuDeviceConfig &);
  * time); S0 hands it to the status block (adreno830_status_knobs): the RUN row ends with " i1" (" i0" polled).
  * pagani-gpu-hwsched is reserved: anything but 0 stops S0 with reason 24.
  *
- * Bring-up register trace (pagani-gpu-trace, A830Trace.h, ARCHITECTURE 8.7): while adreno830_start runs, a power operation
- * re-runs a stage body or a recovery runs, every access through the tables bound here (rd/wr, the wrapped SMMU, GMU and
- * A830Irq windows, the SMC) is written to BootProgress's ramoops log before it is made, with begin/end lines per stage.
- *
  * Step numbers (ARCHITECTURE 8.3) are what a failure stores in adreno830_status.step, with reg/value/expect as listed. */
 
 /* S0: board inputs. */
@@ -38,15 +34,15 @@ enum : uint16_t {
     A830S0StepKnobs=0x49,      /* reg = Adreno830Knob, value = knob value, expect = limit (pagani-gpu-hwsched: reason 24) */
     A830S0StepFirmware=0x50,   /* + firmware (0 GMU, 1 SQE, 2 AQE, 3 ZAP): reg = index, value = length, expect = pinned sha256[0..7] */
     A830S0StepOptionalWindow=0x58,   /* + optional window, checked only when set: reg = phys, value = bytes */
-    A830S0StepMap=0x60,        /* mapping cmd-db (0), SMEM (1), qfprom (2) failed: reg = phys, value = bytes */
-    A830S0StepCmdDb=0x61,      /* snapshot or parse: reg = cmd-db phys, value = Sm8750Rpmh status, expect = failed resource */
+    A830S0StepMap=0x60,        /* mapping SMEM (1), qfprom (2) failed: reg = phys, value = bytes */
+    A830S0StepCmdDb=0x61,      /* reg = cmd-db phys, value = Sm8750RpmhResourcesParse's, expect = failed resource */
     A830S0StepSocInfo=0x62,    /* SMEM walk: reg = last offset, value = Sm8750SocInfo status */
     A830S0StepSocId=0x63,      /* reg = SMEM phys, value = id read, expect = board soc_id */
     A830S0StepLevelTable=0x64, /* level selection: value = status, expect = pagani-gpu-perf or the DCVS bounds */
     A830S0StepVotes=0x65,      /* the GX/CX/dependency, bandwidth and ACD tables (A830Votes): value = error step << 16 | value */
     A830S0StepGmuImage=0x66,   /* gen80000_gmu.bin block parse (A830GmuFirmware): value = IOReturn */
 };
-/* S1: power. 1..7 are Sm8750GpuPowerStep (reg = block base + offset, value = the trace value); QMP is 0 and never fails
+/* S1: power. 1..7 are Sm8750GpuPowerStep (reg = block base + offset, value = the last value); QMP is 0 and never fails
  * the stage. */
 enum : uint16_t {
     A830S1StepQmp=0x00,
@@ -115,7 +111,7 @@ enum : uint16_t {
 /* The windows, interrupts and firmware images S0 checks, in step order. */
 inline constexpr Adreno830Window Adreno830Board::*Adreno830BoardWindows[]={
     &Adreno830Board::gpu,&Adreno830Board::rscc,&Adreno830Board::cx_dbgc,&Adreno830Board::cx_misc,&Adreno830Board::gmu,
-    &Adreno830Board::gmu_ao,&Adreno830Board::gpucc,&Adreno830Board::gcc,&Adreno830Board::smmu,&Adreno830Board::cmd_db,
+    &Adreno830Board::gmu_ao,&Adreno830Board::gpucc,&Adreno830Board::gcc,&Adreno830Board::smmu,
     &Adreno830Board::smem,&Adreno830Board::zap,&Adreno830Board::qfprom,&Adreno830Board::rsc_drv2};
 /* Optional inputs of later milestones (AOSS QMP in M3, thermal in M11): zero means absent. */
 inline constexpr Adreno830Window Adreno830Board::*Adreno830BoardOptionalWindows[]={
@@ -124,9 +120,4 @@ enum : unsigned {Adreno830BoardIrqCount=10};
 inline constexpr Adreno830Firmware Adreno830Board::*Adreno830BoardFirmware[]={
     &Adreno830Board::gmu_fw,&Adreno830Board::sqe_fw,&Adreno830Board::aqe_fw,&Adreno830Board::zap_fw};
 
-#ifdef GPU_HOST_TEST
-extern "C" void adreno830_start_reset(void);   /* host tests only: forget that adreno830_start() already ran */
-void adreno830_set_os(const Adreno830Os *os);  /* host tests only: the kernel services the stages use */
-Adreno830Device *adreno830_device_for_test(void);
-#endif
 #endif

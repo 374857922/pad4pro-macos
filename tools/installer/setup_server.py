@@ -1004,7 +1004,7 @@ class Server(tablet.Events):
             # The release check failed; it runs again once a network is joined.
             self.mode = 'check-update'
             self.send(self.wifi(networks=self.scan()))
-        elif kind == 'mode' and action.get('value') in ('install', 'update', 'restore-android', 'reinstall-macos'):
+        elif kind == 'mode' and screen == 'welcome' and action.get('value') in ('install', 'update', 'restore-android', 'reinstall-macos'):
             self.wifi_manage = False
             self.mode = action['value']
             self.change = None
@@ -1044,17 +1044,17 @@ class Server(tablet.Events):
             self.wifi_manage = True
             networks = self.last_scan if self.wifi_auto_ssid else self.scan()
             self.send(self.wifi(networks=networks, connecting=self.wifi_auto_ssid))
-        elif kind == 'wifi_scan':
+        elif kind == 'wifi_scan' and screen == 'wifi':
             self.stop_auto_wifi()
             self.send(self.wifi(networks=self.scan()))
-        elif kind == 'wifi_connect':
+        elif kind == 'wifi_connect' and screen == 'wifi':
             self.connect(action.get('ssid', ''), action.get('psk', ''), action.get('proxy', ''),
                          ip_mode=action.get('ip_mode', 'dhcp'), ip=action.get('ip', ''),
                          gateway=action.get('gateway', ''), dns=action.get('dns', ''),
                          remember=bool(action.get('remember', False)))
-        elif kind == 'wifi_disconnect':
+        elif kind == 'wifi_disconnect' and screen == 'wifi':
             self.disconnect_wifi()
-        elif kind == 'wifi_forget':
+        elif kind == 'wifi_forget' and screen == 'wifi':
             self.forget_wifi(action.get('ssid', ''))
         elif kind == 'confirm' and screen == 'confirm':
             with self.lock:

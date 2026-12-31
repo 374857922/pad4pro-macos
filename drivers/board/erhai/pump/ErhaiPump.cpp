@@ -53,10 +53,10 @@ using Bus = sm8750tlmm::I2cBus;
 constexpr uint8_t kRxDataDone = 0x02;     // the RX status byte (0x2f) of the primary
 constexpr uint64_t kConnectorMaxAgeMs = 3000;     // Sm8750Thermal reads the thermistors about once a second
 constexpr uint64_t kSleepWait5VMs = 10000;        // a PPS session closes and reverts: closeMs (7 s), ppsRevertRuns x ppsRecheckMs
-constexpr uint32_t kSleepAckUs = 12000000;        // the answer to a sleep notification comes within this: a retried stop, the wait
-constexpr uint64_t kSleepRetryMs = 1100;          // a failed stop is over once the pumps' 1 s watchdog ran out
+constexpr uint32_t kSleepAckUs = 16000000;        // the answer to a sleep notification comes within this: a retried stop, the wait
+constexpr uint64_t kStopWaitMs = 6000;            // a failed stop is retried after the pumps' watchdog, 5 s in a PPS session
 constexpr uint32_t kTelemetryMs = 1000;
-// Bounded idle wait when no pump or telemetry deadline is active (Sm8750Irq.h wakeLogMs 60 s window).
+// Bounded idle wait when no pump or telemetry deadline is active (Sm8750Irq.h kWakeLogMs 60 s window).
 constexpr uint32_t kIdleWaitMs = 60000;
 // The highest fixed priority a kernel thread gets: the kernel task's base (BASEPRI_KERNEL 81) plus this importance
 // reaches its maximum, MAXPRI_KERNEL 95 (thread_policy.c thread_recompute_priority clamps there).
@@ -402,9 +402,10 @@ void ErhaiPump::sleepRequest(uint64_t now, uint64_t &retryAt, uint64_t &wait5VSi
     if (!wait5VSince) {
         if (retryAt && now < retryAt) return;
         const bool wasRunning = usable && status.end == PumpStatus::Running;
-        const int ret = wasRunning ? session->suspend() : 0;
+        uint64_t again = 0;
+        const int ret = wasRunning ? session->suspend(&again) : 0;
         if (ret && !retryAt) {
-            retryAt = now + kSleepRetryMs;
+            retryAt = again;
             return;
         }
         retryAt = 0;
@@ -709,10 +710,10 @@ void ErhaiPump::tearDown()
     if (usable) {
         Input in;
         in.want.attachment = attachment + 1;
-        for (unsigned i = 0; i < 4; ++i) {
+        for (const uint64_t until = uptimeMs() + kStopWaitMs; uptimeMs() < until;) {
             const Output out = session->step(in);
             if (out.status.end != PumpStatus::Running) break;
-            IOSleep(out.nextMs < kSleepRetryMs ? (out.nextMs ? out.nextMs : 1) : uint32_t(kSleepRetryMs));
+            IOSleep(out.nextMs ? out.nextMs : 1);
         }
     }
     status = {};

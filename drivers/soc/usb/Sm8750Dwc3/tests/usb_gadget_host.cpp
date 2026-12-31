@@ -6,6 +6,7 @@
 // sums); with it (sm8750-usb-net=1) the configuration is parsed as a host would, then the NCM requests, the alternate setting, the
 // notifications, NTBs both ways (decoded by this file's own reading of NCM 1.0), the zero-length packet rule and the TX FIFO plan.
 //   c++ -std=c++20 -Wall -Wextra -Werror -I.. usb_gadget_host.cpp -o /tmp/usb_gadget_host && /tmp/usb_gadget_host
+#include "UsbTestBoard.h"
 #include "Dwc3Gadget.h"
 #include <cassert>
 #include <cstdarg>

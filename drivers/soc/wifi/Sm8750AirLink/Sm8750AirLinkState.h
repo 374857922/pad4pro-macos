@@ -60,7 +60,6 @@ constexpr uint32_t kMediaWifiAuto = 0x80u;        // IFM_IEEE80211 | IFM_AUTO
 constexpr uint32_t kEthHdrBytes = 14u;
 constexpr uint32_t kMaxPayloadBytes = 1500u;      // Forced awdl0 MTU 1500
 constexpr uint32_t kMaxEthFrameBytes = kEthHdrBytes + kMaxPayloadBytes;  // 1514 B
-constexpr uint32_t kSkywalkFrameMax = 1600u;
 constexpr uint32_t kDot11MgmtHdrBytes = 24u;
 constexpr uint32_t kAwdlFixedActionBytes = 16u;   // 0x7f + OUI(3) + 0x08 + 0x10 + subtype + rsv + phyTx(4) + tgtTx(4)
 constexpr uint32_t kMinAwdlActionBytes = kDot11MgmtHdrBytes + kAwdlFixedActionBytes;  // 40 B

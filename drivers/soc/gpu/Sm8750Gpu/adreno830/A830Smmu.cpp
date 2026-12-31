@@ -2,8 +2,6 @@
 #include "A830Smmu.h"
 #include "A830Regs.h"
 #include <string.h>
-#include <IOKit/IOLib.h>
-#include <kern/clock.h>
 
 /* ARCHITECTURE 4.5 (survey, take-over, LPAC, aperture, release), 4.6.4 (TLB maintenance budget), 4.12 (context-fault
  * interrupts, storm guard, polling), 4.17 (restore after a CX collapse). Every register access goes through io_; nothing here
@@ -491,25 +489,6 @@ IOReturn A830Smmu::attachLpac(uint8_t slot,uint16_t sid,unsigned cb)
     return status;
 }
 
-IOReturn A830Smmu::lpacRouted(uint32_t *readback)
-{
-    if(readback)*readback=0;
-    const A830SmmuStream lpac=lpacStream();
-    const int index=streamIndex(lpac);
-    if(!surveyed_ || index<0 || !routed_[index])
-        return fail(uint16_t(A830SmmuStepLpac+A830SmmuStepRoute),A830ReasonSmmuRoute,A830_SMMU_GR0_S2CR(lpac.slot),0,
-                    A830_SMMU_S2CR_TRANS_NSH(lpac.cb),kIOReturnNotReady);
-    uint32_t value=0;
-    if(read32(A830_SMMU_GR0_S2CR(lpac.slot),&value))
-        return fail(uint16_t(A830SmmuStepLpac+A830SmmuStepRoute),A830ReasonUnexpectedState,A830_SMMU_GR0_S2CR(lpac.slot),0,0,
-                    kIOReturnIOError);
-    if(readback)*readback=value;
-    if((value&A830_SMMU_S2CR_CHECK_MASK)!=A830_SMMU_S2CR_TRANS_NSH(lpac.cb))
-        return fail(uint16_t(A830SmmuStepLpac+A830SmmuStepRoute),A830ReasonSmmuRoute,A830_SMMU_GR0_S2CR(lpac.slot),value,
-                    A830_SMMU_S2CR_TRANS_NSH(lpac.cb),kIOReturnIOError);
-    return kIOReturnSuccess;
-}
-
 IOReturn A830Smmu::grantAperture(unsigned cb)
 {
     if(!surveyed_ || cb>=survey_.banks)return kIOReturnBadArgument;
@@ -693,11 +672,6 @@ void A830Smmu::contextIrq(void *context)
     const bool progress=!s->read32(off+A830_SMMU_CB_FSR,&again) && (!(again&kFault) || (again&kFault)!=(fsr&kFault));
     s->stormGuard(*b,progress);
 }
-void A830Smmu::globalIrq(void *context)
-{
-    A830Smmu *s=static_cast<A830Smmu *>(context);
-    if(s && s->surveyed_)s->globalCheck();
-}
 unsigned A830Smmu::drainFaults(void (*sink)(void *cookie,const A830SmmuFault &fault),void *cookie)
 {
     unsigned drained=0;
@@ -757,47 +731,6 @@ void A830Smmu::snapshot(uint32_t fsr[2],uint64_t far[2])
         (void)read32(off+A830_SMMU_CB_FAR,&lo);(void)read32(off+A830_SMMU_CB_FAR_HI,&hi);
         far[i]=uint64_t(hi)<<32|lo;
     }
-}
-unsigned A830Smmu::restoreIrqs()
-{
-    unsigned restored=0;
-    const uint8_t banks[2]={config_.cb_gpu,config_.cb_gmu};
-    const uint32_t bits[2]={A830SmmuIrqOffGpu,A830SmmuIrqOffGmu};
-    for(unsigned i=0;i<2;++i) {
-        Bank &b=banks_[banks[i]];
-        if(!b.irq_attached || !b.irq_off || (b.irq_readback&0xFF07u)!=0xA003u)continue;
-        const uint32_t off=cbOffset(b.cb);
-        uint32_t sctlr=0;
-        if(__atomic_load_n(&b.enabled,__ATOMIC_ACQUIRE) && !read32(off+A830_SMMU_CB_SCTLR,&sctlr))
-            (void)write32(off+A830_SMMU_CB_SCTLR,sctlr|A830_SMMU_SCTLR_CFIE);
-        (void)barrier();
-        if(config_.platform.spi_enable && config_.platform.spi_enable(b.intid)!=kIOReturnSuccess)continue;
-        b.no_progress=0;b.irq_off=false;
-        if(config_.status)__atomic_fetch_and(&config_.status->irq_off,~bits[i],__ATOMIC_RELAXED);
-        ++restored;
-    }
-    return restored;
-}
-
-bool A830Smmu::routesIntact()
-{
-    if(!surveyed_)return false;
-    for(size_t i=0;i<stream_count_;++i) {
-        if(!routed_[i])continue;
-        const A830SmmuStream &s=streams_[i];
-        uint32_t smr=0,s2cr=0;
-        if(read32(A830_SMMU_GR0_SMR(s.slot),&smr) || read32(A830_SMMU_GR0_S2CR(s.slot),&s2cr) || smr!=A830_SMMU_SMR(s.sid,0) ||
-            (s2cr&A830_SMMU_S2CR_CHECK_MASK)!=A830_SMMU_S2CR_TRANS_NSH(s.cb))return false;
-    }
-    for(unsigned cb=0;cb<MaxBanks && cb<survey_.banks;++cb) {
-        const Bank &b=banks_[cb];
-        if(!b.programmed || !__atomic_load_n(&b.enabled,__ATOMIC_ACQUIRE))continue;
-        const uint32_t off=cbOffset(cb);
-        uint32_t sctlr=0,lo=0,hi=0;
-        if(read32(off+A830_SMMU_CB_SCTLR,&sctlr) || read32(off+A830_SMMU_CB_TTBR0,&lo) || read32(off+A830_SMMU_CB_TTBR0_HI,&hi) ||
-            !(sctlr&A830_SMMU_SCTLR_M) || (uint64_t(hi)<<32|lo)!=b.image.ttbr0)return false;
-    }
-    return true;
 }
 IOReturn A830Smmu::discardPage(unsigned cb,uint64_t physical)
 {
@@ -1070,39 +1003,5 @@ IOReturn A830SmmuBindMmio(A830SmmuMmio *,ArmSmmu4KIo *io)
 {
     if(io)*io={};
     return kIOReturnUnsupported;
-}
-#endif
-
-#ifndef GPU_HOST_TEST
-namespace {
-struct KernelPlatform {Sm8750Scm *scm;void (*notify)(void *);void *cookie;} kernelPlatform;
-uint64_t kernelNowUs(void *)
-{
-    uint64_t nanoseconds=0;
-    absolutetime_to_nanoseconds(mach_absolute_time(),&nanoseconds);
-    return nanoseconds/1000;
-}
-void kernelDelayUs(void *,uint32_t microseconds) {IODelay(microseconds);}
-void kernelNotify(void *cookie)
-{
-    const KernelPlatform *k=static_cast<const KernelPlatform *>(cookie);
-    if(k->notify)k->notify(k->cookie);
-}
-int kernelAperture(void *cookie,uint32_t context_bank,int64_t *x0)
-{
-    const KernelPlatform *k=static_cast<const KernelPlatform *>(cookie);
-    if(!k->scm)return -1;
-    Sm8750SmcResult result{};
-    const Sm8750ScmStatus status=Sm8750ScmSetGpuSmmuAperture(k->scm,context_bank,&result);
-    if(x0)*x0=result.x0;
-    return status==Sm8750ScmOk?0:1;
-}
-}
-IOReturn A830SmmuKernelPlatform(A830SmmuPlatform *platform,Sm8750Scm *scm,void (*notify)(void *),void *notify_cookie)
-{
-    if(!platform)return kIOReturnBadArgument;
-    kernelPlatform={scm,notify,notify_cookie};
-    *platform={&kernelPlatform,kernelNowUs,kernelDelayUs,nullptr,nullptr,nullptr,kernelNotify,scm?kernelAperture:nullptr,nullptr};
-    return kIOReturnSuccess;
 }
 #endif

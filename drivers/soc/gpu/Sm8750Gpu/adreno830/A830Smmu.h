@@ -115,7 +115,7 @@ enum : uint16_t {
  *   smmu_faults counts faults of enabled banks; irq_off bit 3 = 710 (CB0), bit 4 = 712 (CB2). */
 enum : uint32_t {A830SmmuIrqOffGpu=1u<<3,A830SmmuIrqOffGmu=1u<<4};
 
-/* Platform services, injected (host models drive every sequence): the kernel binding is A830SmmuKernelPlatform. */
+/* Platform services, injected (host models drive every sequence). */
 struct A830SmmuPlatform {
     void *cookie;
     uint64_t (*now_us)(void *cookie);                  /* monotonic */
@@ -186,8 +186,6 @@ private:
     uint32_t cbOffset(unsigned cb) const {return (survey_.global_pages+cb)*0x1000u;}
     /* The context bank a table I/O offset falls in, or -1 (global space, before the survey, beyond MaxBanks). */
     int tableBank(size_t at) const;
-    /* The bank's ASID as programmed (TTBR0[63:48] of its image; 0 before programContext). */
-    uint32_t bankAsid(unsigned cb) const {return cb<MaxBanks?uint32_t(banks_[cb].image.ttbr0>>48)&0xFFFFu:0;}
     /* The whole-bank invalidation of step 12 and 4.5.7 at the bank's register offset (the TLBSYNC wait follows): TLBIALL.
      * reg receives the register; non-zero on an I/O failure. */
     int invalidateBank(unsigned cb,uint32_t cb_offset,uint32_t *reg);
@@ -268,35 +266,25 @@ public:
      * platform's fault_notify runs. 64 handlings in a row without progress clear SCTLR.CFIE, disable the SPI, set irq_off. Before
      * any register read on the GPU bank it asks platform.fences, when bound, for an IRQ sample. */
     static void contextIrq(void *context);
-    /* 4.12.3 (context = the A830Smmu; written, not attached in the first version): records sGFSR/sGFSYNR0-2/sGFAR, writes
-     * back. */
-    static void globalIrq(void *context);
     /* Fault bottom half: hands every recorded fault to sink in order (any thread; one consumer). Returns how many. */
     unsigned drainFaults(void (*sink)(void *cookie,const A830SmmuFault &fault),void *cookie);
     /* Once a second from the DCVS thread while 710/712 are not wired or were turned off:
-     * CB0/CB2 FSR read, recorded and written back; sGFSR as globalIrq (never on the submit path). */
+     * CB0/CB2 FSR read, recorded and written back; sGFSR/sGFSYNR0-2/sGFAR the same way (never on the submit path). */
     void poll();
-    /* The S6 start check (ARCHITECTURE 4.9, A830CpSmmu): the gate is the LPAC route reading back translate-to-CB0
-     * ((S2CR & 0x030303FF) == 0x300 | cb); *readback receives that S2CR. */
-    IOReturn lpacRouted(uint32_t *readback);
     /* Record only (4.9): sGFSR and the CB0/CB2 FSR read; the FSRs written back to clear; non-zero values to the sticky words. */
     void recordSticky();
     /* The hang snapshot (4.13.4): FSR and FAR of the GPU bank [0] and the GMU bank [1]; reads only. */
     void snapshot(uint32_t fsr[2],uint64_t far[2]);
-    /* The interrupts the storm guard turned off, back on after a recovery re-initialised the device side (4.12.1): SCTLR.CFIE
-     * set again on enabled banks, spi_enable; returns how many. */
-    unsigned restoreIrqs();
     uint32_t storms() const {return storms_;}
-    /* Slumber with CX collapsed (ARCHITECTURE 4.17 P1, M13): routesIntact() tells whether the SMMU kept our state; restore()
+    /* Slumber with CX collapsed (ARCHITECTURE 4.17 P1, M13): restore()
      * replays the take-over from the recorded images (claim, program, route, LPAC, aperture) over the unchanged tables. */
-    bool routesIntact();
     IOReturn save();
     IOReturn restore();
     /* The injected programmer of NativeAdrenoSmmuContext; streams map to A830SmmuStream {slot, bank, sid}. */
     const NativeAdrenoSmmuProgrammer *programmer();
     /* The TLB I/O the VM gives the kit (programmer()->io). */
     const ArmSmmu4KIo *tableIo() const {return &table_io_;}
-    /* Writes the S3 page words (see above) into status, the aperture outcome (A830StatusAperture of apertureState) included. */
+    /* Writes the S3 page words (see above) into status, the aperture outcome included. */
     void fillStatus(Adreno830Status *status) const;
     const A830SmmuSurvey &surveyed() const {return survey_;}
     const A830SmmuFailure &failure() const {return failure_;}
@@ -306,7 +294,6 @@ public:
     A830SmmuStream gmuStream() const {return {survey_.slot_gmu,config_.cb_gmu,config_.sid_gmu};}
     uint32_t outputBits() const {return survey_.output_bits;}
     uint32_t tlbTimeouts() const {return sync_timeouts_;}
-    uint32_t apertureState(int64_t *x0) const {if(x0)*x0=aperture_x0_;return aperture_state_;}
     uint64_t contextOffset(unsigned cb) const {return cbOffset(cb);}
 };
 
@@ -314,8 +301,4 @@ public:
  * 64-bit store for 64-bit registers, dsb sy as the barrier. mmio must stay valid for the io's life. */
 struct A830SmmuMmio {volatile uint8_t *base;size_t bytes;};
 IOReturn A830SmmuBindMmio(A830SmmuMmio *mmio,ArmSmmu4KIo *io);
-/* The kernel platform: mach time, IODelay, scm for CP_SMMU_APERTURE (may be null), notify for the fault bottom half (may be
- * null; called with notify_cookie). The SPI members stay null: the orchestrator copies the PaganiArmCpu entry points it
- * resolved (Adreno830Os::spi_attach/spi_disable/spi_enable) into them. One kernel platform per boot. */
-IOReturn A830SmmuKernelPlatform(A830SmmuPlatform *platform,Sm8750Scm *scm,void (*notify)(void *),void *notify_cookie);
 #endif

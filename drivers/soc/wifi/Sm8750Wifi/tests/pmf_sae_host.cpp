@@ -35,6 +35,11 @@ static const uint8_t kOwn[6] = {0x02, 0x50, 0x49, 0x41, 0x4e, 0x04};
 static const uint8_t kAp[6] = {0x3c, 0x52, 0xa1, 0x10, 0x20, 0x30};
 static const uint8_t kBcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
+static void bipCmac(const uint8_t key[16], const uint8_t *data, uint32_t length, uint8_t tag[16])
+{
+  bipdetail::cmac(key, [data](uint32_t i) { return data[i]; }, length, tag);
+}
+
 static void testRfc4493Cmac()
 {
   // RFC 4493 Section 4 test vectors (key 2b7e151628aed2a6abf7158809cf4f3c).
@@ -467,7 +472,6 @@ static void testStaProtectedTeardown()
   s.env.frame[kStaFrameDeauth] = StaDma{deauthBuf, 0x10000000ull, sizeof deauthBuf};
   std::memcpy(s.bssid, kAp, 6);
   s.options.vdevId = 0;
-  s.options.flags = kStaFlagDeauth;
   s.options.stepMs = 1000;
   s.options.paceMs = 0;
   s.rsn = true;
@@ -507,10 +511,12 @@ static void testStaProtectedTeardown()
 
 static void testSaeProfile()
 {
-  const char saeText[] = "ssid=wpa3-lab\nsecurity=wpa3-sae\npsk=correct horse battery\n";
   sm8750_wifi_profile p = {};
-  CHECK(sm8750_wifi_profile_parse(reinterpret_cast<const uint8_t *>(saeText), sizeof saeText - 1, &p) == nullptr);
-  CHECK(p.security == Sm8750WifiSecSae && p.psk_len == 21);
+  p.magic = SM8750_WIFI_PROFILE_MAGIC;
+  p.version = SM8750_WIFI_PROFILE_VERSION;
+  p.security = Sm8750WifiSecSae;
+  p.ssid[0] = 'x';
+  p.ssid_len = 1;
   CHECK(std::strcmp(sm8750_wifi_security_name(Sm8750WifiSecSae), "WPA3-SAE") == 0);
   // 64 non-hex ASCII password is valid for SAE
   std::memset(p.psk, 'z', 64);
@@ -1035,7 +1041,6 @@ struct SaQueryRig {
     std::memcpy(s.bssid, kAp, 6);
     s.choice.found = s.rsn = s.vdevUp = s.authorized = s.assocAnswered = true;
     s.akm = akm;
-    s.options.holdMs = 0;
     s.step = kStaAssociated;
     s.associatedAt = 1000;   // long ago: its step's deadline has passed
     s.ctx = this;

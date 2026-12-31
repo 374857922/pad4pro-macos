@@ -5,7 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <InputMethodKit/InputMethodKit.h>
-#import <IOKit/hid/IOHIDKeys.h>
+#import <IOKit/hid/IOHIDLib.h>
 #import <IOKit/hidsystem/IOHIDUserDevice.h>
 #import <QuartzCore/QuartzCore.h>
 #include <fcntl.h>
@@ -76,6 +76,121 @@ static NSArray<NSString *> *legendsWith(UInt32 modifiers) {
     return legends;
 }
 
+static CGDirectDisplayID displayOf(NSScreen *screen) {
+    return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+
+static NSScreen *builtinScreen(void) {
+    for (NSScreen *screen in NSScreen.screens)
+        if (CGDisplayIsBuiltin(displayOf(screen))) return screen;
+    return nil;
+}
+
+// What is on the screen: how many fingers, none when it cannot be told, and for one of them where it is, or was when it left.
+typedef struct {
+    unsigned count;
+    BOOL down;
+    double x, y;  // from the top left corner of the main display
+} Contact;
+
+static CFIndex valueOf(IOHIDDeviceRef device, IOHIDElementRef element) {
+    IOHIDValueRef value = NULL;
+    return IOHIDDeviceGetValue(device, element, &value) || !value ? 0 : IOHIDValueGetIntegerValue(value);
+}
+
+// The report has the axes of the display before it is turned, here 0 to 1. The degrees are clockwise.
+static CGPoint turned(CGPoint p, double degrees) {
+    switch ((int)degrees) {
+        case 90: return CGPointMake(1 - p.y, p.x);
+        case 180: return CGPointMake(1 - p.x, 1 - p.y);
+        case 270: return CGPointMake(p.y, 1 - p.x);
+    }
+    return p;
+}
+
+// AppKit tells that a finger came down in another application, but not where. The touch screen's last report stays with its HID
+// device: reading it asks nothing of the driver, and nothing runs while a finger moves.
+static Contact touchScreenContact(void) {
+    static IOHIDDeviceRef screen;
+    static NSArray *identifiers;  // of the slots a finger can have in the report; 0 is an empty slot's (TouchScreenHid.h)
+    Contact now = {0};
+    if (!screen) {
+        const io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("Sm8750TouchScreen"));
+        IOHIDDeviceRef found = service ? IOHIDDeviceCreate(NULL, service) : NULL;
+        if (service) IOObjectRelease(service);
+        const IOReturn error = found ? IOHIDDeviceOpen(found, kIOHIDOptionsTypeNone) : kIOReturnNoDevice;
+        if (error) {
+            NSLog(@"no touch screen to read: %#x", error);
+            if (found) CFRelease(found);
+            return now;
+        }
+        screen = found;
+        NSDictionary *which = @{@kIOHIDElementUsagePageKey: @(kHIDPage_Digitizer),
+                                @kIOHIDElementUsageKey: @(kHIDUsage_Dig_ContactIdentifier)};
+        identifiers = CFBridgingRelease(IOHIDDeviceCopyMatchingElements(screen, (__bridge CFDictionaryRef)which, kIOHIDOptionsTypeNone));
+    }
+    const CGDirectDisplayID display = displayOf(builtinScreen());
+    const CGRect bounds = CGDisplayBounds(display);
+    for (id identifier in identifiers) {
+        if (!valueOf(screen, (__bridge IOHIDElementRef)identifier)) continue;
+        ++now.count;
+        int32_t x = 0, y = 0, max = 0;
+        for (id part in (__bridge NSArray *)IOHIDElementGetChildren(IOHIDElementGetParent((__bridge IOHIDElementRef)identifier))) {
+            IOHIDElementRef element = (__bridge IOHIDElementRef)part;
+            const CFIndex value = valueOf(screen, element);
+            switch (IOHIDElementGetUsage(element)) {
+                case kHIDUsage_Dig_TipSwitch: now.down = value != 0; break;
+                case kHIDUsage_GD_X: x = (int32_t)value; max = (int32_t)IOHIDElementGetLogicalMax(element); break;
+                case kHIDUsage_GD_Y: y = (int32_t)value; break;
+            }
+        }
+        const CGPoint place = turned(CGPointMake((double)x / max, (double)y / max), CGDisplayRotation(display));
+        now.x = bounds.origin.x + bounds.size.width * place.x;
+        now.y = bounds.origin.y + bounds.size.height * place.y;
+    }
+    return now;
+}
+
+static CGFloat topOf(CGFloat y) {
+    // AppKit measures from the bottom of the main display.
+    return NSMaxY(NSScreen.screens.firstObject.frame) - y;
+}
+
+static NSInteger windowAt(Contact finger) {
+    return [NSWindow windowNumberAtPoint:NSMakePoint(finger.x, topOf(finger.y)) belowWindowWithWindowNumber:0];
+}
+
+static BOOL isWindowOf(NSInteger window, NSString *application) {
+    NSArray *found = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)window));
+    const pid_t owner = [found.firstObject[(__bridge id)kCGWindowOwnerPID] intValue];
+    return [[NSRunningApplication runningApplicationWithProcessIdentifier:owner].bundleIdentifier isEqual:application];
+}
+
+static id attributeOf(id element, CFStringRef name, CFTypeID type) {
+    CFTypeRef value = NULL;
+    AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, name, &value);
+    id attribute = CFBridgingRelease(value);
+    return value && CFGetTypeID(value) == type ? attribute : nil;
+}
+
+// By what is in front there: a toolbar or a menu over the text is not the text.
+static enum ErhaiOskPlace placeOf(ErhaiOskLook finger) {
+    id everything = CFBridgingRelease(AXUIElementCreateSystemWide());
+    id text = attributeOf(everything, kAXFocusedUIElementAttribute, AXUIElementGetTypeID());
+    id role = text ? attributeOf(text, kAXRoleAttribute, CFStringGetTypeID()) : nil;
+    id box = text ? attributeOf(text, kAXSizeAttribute, AXValueGetTypeID()) : nil;
+    CGSize size = CGSizeZero;
+    if (box) AXValueGetValue((__bridge AXValueRef)box, kAXValueTypeCGSize, &size);
+    AXUIElementRef front = NULL;
+    if (![@[(__bridge id)kAXTextFieldRole, (__bridge id)kAXTextAreaRole, (__bridge id)kAXComboBoxRole] containsObject:role ?: @""] ||
+        !erhai_osk_holds(size.width, size.height, finger.caret) ||
+        AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)everything, (float)finger.x, (float)finger.y, &front) || !front)
+        return ERHAI_OSK_UNTOLD;
+    for (id part = CFBridgingRelease(front); part; part = attributeOf(part, kAXParentAttribute, AXUIElementGetTypeID()))
+        if (CFEqual((__bridge CFTypeRef)part, (__bridge CFTypeRef)text)) return ERHAI_OSK_IN_TEXT;
+    return ERHAI_OSK_BESIDE_TEXT;
+}
+
 @interface KeyView : NSView
 @property TouchPart part;
 - (void)touches:(NSEvent *)event;
@@ -85,27 +200,30 @@ static NSArray<NSString *> *legendsWith(UInt32 modifiers) {
 @interface KeyTouches : NSGestureRecognizer
 @end
 
+@interface TouchKeyboardController : IMKInputController
+@property BOOL entered;
+@end
+
 @interface Keyboard : NSObject <CAAnimationDelegate>
 - (void)press:(unsigned)key at:(NSTimeInterval)time;
 - (void)lift:(unsigned)key at:(NSTimeInterval)time;
-- (void)enter:(id)controller client:(id<IMKTextInput>)client;
-- (void)leave:(id)controller;
+- (void)enter:(TouchKeyboardController *)controller client:(id<IMKTextInput>)client;
+- (void)leave:(TouchKeyboardController *)controller;
 - (BOOL)isOn:(unsigned)key;
 - (NSString *)legend:(unsigned)key;
 @end
 
 static Keyboard *keyboard;
 
-@interface TouchKeyboardController : IMKInputController
-@end
-
 @implementation TouchKeyboardController
 - (void)activateServer:(id)sender {
+    self.entered = YES;
     [keyboard enter:self client:sender];
 }
 
 - (void)deactivateServer:(id)sender {
     (void)sender;
+    self.entered = NO;
     [keyboard leave:self];
 }
 @end
@@ -229,7 +347,7 @@ static Keyboard *keyboard;
 @implementation Keyboard {
     IMKServer *server;
     IOHIDUserDeviceRef device;
-    id fingers, mice;  // the monitors of presses in other applications
+    id fingers, pens;  // the monitors of presses in other applications
     int modeToken, seenToken;
     TouchState state;
     NSTimeInterval since[kTouchKeyCount];
@@ -244,9 +362,12 @@ static Keyboard *keyboard;
     BOOL shown, atTop;
 
     ErhaiOskRise rise;
-    __weak id focus;  // the controller of the client that has it
-    NSRect caret;     // where, empty when the client does not tell
-    unsigned looks;   // still to come after a finger
+    __weak TouchKeyboardController *focus;  // that of the client that has it
+    NSRect caret;                           // where, empty when the client does not tell
+
+    // The last finger, or the pen: how to read it, and how it came down.
+    Contact (^contact)(void), press;
+    NSInteger under;  // the window that was in front there
 }
 
 - (instancetype)init {
@@ -281,17 +402,18 @@ static Keyboard *keyboard;
     NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
     [workspace addObserver:self selector:@selector(letGo) name:NSWorkspaceWillSleepNotification object:nil];
     [workspace addObserver:self selector:@selector(letGo) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
-    [workspace addObserver:self selector:@selector(tellSeen) name:NSWorkspaceScreensDidWakeNotification object:nil];
+    [workspace addObserver:self selector:@selector(screenChanged) name:NSWorkspaceScreensDidWakeNotification object:nil];
     // AppKit holds these back from an application that is not active, and this one never is.
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(relabel)
                                                           name:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged object:nil
                                             suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
     [self relabel];
-    fingers = [NSEvent addBackgroundTouchMonitorWithHandler:^{ [self touchedElsewhere]; }];
-    // A pen comes as a mouse. A press while the focus is being looked at is what an application makes of the finger.
-    mice = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^(NSEvent *event) {
-        if (event.subtype == NSEventSubtypeTabletPoint) [self touchedElsewhere];
-        else if (!self->looks) erhai_osk_pressed(&self->rise, true);
+    fingers = [NSEvent addBackgroundTouchMonitorWithHandler:^{ [self touchedElsewhere:^{ return touchScreenContact(); }]; }];
+    // A pen comes as a mouse, and selects where a finger scrolls: how far it goes does not matter.
+    pens = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^(NSEvent *event) {
+        if (event.subtype != NSEventSubtypeTabletPoint) return;
+        const CGPoint at = CGEventGetLocation(event.CGEvent);
+        [self touchedElsewhere:^{ return (Contact){1, (NSEvent.pressedMouseButtons & 1) != 0, at.x, at.y}; }];
     }];
     if (desktop) watchScreenshotKeys(^{ [self takeScreenshot]; });
     notify_register_check([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String, &seenToken);
@@ -370,13 +492,14 @@ static Keyboard *keyboard;
     const BOOL tapped = held < NSEvent.doubleClickInterval;
     if (kTouchKeys[key].usage == kTouchHide) {
         if (tapped) {
-            rise.up = false;
+            erhai_osk_put(&rise, false);
         } else {
             split = !split;
             [NSUserDefaults.standardUserDefaults setBool:split forKey:@"split"];
             [self letGo];
         }
-        [self settleAfter:0];
+        [self settle];
+        [self answer];
         return;
     }
     if (kTouchKeys[key].usage == kTouchCapsLock && held < kCapsLockHold)
@@ -441,92 +564,144 @@ static Keyboard *keyboard;
 // a web page, one view with many fields, would keep the focus change to itself until the next key. An event without a meaning, the
 // one a script launches a running application with, makes AppKit look. A tap ends before the press gesture takes it for more than
 // a click, most of them long before that.
-- (void)touchedElsewhere {
-    erhai_osk_pressed(&rise, false);
-    if (rise.up != shown) [self settleAfter:0];
+- (void)touchedElsewhere:(Contact (^)(void))reader {
+    contact = reader;
+    press = contact();
+    erhai_osk_touched(&rise, press.count == 1);
+    if (rise.up != shown) [self settle];
+    [self answer];
     if (rise.mode != ERHAI_OSK_AUTO) return;
-    IMKInputController *controller = focus;
-    const BOOL asks = !rise.up && rise.text;
-    const NSRange before = asks ? controller.client.selectedRange : NSMakeRange(NSNotFound, 0);
-    for (NSNumber *after in @[@0.25, @(NSEvent.doubleClickInterval + 0.1)]) {
-        ++looks;
+    under = windowAt(press);
+    const unsigned finger = rise.finger;
+    const NSTimeInterval last = NSEvent.doubleClickInterval + 0.1;
+    for (NSNumber *after in @[@0.25, @(last)])
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(after.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            --self->looks;
             const pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
             NSAppleEventDescriptor *nothing = [NSAppleEventDescriptor
                 appleEventWithEventClass:kASAppleScriptSuite eventID:kASLaunchEvent
                         targetDescriptor:[NSAppleEventDescriptor descriptorWithProcessIdentifier:front]
                                 returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
             [nothing sendEventWithOptions:NSAppleEventSendNoReply | NSAppleEventSendNeverInteract timeout:0 error:nil];
-            if (!asks || self->rise.up || self->focus != controller) return;
-            const NSRange now = controller.client.selectedRange;
-            erhai_osk_looked(&self->rise, now.length, !NSEqualRanges(now, before), !controller.client.length);
-            if (self->rise.up) [self settleAfter:0];
+            if (self->rise.finger == finger) [self look];
         });
-    }
+    // Until the focus has had the time to come after the last of those events. What gets it later was not touched.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((last + kNextField) * NSEC_PER_SEC)), dispatch_get_main_queue(),
+                   ^{ erhai_osk_unwatch(&self->rise, finger); });
 }
 
-- (void)enter:(id)controller client:(id<IMKTextInput>)client {
-    focus = controller;
-    // The client is still busy with the focus change it reports.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (self->focus != controller) return;
-        self->caret = NSZeroRect;
-        [client attributesForCharacterIndex:0 lineHeightRectangle:&self->caret];
-        // Without a field in the focus the length is INT_MAX. The Finder's icons take text too, to select a file by its name.
-        erhai_osk_focused(&self->rise, client.length != INT_MAX &&
-                          ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"]);
-        [self settleAfter:self->rise.up ? 0 : kNextField];
+// At what the last finger did, some time after it came down and when the focus comes to a text.
+- (void)look {
+    if (!rise.watched || rise.up || !rise.text) return;
+    TouchKeyboardController *controller = focus;
+    id<IMKTextInput> client = controller.client;
+    const Contact now = contact();
+    const NSRange range = client.selectedRange;
+    [self findCaret:client];
+    const ErhaiOskLook seen = {
+        .finger = rise.finger,
+        .x = press.x,
+        .y = press.y,
+        .stays = now.count == 1 && hypot(now.x - press.x, now.y - press.y) <= ERHAI_OSK_TAP && windowAt(press) == under,
+        .lifted = !now.down,
+        .inside = isWindowOf(under, client.bundleIdentifier),
+        .selection = range.location != NSNotFound && range.length != 0,
+        .caret = {NSMinX(caret), topOf(NSMaxY(caret)), NSWidth(caret), NSHeight(caret)},
+    };
+    if (erhai_osk_looked(&rise, seen, ERHAI_OSK_UNASKED)) {
+        if (rise.up) [self settle];
+        return;
+    }
+    // An application may take its time to answer.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const enum ErhaiOskPlace place = placeOf(seen);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->focus != controller) return;
+            erhai_osk_looked(&self->rise, seen, place);
+            if (self->rise.up) [self settle];
+        });
     });
 }
 
-- (void)leave:(id)controller {
+- (void)findCaret:(id<IMKTextInput>)client {
+    caret = NSZeroRect;
+    [client attributesForCharacterIndex:0 lineHeightRectangle:&caret];
+}
+
+- (void)enter:(TouchKeyboardController *)controller client:(id<IMKTextInput>)client {
+    // The client is still busy with the focus change it reports.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!controller.entered) return;
+        // Without a field in the focus the length is INT_MAX. The Finder's icons take text too, to select a file by its name.
+        const BOOL text = client.length != INT_MAX && ![client.validAttributesForMarkedText containsObject:@"__NSUsesFloatingInputWindow"];
+        if (!erhai_osk_takes_focus(text, self->focus && self->focus != controller)) return;
+        self->focus = controller;
+        [self findCaret:client];
+        [self setText:text];
+    });
+}
+
+- (void)leave:(TouchKeyboardController *)controller {
     // The next client may enter before this one leaves.
     if (focus != controller) return;
     focus = nil;
     caret = NSZeroRect;
-    erhai_osk_focused(&rise, false);
-    [self settleAfter:rise.up ? 0 : kNextField];
+    [self setText:NO];
+}
+
+- (void)setText:(BOOL)text {
+    erhai_osk_focus(&rise, text);
+    if (text) {
+        [self settle];  // around where the caret is now
+        [self look];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kNextField * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        erhai_osk_left(&self->rise);
+        [self settle];
+    });
 }
 
 - (void)toggle {
-    rise.up = !rise.up;
-    [self settleAfter:0];
+    erhai_osk_put(&rise, !rise.up);
+    [self settle];
 }
 
 - (void)readMode {
     uint64_t asked = 0;
     notify_get_state(modeToken, &asked);
     erhai_osk_set_mode(&rise, (enum ErhaiOskMode)(asked & ERHAI_OSK_MODE_BITS));
-    [self letGo];
-    [self settleAfter:0];
-    // The slide up, and the lock screen's own coming.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self tellSeen]; });
-}
-
-// To erhai-osk, which takes the system's keyboard for one that does not show: the window list is in order from the front.
-- (void)tellSeen {
-    uint64_t asked = 0;
-    notify_get_state(modeToken, &asked);
-    if (rise.mode != ERHAI_OSK_ALWAYS || rise.mode != (asked & ERHAI_OSK_MODE_BITS)) return;
-    for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
-        if ([window[(__bridge id)kCGWindowOwnerName] isEqual:@"loginwindow"]) return;
-        if ([window[(__bridge id)kCGWindowNumber] integerValue] != panels[0].windowNumber) continue;
-        notify_set_state(seenToken, asked);
-        notify_post([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String);
-        return;
-    }
+    [self screenChanged];
 }
 
 - (void)screenChanged {
     [self letGo];
-    [self settleAfter:0];
+    [self settle];
+    // The slide up, and the lock screen's own coming.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self answer]; });
 }
 
-- (void)settleAfter:(NSTimeInterval)delay {
-    NSScreen *screen = nil;
-    for (NSScreen *s in NSScreen.screens)
-        if (CGDisplayIsBuiltin([s.deviceDescription[@"NSScreenNumber"] unsignedIntValue])) screen = s;
+// The window list is in order from the front.
+- (BOOL)isBeforeLockScreen {
+    for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
+        if ([window[(__bridge id)kCGWindowOwnerName] isEqual:@"loginwindow"]) return NO;
+        if ([window[(__bridge id)kCGWindowNumber] integerValue] == panels[0].windowNumber) return YES;
+    }
+    return NO;
+}
+
+// To erhai-osk, which takes the system's keyboard for one that does not show.
+- (void)answer {
+    uint64_t asked = 0;
+    notify_get_state(modeToken, &asked);
+    const BOOL shows = erhai_osk_locked_mode(rise.mode) && shown && [self isBeforeLockScreen];
+    const uint64_t answer = erhai_osk_answer(&rise, asked, shows);
+    if (!answer) return;
+    notify_set_state(seenToken, answer);
+    notify_post([NSString stringWithFormat:@ERHAI_OSK_SEEN_FORMAT, getuid()].UTF8String);
+}
+
+- (void)settle {
+    NSScreen *screen = builtinScreen();
     const BOOL raise = screen && rise.up;
     if (raise) {
         NSRect place = screen.frame;
@@ -534,7 +709,7 @@ static Keyboard *keyboard;
         const BOOL halves = split && across > tall;
         place.size.height = touch_height((float)(halves ? tall : across), (float)tall);
         // Not over the password, which is in the lower half. A caret may have no width, and then intersects nothing.
-        atTop = rise.mode == ERHAI_OSK_ALWAYS ||
+        atTop = erhai_osk_locked_mode(rise.mode) ||
                 (!NSEqualRects(caret, NSZeroRect) && NSIntersectsRect(NSInsetRect(caret, -1, -1), place));
         if (atTop) place.origin.y = NSMaxY(screen.visibleFrame) - place.size.height;
         views[0].part = halves ? kTouchLeftHalf : kTouchWhole;
@@ -559,7 +734,6 @@ static Keyboard *keyboard;
         slide.toValue = @(shown ? 0 : away);
         slide.duration = NSAnimationContext.currentContext.duration;
         slide.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        slide.beginTime = [layer convertTime:CACurrentMediaTime() fromLayer:nil] + delay;
         slide.fillMode = kCAFillModeBoth;
         slide.removedOnCompletion = shown;
         slide.delegate = self;

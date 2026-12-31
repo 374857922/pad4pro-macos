@@ -3,19 +3,19 @@
 
 # OPPO Pad 4 Pro（OPD2409）运行原生 macOS
 
-**OPPO Pad 4 Pro（`OPD2409` / `OP615CL1`，Project ID `24924`）上游 `v1.1.0` 适配分支**
+**OPPO Pad 4 Pro（`OPD2409` / `OP615CL1`，Project ID `24924`）上游 `v1.2.0` 适配分支**
 
-[![base](https://img.shields.io/badge/base-v1.1.0-brightgreen)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![base](https://img.shields.io/badge/base-v1.2.0-brightgreen)](CHANGELOG.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
 [上游正式版说明](#重要里程碑上游发布首个正式版-v100opd2409-正式列为支持型号) · [平板端快速升级](#推荐平板端免构建保留数据升级到-v100) · [电脑端备用升级](#备用从电脑端构建并升级) · [实机验证](#实机验证状态) · [本仓附加能力](#本仓保留的-opd2409-专属能力) · [审计文档](#审计与移植文档) · [English](README.en.md)
 
 </div>
 
-> **本仓库的 DP 分支**（`integration/oppo-dp`）合入 OPPO 上游 `ecde285` 与原项目 `v1.1.0`。下文的升级实测和预构建包来自上游。本分支的 USB-C 显示、双击唤醒与签名 OTA 要使用本仓库配套的构建产物，见[源码构建](docs/BUILD.md)。
+> **本仓库的 DP 分支**（`integration/oppo-dp`）合入 OPPO 上游 `ecde285` 与原项目 `v1.2.0`。下文的升级实测和预构建包来自上游。本分支的 USB-C 显示、双击唤醒与签名 OTA 要使用本仓库配套的构建产物，见[源码构建](docs/BUILD.md)。
 >
 > 用 `erhai-wake` 或 `sysctl machdep.erhai_touch_double_tap_wake` 管理息屏和深度睡眠双击唤醒，合盖时自动禁用。安装器支持本仓库的 GitHub 和局域网更新。升级前请备份数据并保留原安装包。外接屏建议先测正反插，再测热插拔、睡眠恢复、音频和供电扩展坞。
 >
-> 本分支已同步原项目 `dev`（`bc8648c`）。当前锁定的 TurnipMetal `39d81f48` 已内置着色器阶段修复。[旧测试补丁](tests/turnipmetal/retain-stages.patch) 仅供复测 1.0.0 使用。
+> 本分支已同步原项目 `dev`（`f54fbf6c`）。当前锁定的 TurnipMetal `13d1782c` 已内置着色器阶段修复。[旧测试补丁](tests/turnipmetal/retain-stages.patch) 仅供复测 1.0.0 使用。
 
 > **正式版与数据警示**：全新安装会重新分区并**清除平板上的全部用户数据**（Android、Linux、macOS）；从 `v0.16.0` 或更早版本升级请走下方[平板端快速保留数据升级](#推荐平板端免构建保留数据升级到-v100)（从 `v0.16.0` 升级仅下载约 140 MiB 启动部分，macOS `27.3.1` 保持不变）。操作前请做好重要数据与原厂关键分区冷备份（详见 [RECOVERY_PLAN.md](RECOVERY_PLAN.md)），并阅读文末[免责声明](#免责声明)。
 

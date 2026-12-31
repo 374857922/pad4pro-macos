@@ -35,6 +35,7 @@ def _populate_synthetic_output(output, build):
     utilities = runpy.run_path(str(REPO / 'tools/build-support/utilities.py'))
     wifi = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
     rotate = runpy.run_path(str(REPO / 'tools/build-support/rotate.py'))
+    krunkit = runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))
     collection = runpy.run_path(str(REPO / 'tools/build-support/collection.py'))
 
     # Boot artifacts
@@ -87,6 +88,12 @@ def _populate_synthetic_output(output, build):
     for path, mode in rotate['install_entries'](rot_root):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(f'rot:{path.name}'.encode())
+        path.chmod(mode)
+
+    # Virtual machines
+    for path, mode in krunkit['install_entries'](output / 'krunkit/install'):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f'krunkit:{path.name}'.encode())
         path.chmod(mode)
 
     # Kernel + 33 unlinked persistent kexts
@@ -175,6 +182,8 @@ class PrebuiltTests(unittest.TestCase):
             self.assertEqual((hydrated / 'boot-inputs/.parts-version').read_text(), self.build['boot_parts_version']())
             self.assertEqual(self.build['boot_parts'](hydrated, inputs),
                              [hydrated / 'boot-inputs/esp-shim.bin', hydrated / 'boot-inputs/erhai-hw.dtb'])
+            for path, mode in runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))['install_entries'](hydrated / 'krunkit/install'):
+                self.assertEqual(path.stat().st_mode & 0o777, mode)
             self.assertEqual((hydrated / 'graphics.inputs.sha256').read_text(),
                              f"{self.build['graphics_version']()}\nprebuilt")
 

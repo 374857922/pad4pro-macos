@@ -486,11 +486,8 @@ static void testUartSuspendResumePreservesControllerAndState()
   CHECK(fwd == sizeof leFeatReply && shim.hasLeFeatures);
   fwd = shim.forwardRealRx(leConnEv, sizeof leConnEv, [](const uint8_t *, size_t n) { return n; });
   CHECK(fwd == sizeof leConnEv && shim.isLeHandle(0x0001));
-  const uint8_t setRand[6] = {1, 2, 3, 4, 5, 0xc0};
-  uint8_t randCopy[6];
-  std::memcpy(randCopy, setRand, 6);
-  shim.sanitizeStandardCmd(0x2005u, randCopy, 6u);
-  CHECK(shim.hasRandomAddress);
+  shim.randomAddressSet = true;
+  CHECK(shim.hasRandomAddress());
 
   // Buffer 3 RX bytes in SE6 FIFO before suspend.
   b.rxFifo.push_back(0x04);
@@ -541,7 +538,7 @@ static void testUartSuspendResumePreservesControllerAndState()
   CHECK(b.chip.resets == resetsBefore);
   CHECK(b.powered && gB.power.high && gB.power.railsHeld);
   CHECK(gB.port.rawHave == 3);
-  CHECK(shim.hasLeFeatures && shim.hasRandomAddress && shim.isLeHandle(0x0001));
+  CHECK(shim.hasLeFeatures && shim.hasRandomAddress() && shim.isLeHandle(0x0001));
   for (unsigned i = kPinCts; i <= kPinRx; ++i)
     CHECK(pinAsDt(kPins[i], decodePin(b.tlmm[kPins[i].gpio * kTlmmStride], 0)));
   // RFR must be released AFTER START_READ.

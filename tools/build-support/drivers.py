@@ -181,7 +181,7 @@ def graphics():
     board = gpu / 'Sm8750Gpu/board'
     core = TURNIPMETAL / 'kernel'
     smmu = core / 'ArmSmmu4K'
-    units = 'Ring SmmuContext GmuContext GpuContext GmuMemory Pwrup Firmware FirmwareDefaults Sha256 KernelTime'.split()
+    units = 'Ring SmmuContext GmuContext GpuContext GmuMemory Pwrup Firmware FirmwareDefaults Sha256'.split()
     sources = [*sorted(core.glob('*.cpp')), *(a / ('NativeAdreno' + n + '.cpp') for n in units)]
     sources += [a / 'Adreno830Status.cpp']
     sources += [a / ('A830' + n + '.cpp') for n in
@@ -191,7 +191,7 @@ def graphics():
     sources += [soc / 'Sm8750BandwidthVotes.cpp']
     sources += [DRIVERS / 'common/scm/Sm8750Scm.c']
     sources += [pm4 / 'AdrenoPM4.c', *sorted(smmu.glob('ArmSmmu4K*.c'))]
-    sources += [board / n for n in ['Sm8750Gpu.cpp', 'Sm8750GpuBoard.cpp', 'Sm8750GpuPublished.cpp', 'Sm8750GpuSurvey.cpp']]
+    sources += [board / n for n in ['Sm8750Gpu.cpp', 'Sm8750GpuBoard.cpp', 'Sm8750GpuPublished.cpp', 'Sm8750GpuRoutes.cpp']]
     compile_driver('Sm8750Gpu', [*sources, gpu / 'VendorFirmware.cpp'],
                    [TURNIPMETAL, core, a, soc, smmu, pm4, board, INCLUDE, gpu, BOARD['DRIVERS'] / 'gpu'],
                    descriptor=gpu / 'Sm8750Gpu.json')
@@ -209,7 +209,7 @@ def display_driver():
                    [INCLUDE, adapter], ['SM8750_DPU_IOSURFACE_CACHE_MODE=1'], descriptor=adapter / 'Sm8750Dpu.json')
     # GopShot.h, the frame capture layout, is the one of userland/gop-shot.
     compile_driver('NativeGopDisplay', [display / 'NativeGopDisplay/NativeGopDisplay.cpp'],
-                   [INCLUDE, display, PROJECT / 'userland/gop-shot', TURNIPMETAL], ['NATIVE_GOP_IOMFB_ABI=2'],
+                   [INCLUDE, display, PROJECT / 'userland/gop-shot', TURNIPMETAL],
                    descriptor=display / 'gop/NativeGopDisplay.json')
 
 
@@ -256,13 +256,18 @@ def usb_host():
 
 
 def usb_driver():
+    config = BOARD['CONFIG']['usb']
     (INCLUDE / 'ErhaiUsbRepeater.inc').write_text(''.join(
-        f'{{0x{reg:02x}, 0x{value:02x}}},\n' for reg, value in BOARD['CONFIG']['usb']['repeater']['tuning']))
+        f'{{0x{reg:02x}, 0x{value:02x}}},\n' for reg, value in config['repeater']['tuning']))
+    name, mac = config['gadget']['name'], bytes.fromhex(config['gadget']['mac'].replace(':', ''))
+    if len(mac) != 5:
+        raise ValueError('[usb.gadget] mac is the first five bytes')
     headers = MACOS_SDK / 'System/Library/Frameworks/Kernel.framework/Headers'
     usb = DRIVERS / 'soc/usb'
     compile_driver('Sm8750Dwc3', [usb / 'Sm8750Dwc3/Sm8750Dwc3.cpp', usb / 'Sm8750Dwc3/Sm8750UsbNet.cpp'],
-                   [usb / 'Sm8750Dwc3', DRIVERS / 'soc/bluetooth', DRIVERS / 'soc/power/Sm8750Power',
-                    INCLUDE, headers], ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=usb / 'Sm8750Dwc3.json')
+                   [usb / 'Sm8750Dwc3', DRIVERS / 'soc/bluetooth', INCLUDE, headers],
+                   ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1', f'ERHAI_USB_NAME="{name}"', f'ERHAI_USB_SERIAL="{name.upper()}DBG"',
+                    f'ERHAI_USB_MAC={",".join(map(hex, mac))}'], descriptor=usb / 'Sm8750Dwc3.json')
 
     usb_host()
 
@@ -345,13 +350,13 @@ def sensors_driver():
 
 
 def extra_driver(name):
-    if name in ('torch', 'dp'):
+    if name in ('torch', 'virt', 'dp'):
         run(sys.executable, DRIVERS / 'soc' / name / 'compile.py')
         return
     camera = DRIVERS / 'soc/camera'
     stage_common_headers()
     run(sys.executable, camera / 'board-header.py', BOARD['TOML'], INCLUDE / 'ErhaiCameraBoard.h')
-    compile_driver('Sm8750Camera', [camera / 'Sm8750Camera.cpp'], [camera, INCLUDE],
+    compile_driver('Sm8750Camera', [camera / 'Sm8750Camera.cpp'], [camera, BOARD['DRIVERS'] / 'camera', INCLUDE],
                    ['U:TARGET_OS_OSX', 'TARGET_OS_OSX=1'], descriptor=camera / 'Sm8750Camera.json')
 
 
@@ -403,7 +408,7 @@ def run_group(name):
         sensors_driver()
     elif name == 'bluetooth':
         bluetooth_driver()
-    elif name in ('torch', 'dp', 'camera'):
+    elif name in ('torch', 'virt', 'dp', 'camera'):
         extra_driver(name)
     else:
         raise ValueError(f'Unknown driver group: {name}')

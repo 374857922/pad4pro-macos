@@ -118,7 +118,7 @@ void testSlumberCxMiscMaskAndRestore()
         [](void *c) { return static_cast<CxRig *>(c)->nowNs; },
         [](void *c, uint32_t us) { static_cast<CxRig *>(c)->nowNs += uint64_t(us) * 1000; },
         [](void *c, uint32_t us) { static_cast<CxRig *>(c)->nowNs += uint64_t(us) * 1000; },
-        [](void *) {}, [](void *) {}, [](void *, uint64_t) {}, [](void *) {},
+        [](void *) {}, [](void *) {},
         [](void *, void (*)(void *), void *) -> IOReturn { return kIOReturnSuccess; },
         [](void *c, const void *, bool (*ready)(void *), void *a, uint64_t deadline) {
             auto *x = static_cast<CxRig *>(c);

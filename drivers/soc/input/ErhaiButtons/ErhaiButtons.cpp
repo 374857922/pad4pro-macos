@@ -24,8 +24,8 @@
 #include <libkern/libkern.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
-#include <pexpert/pexpert.h>
 #include <stdarg.h>
+#include "BootArg.h"
 #include "Sm8750SpmiObserver.h"
 #include "Buttons.h"
 #include "HidReports.h"
@@ -54,13 +54,6 @@ struct Args {
   uint32_t level;   // erhai-buttons
 };
 Args gArgs;
-
-uint32_t bootArg(const char *name, uint32_t fallback)
-{
-  uint32_t v = fallback;
-  if (!PE_parse_boot_argn(name, &v, sizeof v)) v = fallback;
-  return v;
-}
 
 void readArgs()
 {
@@ -465,7 +458,7 @@ void ErhaiButtons::keyThread(void *self, wait_result_t)
 {
   ErhaiButtons *input = static_cast<ErhaiButtons *>(self);
   uint64_t nextDescribe = 15000;
-  sm8750irq::WakeStats wakes = sm8750irq::wakeStats(sm8750irq::wakeLogMs());
+  sm8750irq::WakeStats wakes = sm8750irq::wakeStats(sm8750irq::kWakeLogMs);
   input->fInterrupt = input->arm();
   for (;;) {
     const uint32_t seen = input->fWake.now();

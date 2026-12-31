@@ -18,8 +18,8 @@ class NightShift {
 
   Input setMatrix(const uint64_t raw[9])
   {
-    const Decoded d = decodeS3132(raw, false);
-    if (!d.ok) return Input::invalid;
+    Matrix m;
+    if (!decodeS3132(raw, m)) return Input::invalid;
     bool blank = true, identityInput = true;
     for (unsigned k = 0; k < 9; ++k) {
       blank &= raw[k] == 0;
@@ -30,7 +30,7 @@ class NightShift {
     // Live OPD2413 logs (#592) showed corebrightnessd sends exact identity when True Tone (Harmony)
     // and Night Shift (BLR) are both OFF, and ramps location 9 during LoginWindow boot. Apply the
     // composed matrix directly so neither a mid-ramp frame nor True Tone locks a wrong baseline.
-    matrix_ = identityInput ? identity() : d.m;
+    matrix_ = identityInput ? identity() : m;
     if (identityInput) correction_ = kOne;
     return Input::accepted;
   }
@@ -110,7 +110,7 @@ inline PanelPcc nightShiftPrograms(const PanelPcc &base, const NightShift &state
         for (unsigned i = 0; i < 3; ++i)
           baseMatrix.m[o][i] = pccSignedQ15(base.dspp[d].words.w[o][i]) * 2;
     }
-    result.dspp[d] = {pccWords(state.corrected(baseMatrix), true), true};
+    result.dspp[d] = {pccWords(state.corrected(baseMatrix)), true};
   }
   return result;
 }

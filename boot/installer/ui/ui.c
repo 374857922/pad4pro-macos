@@ -48,7 +48,7 @@ enum {
     S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
     S_REBOOT_MENU, S_REBOOT_IN, S_REBOOTING, S_UNMARKED, S_SLOT_B, S_CHECK_UPDATE, S_CHECK_PREVIEW, S_UP_TO_DATE, S_CHECK_ERR,
     S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_POWERING_OFF, S_HOST_BUSY_TITLE,
-    S_HOST_BUSY_NOTE, S_COUNT
+    S_HOST_BUSY_NOTE, S_FILLING, S_PRESS_POWER, S_COUNT
 };
 
 static const char *const STR[S_COUNT][2] = {
@@ -198,6 +198,8 @@ static const char *const STR[S_COUNT][2] = {
     [S_HOST_BUSY_TITLE] = { "电脑正在操作这台平板", "A computer is working on this tablet" },
     [S_HOST_BUSY_NOTE] = { "请在电脑上查看进度，完成前不要关机。",
                            "Follow progress on the computer. Do not power off until it finishes." },
+    [S_FILLING] = { "正在充电", "Charging" },
+    [S_PRESS_POWER] = { "按电源键开机", "Press the power button to start" },
 };
 
 struct name { const char *id, *zh, *en; };
@@ -348,6 +350,12 @@ static lv_obj_t *button(lv_obj_t *p, int w, int h, const char *s, int primary, l
     if (cb)
         lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
     return b;
+}
+
+static void disable(lv_obj_t *b)
+{
+    lv_obj_set_clickable(b, false);
+    lv_obj_set_style_opa(b, LV_OPA_40, 0);
 }
 
 /* A check mark drawn in a circle of the given size. */
@@ -1216,8 +1224,6 @@ static void on_forget(lv_event_t *e)
 static void on_connect(lv_event_t *e)
 {
     (void)e;
-    if (!sel_ssid[0])
-        return;
     snprintf(tried_ssid, sizeof tried_ssid, "%s", sel_ssid);
     cJSON *m = cJSON_CreateObject();
     cJSON_AddStringToObject(m, "action", "wifi_connect");
@@ -1242,7 +1248,7 @@ static void add_wifi_row(lv_obj_t *list, const char *ssid, int signal, int secur
 {
     int sel = !strcmp(ssid, sel_ssid);
     lv_obj_t *row = box(list, 0, 0, 1468, 120, sel ? C_SEL : -1, sel ? C_BDR_SEL : -1, 3, 20);
-    lv_obj_set_clickable(row, true);
+    lv_obj_set_clickable(row, !jstr(cur, "connecting"));
     lv_obj_set_style_bg_color(row, lv_color_hex(C_SEL), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_add_event_cb(row, on_ssid, LV_EVENT_CLICKED, (void *)ssid);
@@ -1284,6 +1290,7 @@ static void build_wifi(const cJSON *m)
     }
     lv_obj_t *scan = button(root, 240, 120, T(S_SCAN), 0, on_action, "wifi_scan");
     lv_obj_set_pos(scan, M + 1500 - 240, 176);
+    if (connecting) disable(scan);
     double mib = jnum(m, "download_mib", 0);
     snprintf(size, sizeof size, mib < 1024 ? "%.0f MiB" : "%.1f GiB", mib < 1024 ? mib : mib / 1024);
 
@@ -1431,7 +1438,7 @@ static void build_wifi(const cJSON *m)
     go_btn = button(root, rw, 132, btn_text, 1, on_connect, NULL);
     lv_obj_set_pos(go_btn, rx, 1008);
     if (!sel_ssid[0] || connecting)
-        lv_obj_set_style_bg_opa(go_btn, LV_OPA_40, 0);
+        disable(go_btn);
     if (connecting)
         snprintf(a, sizeof a, T(S_CONNECTING), connecting);
     else if (error && (!strcmp(sel_ssid, tried_ssid) || !strcmp(error, "ssid")))
@@ -1873,6 +1880,34 @@ static void build_host_busy(void)
     text(card, T(S_HOST_BUSY_NOTE), F52, C_MUTED, 2008);
 }
 
+/* ---- charging ---- */
+
+/* Both languages: nobody has chosen one on this screen. */
+static void both(lv_obj_t *col, int s, int font, uint32_t color)
+{
+    char a[128];
+    snprintf(a, sizeof a, "%s  ·  %s", STR[s][0], STR[s][1]);
+    text(col, a, font, color, 0);
+}
+
+static void build_charging(const cJSON *m)
+{
+    char a[16] = "—";
+    const double battery = jnum(m, "battery", -1);
+    lv_obj_t *col = stack(root, LV_FLEX_FLOW_COLUMN, 40);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_center(col);
+    if (battery >= 0 && battery <= 100)
+        snprintf(a, sizeof a, "%d%%", (int)battery);
+    text(col, a, F300, C_FG, 0);
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "filling")))
+        both(col, S_FILLING, F64, C_FG);
+    else if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "charging")))
+        both(col, S_PLUGGED, F64, C_FG);
+    box(col, 0, 0, 1, 60, -1, -1, 0, 0);
+    both(col, S_PRESS_POWER, F52, C_MUTED);
+}
+
 /* ---- dispatch ---- */
 
 static void draw(const cJSON *m, int entering)
@@ -1889,6 +1924,10 @@ static void draw(const cJSON *m, int entering)
     hold_fill = NULL;
     done_reboot = done_countdown = NULL;
     ssid_ta = ta = proxy_ta = ip_ta = gw_ta = dns_ta = go_btn = kb = focused_field = NULL;
+    if (!strcmp(s, "charging")) {
+        build_charging(m);
+        return;
+    }
     frame();
     if (!strcmp(s, "welcome"))
         build_welcome(m);

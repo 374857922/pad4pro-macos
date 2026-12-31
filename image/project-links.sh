@@ -13,19 +13,22 @@ jobs=/opt/erhai/share/disabled-jobs
 settings=/opt/erhai/share/system-settings
 applied=/private/var/db/erhai-disabled-jobs
 tab=$(printf '\t')
+# External printf avoids macOS /bin/sh (bash 3.2) buffering failed stdout writes into later > file or $(...).
+say() { /usr/bin/printf 'project-links: %s\n' "$*"; }
 while IFS="$tab" read -r old new; do
     [ -n "$old" ] && [ -n "$new" ] || continue
     if [ "$(/usr/bin/readlink "$root/$old" 2>/dev/null)" != "/$new" ]; then
         /bin/mkdir -p "$root/$(/usr/bin/dirname "$old")" && /bin/ln -sfn "/$new" "$root/$old" &&
-            printf 'project-links: /%s -> /%s\n' "$old" "$new"
+            say "/$old -> /$new"
     fi
 done < "$list"
 # A link to a program that a newer image no longer has.
-for entry in "$root"/usr/local/bin/* "$root"/Applications/* "$root/Library/Input Methods"/* "$root/Library/Audio/Plug-Ins/HAL"/*; do
+for entry in "$root"/usr/local/bin/* "$root"/usr/local/lib/* "$root"/usr/local/share/*/* "$root"/Applications/* \
+             "$root/Library/Input Methods"/* "$root"/private/etc/newsyslog.d/*; do
     [ -L "$entry" ] || continue
     target=$(/usr/bin/readlink "$entry")
     case $target in
-    /opt/erhai/*) [ -e "$root$target" ] || { /bin/rm -f "$entry"; printf 'project-links: removed %s\n' "$entry"; } ;;
+    /opt/erhai/* | /System/Library/TextInput/*) [ -e "$root$target" ] || { /bin/rm -f "$entry"; say "removed $entry"; } ;;
     esac
 done
 [ -z "$root" ] || exit 0
@@ -59,13 +62,13 @@ if [ -n "$build" ] && [ "$(/bin/cat "$stamp" 2>/dev/null)" != "$build" ]; then
             exit 0
         fi
         if [ ! -e "$template/$1" ] && [ ! -L "$template/$1" ]; then
-            /bin/rm -rf "$data/$1" && printf 'project-links: removed /%s\n' "$1"
+            /bin/rm -rf "$data/$1" && say "removed /$1"
             exit 0
         fi
         if [ -d "$data/$1" ] && [ ! -L "$data/$1" ] && [ -d "$template/$1" ] && [ ! -L "$template/$1" ]; then
             (cd "$data/$1" && /usr/bin/find . -depth -print) | while IFS= read -r entry; do
                 [ -e "$template/$1/$entry" ] || [ -L "$template/$1/$entry" ] ||
-                    { /bin/rm -rf "$data/$1/$entry" && printf 'project-links: removed /%s\n' "$1/${entry#./}"; }
+                    { /bin/rm -rf "$data/$1/$entry" && say "removed /$1/${entry#./}"; }
             done
         else
             /bin/rm -rf "$data/$1"
@@ -74,17 +77,17 @@ if [ -n "$build" ] && [ "$(/bin/cat "$stamp" 2>/dev/null)" != "$build" ]; then
             /bin/ln -s "$(/usr/bin/readlink "$template/$1")" "$data/$1"
         else
             /usr/bin/ditto "$template/$1" "$data/$1"
-        fi && printf 'project-links: /%s follows the system\n' "$1"
+        fi && say "/$1 follows the system"
     )
     printf '%s' "$apple" | while IFS= read -r path; do
         { [ -e "$template/$path" ] || [ -L "$template/$path" ]; } && mirror "$path"
     done
     (cd "$template" && /usr/bin/find . -print) | while IFS= read -r path; do
         [ -e "$data/$path" ] || [ -L "$data/$path" ] ||
-            { /bin/cp -Rp "$template/$path" "$data/$path" && printf 'project-links: added %s\n' "${path#.}"; }
+            { /bin/cp -Rp "$template/$path" "$data/$path" && say "added ${path#.}"; }
     done
     while IFS="$tab" read -r source target; do
-        [ -n "$target" ] && [ ! -e "$data/$target" ] && /bin/mkdir -p "$data/$target" && printf 'project-links: added /%s\n' "$target"
+        [ -n "$target" ] && [ ! -e "$data/$target" ] && /bin/mkdir -p "$data/$target" && say "added /$target"
     done < /usr/share/firmlinks
     printf '%s\n' "$build" > "$stamp.new" && /bin/mv -f "$stamp.new" "$stamp"
 fi
@@ -127,17 +130,17 @@ override() {
 [ -f "$applied" ] && for job in $(/bin/cat "$applied"); do
     case $listed in *" $job "*) continue ;; esac
     for target in $(targets "$job"); do
-        override "$target" enabled && printf 'project-links: enabled %s\n' "$target"
+        override "$target" enabled && say "enabled $target"
     done
 done
 for job in $listed; do
     for target in $(targets "$job"); do
-        override "$target" disabled && printf 'project-links: disabled %s\n' "$target"
+        override "$target" disabled && say "disabled $target"
         # launchd starts some jobs, mobileactivationd for one, whatever its overrides say. Stopping a running watchdogd panics
         # the kernel: that one goes at the next boot.
         state=$(/bin/launchctl print "$target" 2>/dev/null) || continue
         case $job:$state in com.apple.watchdogd:*"state = running"*) continue ;; esac
-        /bin/launchctl bootout "$target" && printf 'project-links: removed %s\n' "$target"
+        /bin/launchctl bootout "$target" && say "removed $target"
     done
 done
 echo $listed > "$applied.new" && /bin/mv -f "$applied.new" "$applied"
@@ -152,16 +155,17 @@ while read -r domain key type value when _; do
         set -- -dict-add "$entry" "-$type"
     }
     [ "$now" = "$shown" ] || { [ "$when" = once ] && [ -n "$now" ]; } ||
-        { /usr/bin/defaults write "$plist" "$key" "$@" "$value" && printf 'project-links: %s %s %s\n' "$domain" "$entry" "$value"; }
+        { /usr/bin/defaults write "$plist" "$key" "$@" "$value" && say "$domain $entry $value"; }
 done < "$settings"
 # BlueTool takes a UART controller for one with a serial flash to update: it does not know this one, fails, and bluetoothd starts
 # over. This is Apple's own switch for that step; the controller's firmware is the driver's to load.
 skip=/private/etc/bluetool/SkipBluetoothAutomaticFirmwareUpdate
-[ -e "$skip" ] || { /bin/mkdir -p "${skip%/*}" && : > "$skip" && printf 'project-links: %s\n' "$skip"; }
+[ -e "$skip" ] || { /bin/mkdir -p "${skip%/*}" && : > "$skip" && say "$skip"; }
 # Setup Assistant shows its pages again to a new account and after a change of macOS, and the one for the Apple Account does not
 # let go while the tablet is online. It skips them if this file names them; macOS empties the folder at every start, but for a
 # file with this flag.
 pages='/Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
-[ ! -e /private/var/db/.AppleSetupDone ] || [ -e "$pages" ] ||
-    { /bin/mkdir -p "${pages%/*}" && printf '%s\n' '<plist version="1.0"><dict><key>SkipSetupItems</key><array><string>All</string></array></dict></plist>' > "$pages" &&
-        /usr/bin/chflags uchg "$pages" && printf 'project-links: %s\n' "$pages"; }
+skip='<plist version="1.0"><dict><key>SkipSetupItems</key><array><string>All</string></array></dict></plist>'
+[ ! -e /private/var/db/.AppleSetupDone ] || [ "$(/bin/cat "$pages" 2>/dev/null)" = "$skip" ] ||
+    { /bin/mkdir -p "${pages%/*}" && { [ ! -e "$pages" ] || /usr/bin/chflags nouchg "$pages"; } &&
+        printf '%s\n' "$skip" > "$pages" && /usr/bin/chflags uchg "$pages" && say "$pages"; }

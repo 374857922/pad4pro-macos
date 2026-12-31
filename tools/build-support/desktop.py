@@ -30,24 +30,30 @@ PROJECT_MOUNTS = (
     'Library/Firmware/Sm8750Video',
     'Library/Firmware/WCN7860',
     'Library/Firmware/novatek',
+    'System/Library/Audio/Plug-Ins/HAL',
     'System/Library/Extensions',
     'System/Library/LaunchAgents',
     'System/Library/LaunchDaemons',
+    'System/Library/TextInput',
     'System/Library/Video/Plug-Ins',
     'opt/erhai',
 )
 # Shared Data directories stay writable: a component staged in one goes to the image's tree, and the paths text files name are
 # rewritten. The third field keeps a link at the old path, for programs run by name or seen in the Finder and the display override.
+# The input method's link stays because the system looks in its own Input Methods folder only when it builds the cache for it anew
+# (TISFileInterrogator in HIToolbox); the bundle is in a folder that a sandboxed application can follow the link to (system.sb).
 RELOCATED = (
     ('usr/local/bin/', 'opt/erhai/bin/', True),
+    ('usr/local/lib/', 'opt/erhai/lib/', True),
     ('usr/local/libexec/', 'opt/erhai/libexec/', False),
+    ('usr/local/share/', 'opt/erhai/share/', True),
     ('Library/PrivilegedHelperTools/', 'opt/erhai/libexec/', False),
     ('Applications/', 'opt/erhai/Applications/', True),
-    ('Library/Input Methods/', 'opt/erhai/Applications/', True),
-    ('Library/Audio/Plug-Ins/HAL/', 'opt/erhai/Audio/Plug-Ins/HAL/', True),
+    ('Library/Input Methods/', 'System/Library/TextInput/', True),
     ('Library/LaunchDaemons/', 'System/Library/LaunchDaemons/', False),
     ('Library/LaunchAgents/', 'System/Library/LaunchAgents/', False),
     ('Library/Displays/', 'opt/erhai/share/Displays/', True),
+    ('private/etc/newsyslog.d/', 'opt/erhai/share/newsyslog.d/', True),
 )
 RELOCATED_LIST = 'opt/erhai/share/relocated'
 # Utilities for one driver's hardware: a board that does not link the driver goes without them.
@@ -58,7 +64,7 @@ DRIVER_UTILITIES = {
     'Sm8750Torch': ('usr/local/bin/erhai-torch',),
     'ErhaiKeyboard': ('usr/local/libexec/erhai-cover', 'Library/LaunchAgents/org.erhai.cover.plist'),
     'ErhaiPenCharger': ('usr/local/bin/erhai-pen', 'Applications/ErhaiPen.app/', 'Library/LaunchAgents/org.erhai.pen.plist'),
-    'ErhaiAudio': ('Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/',),
+    'ErhaiAudio': ('System/Library/Audio/Plug-Ins/HAL/ErhaiAOPAudioPlugin.driver/',),
 }
 
 
@@ -69,7 +75,7 @@ def has_hardware(target, linked):
 
 def relocate(files, work):
     """Move Project files out of shared directories; returns the list of links image/project-links.sh keeps."""
-    moved = {}
+    moved, kept = {}, set()
     links = {}
     for item in files:
         if item['volume'] != 'Project':
@@ -79,9 +85,10 @@ def relocate(files, work):
                 target = new + item['path'][len(old):]
                 moved['/' + item['path']] = '/' + target
                 if link:
-                    # An application or a HAL plug-in is one entry, its bundle. It cannot be a mount of its own: the system takes the
-                    # root of a mount for a volume, not for an application.
-                    parts = old.count('/') + 1 if new in ('opt/erhai/Applications/', 'opt/erhai/Audio/Plug-Ins/HAL/') else None
+                    kept.add('/' + item['path'])
+                    # An application is one entry, its bundle. It cannot be a mount of its own: the system takes the root of a mount
+                    # for a volume, not for an application.
+                    parts = old.count('/') + 1 if new in ('opt/erhai/Applications/', 'System/Library/TextInput/') else None
                     head = '/'.join(item['path'].split('/')[:parts])
                     links[head] = new + head[len(old):]
                 item['path'] = target
@@ -97,7 +104,9 @@ def relocate(files, work):
         if not named:
             continue
         if data[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
-            raise ValueError(f"{item['source']} names {named[0]}, which the image holds at {moved[named[0]]}; change its source")
+            if gone := [old for old in named if old not in kept]:
+                raise ValueError(f"{item['source']} names {gone[0]}, which the image holds at {moved[gone[0]]}; change its source")
+            continue
         # Longest first: a path may begin another.
         for old in sorted(named, key=len, reverse=True):
             data = data.replace(old.encode(), moved[old].encode())
@@ -146,14 +155,21 @@ def driver_firmware():
 
 
 def display_override(work):
-    """The built-in panel's HiDPI modes from board.toml, in the override file macOS reads for the display identity the
-    driver publishes. Each mode is the 2x backing of one size, two big-endian 32-bit numbers."""
-    hidpi = runpy.run_path(str(PROJECT / 'tools/board.py'))['CONFIG']['display']['hidpi']
+    """The built-in panel's color coordinates and HiDPI modes from board.toml, in the override file macOS reads for the
+    display identity the driver publishes. Each mode is the 2x backing of one size, two big-endian 32-bit numbers."""
+    display = runpy.run_path(str(PROJECT / 'tools/board.py'))['CONFIG']['display']
+    hidpi = display['hidpi']
     vendor, product = hidpi['vendor_id'], hidpi['product_id']
     modes = [struct.pack('>II', 2 * w, 2 * h) for w, h in hidpi['logical_sizes']]
+    override = {'DisplayVendorID': vendor, 'DisplayProductID': product, 'IOGFlags': 4, 'scale-resolutions': modes}
+    # With an override that omits the primaries (IOGraphicsTypes.h kDisplay*PointX/Y), macOS writes the panel's color
+    # profile with sRGB's, whatever the driver's DisplayAttributes say.
+    for color in ('Red', 'Green', 'Blue', 'White'):
+        x, y = display['panel']['chromaticity'][color.lower()]
+        override[f'Display{color}PointX'] = x
+        override[f'Display{color}PointY'] = y
     source = work / 'display-override.plist'
-    source.write_bytes(plistlib.dumps({'DisplayVendorID': vendor, 'DisplayProductID': product, 'IOGFlags': 4,
-                                       'scale-resolutions': modes}))
+    source.write_bytes(plistlib.dumps(override))
     return source, f'Library/Displays/Contents/Resources/Overrides/DisplayVendorID-{vendor:x}/DisplayProductID-{product:x}'
 
 
@@ -185,6 +201,10 @@ def desktop_recipe(output, recipe, work, development=False):
         rot = output / 'rotate/install'
         for file, mode in runpy.run_path(str(SUPPORT / 'rotate.py'))['install_entries'](rot):
             add(file, str(file.relative_to(rot)), mode=mode)
+    if 'Sm8750Gunyah' in linked:
+        krunkit = output / 'krunkit/install'
+        for file, mode in runpy.run_path(str(SUPPORT / 'krunkit.py'))['install_entries'](krunkit):
+            add(file, str(file.relative_to(krunkit)), mode=mode)
     utilities = output / 'utilities/install'
     for file, mode in runpy.run_path(str(SUPPORT / 'utilities.py'))['install_entries'](utilities, development=development):
         target = str(file.relative_to(utilities))
@@ -205,6 +225,7 @@ def desktop_recipe(output, recipe, work, development=False):
     add(PROJECT / 'image/org.erhai.project-links.plist', 'System/Library/LaunchDaemons/org.erhai.project-links.plist')
     add(PROJECT / 'image/erhai-persist.sh', 'opt/erhai/libexec/erhai-persist', mode=0o755)
     add(PROJECT / 'image/org.erhai.persist.plist', 'System/Library/LaunchDaemons/org.erhai.persist.plist')
+    add(PROJECT / 'image/newsyslog.conf', 'private/etc/newsyslog.d/org.erhai.conf')
     add(PROJECT / 'image/org.erhai.boot-healthy.plist', 'System/Library/LaunchAgents/org.erhai.boot-healthy.plist')
     # ErhaiStatus reads its device profile from this fixed path; the image starts the app, so the profile sets manages_app.
     add(runpy.run_path(str(PROJECT / 'tools/board.py'))['DIR'] / 'status-profile.json5', 'Library/Application Support/ErhaiStatus/profile.json5')
@@ -353,9 +374,9 @@ def _recipe_volume_digests(profile_path):
             h.update(json.dumps(cfg.get('project_mounts', [])).encode() + b'\0')
         if vol == 'Data':
             h.update(json.dumps(cfg.get('settings', {}), sort_keys=True).encode() + b'\0')
-            # seed_settings.py reads [desktop] (keyboard types) from the board file.
             board = runpy.run_path(str(PROJECT / 'tools/board.py'))['CONFIG']
-            h.update(json.dumps(board['desktop'], sort_keys=True).encode() + b'\0')
+            values = runpy.run_path(str(PROJECT / 'image/seed_settings.py'))['board_values'](board)
+            h.update(json.dumps(values, sort_keys=True).encode() + b'\0')
             # Everything that decides the seed's contents: a change to any of them rebuilds it.
             for rel in ('image/seed_settings.py', 'image/disabled-jobs', 'image/data-template.sh',
                         'image/build_volumes.py'):

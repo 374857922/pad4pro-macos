@@ -20,6 +20,7 @@
 #include "vt/Sm8750VideoCodec.h"
 #include "vt/Sm8750VideoVTContract.h"
 #include "HEVCFixture.h"
+#include "VideoFixture.h"
 
 using namespace vtwire;
 using namespace sm8750video;
@@ -163,6 +164,14 @@ void testInventoryAndProperties()
         assert(cbr.rateControl == 1 && cbr.stage1);
       }
     }
+    EncSettings gop;
+    gop.fps = 30;
+    gop.maxKeyFrameDurationMs = 1000;
+    gop.maxKeyFrameInterval = 120;
+    assert(gop.toHfiParams().gopFrames == 29);
+    gop.maxKeyFrameInterval = 15;
+    assert(gop.toHfiParams().gopFrames == 14);
+
     EncSettings st;
     st.width = 3840; st.height = 2160; st.fps = 60;
     assert(st.toHfiParams().level == 16); // Level 5.2 for 4K60

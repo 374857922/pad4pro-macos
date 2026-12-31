@@ -83,8 +83,6 @@
 #define SM8750_GCC_BYTES                0x001F4200u
 #define SM8750_RSC_DRV2_PHYS            0x16520000ull  /* apps_rsc "drv-2"：tcs-offset 0xD00、tcs-distance 0x2A0 [DT][HW] */
 #define SM8750_RSC_DRV2_BYTES           0x00010000u
-#define SM8750_CMD_DB_PHYS              0x81C60000ull  /* aop_cmd_db_region */
-#define SM8750_CMD_DB_BYTES             0x00020000u
 #define SM8750_SMEM_PHYS                0x81D00000ull  /* 只允许读 [0x1000,0x9E000) 与 [0x1FF000,0x200000) [HW] */
 #define SM8750_SMEM_BYTES               0x00200000u
 #define SM8750_QFPROM_PHYS              0x221C8000ull  /* qfprom 中含 GPU 速度档的页 */
@@ -995,7 +993,6 @@
 #define A830_GMU_VER_MAJOR(v)           (((uint32_t)(v) >> 28) & 0xFu)
 #define A830_GMU_VER_MINOR(v)           (((uint32_t)(v) >> 16) & 0xFFFu)
 #define A830_GMU_VER_STEP(v)            ((uint32_t)(v) & 0xFFFFu)
-#define A830_GMU_CORE_NEW_INIT_AFTER    0x20010004u            /* core 大于它：FW_INIT_RESULT 用 (v & 0x1FF) == 0x100 */
 #define A830_GMU_HFI_TABLE_FORMAT_MIN   0x20060001u            /* HFI ≥ 它：H2F_MSG_TABLE 表格式 */
 #define A830_GMU_HFI_V5_MINOR_ABOVE     4u                     /* HFI 小版本 > 4：FEATURE/GET/SET 应答为 v5 格式 */
 
@@ -1094,7 +1091,7 @@
 
 /* ===================================================================================================================
  * 14. RPMh 票的编码与 DDR 档（ARCH 4.3.2、4.7.7）[LNX tcs.h、bcm-voter.c、sm8750.c][KGSL adreno_rpmh.c、adreno_gen8_rpmh.c]
- *     发送与 cmd-db 解析在 platform/sm8750/Sm8750Rpmh.*；两种 BCM 用途（GMU 带宽表、主机票）不能混用。
+ *     发送在 platform/sm8750/Sm8750Rpmh.*，cmd-db 解析在 drivers/common/rpmh/CmdDb.h；两种 BCM 用途（GMU 带宽表、主机票）不能混用。
  * =================================================================================================================== */
 #define A830_BCM_TCS_CMD(commit, valid, x, y) \
     ((((uint32_t)(commit) & 1u) << 30) | (((uint32_t)(valid) & 1u) << 29) | \
@@ -1176,9 +1173,6 @@
 #define A830_T_CP_IDLE_US               2000000u        /* CP_ME_INIT、SET_SECURE_MODE 后的空闲判据 */
 #define A830_T_CGC_P2S_US               10u
 #define A830_T_SELFTEST_US              100000u         /* S8 栅栏中断自检、V9b/V9c 各项 */
-#define A830_WPTR_FENCE_RETRY_US        10u             /* WPTR 围栏写：WRITEDROPPED0 置位就 10 µs 后重写 */
-#define A830_WPTR_FENCE_RETRIES         200u            /* 200 次仍失败返回错误并进入恢复 */
-#define A830_WPTR_FENCE_LOG_AFTER       100u
 #define A830_POLL_STEP_US               100u            /* 通用睡眠轮询步进 */
 #define A830_FENCE_WAIT_SLICE_US        16000u          /* 栅栏等待的保险时钟，只防丢中断 */
 #define A830_FENCE_POLL_SLICE_US        1000u           /* 332 未挂、被风暴保护关掉或退回轮询时，栅栏等待按此间隔轮询 */
@@ -1513,7 +1507,7 @@ A830_STATIC_ASSERT((A830_GMU_FW_INIT_READY & ~A830_GMU_FW_INIT_MASK) == 0u && (A
                    (A830_GMU_CM3_CFG_VALUE & A830_GMU_CM3_CFG_NMI) == 0u, "init result fields; CM3_CFG NMI bit clear");
 A830_STATIC_ASSERT(A830_GMU_VER_MAJOR(A830_GMU_HFI_VERSION) == 2u && A830_GMU_VER_MINOR(A830_GMU_HFI_VERSION) == 7u &&
                    A830_GMU_VER_STEP(A830_GMU_HFI_VERSION) == 1u && A830_GMU_VER_MINOR(A830_GMU_CORE_FW_VERSION) == 1u &&
-                   A830_GMU_VER_STEP(A830_GMU_CORE_FW_VERSION) == 25u && A830_GMU_CORE_FW_VERSION > A830_GMU_CORE_NEW_INIT_AFTER &&
+                   A830_GMU_VER_STEP(A830_GMU_CORE_FW_VERSION) == 25u &&
                    A830_GMU_HFI_VERSION >= A830_GMU_HFI_TABLE_FORMAT_MIN &&
                    A830_GMU_VER_MINOR(A830_GMU_HFI_VERSION) > A830_GMU_HFI_V5_MINOR_ABOVE, "firmware versions (ARCH 4.7.3 B5)");
 A830_STATIC_ASSERT(A830_GMU_VA_ITCM + A830_GMU_ITCM_BYTES == 0x4000u && A830_GMU_VA_DTCM + A830_GMU_DTCM_BYTES == 0x10008000u &&
@@ -1583,14 +1577,12 @@ A830_STATIC_ASSERT(PKX110_PANEL_FRAME_BYTES == 0xC3F000u && PKX110_SCANOUT_BUF(2
 #define A8XX_RBBM_SECVID_TSB_STATUS     0x0FC00u       /* reg64：TSB 写错误地址 */
 #define A8XX_RBBM_SECVID_TSB_STATUS_HI  0x0FC01u       /* [16:0] 地址 48:32，[31:23] MID */
 /* CP 故障与恢复 [LNX a8xx_recover、a8xx_cp_hw_err_irq][KGSL CP_SW_*] */
-#define A830_CP_SQE_CNTL_HALT           0x00000003u    /* 恢复：GX 在电时停 SQE */
 #define A8XX_CP_SQE_STAT_PC             0u             /* CP_SQE_STAT_ADDR_PIPE 下标 0：SQE PC */
 #define A8XX_CP_SQE_STAT_OPCODE         1u             /* 下标 1：出错的操作码 */
 #define A8XX_CP_SW_FAULT_OPCODE_ERROR   (1u << 8)      /* CP_INTERRUPT_STATUS_PIPE */
 #define A8XX_CP_SW_FAULT_REG_PROTECTION (1u << 10)
 #define A8XX_GBIF_CX_CONFIG_CLOCK_GATING (1u << 0)     /* GMU 启动时置位；HWCG 关时清（Linux） */
 /* GMU 冷启动与中断接线 [LNX a6xx_gmu_start][ARCH 4.7.9、4.12.1] */
-#define A830_GMU_LEGACY_INIT_DONE       0xBABEFACEu    /* 核版本 ≤ 0x20010004 的 CM3_FW_INIT_RESULT */
 #define A830_SPI_LEVEL_READBACK         0xA003u        /* armcpu_spi_attach 读回：电平、Group1、使能、优先级 0xA0 */
 #define A830_SPI_READBACK_MASK          0xFF07u
 #define A830_AHB_FENCE_POLLS            100u           /* IFPC：AHB_FENCE_CTRL 轮询次数，间隔 1 µs [KGSL gen8_irq_poll_fence] */
@@ -1635,6 +1627,7 @@ A830_STATIC_ASSERT(PKX110_PANEL_FRAME_BYTES == 0xC3F000u && PKX110_SCANOUT_BUF(2
 #define A8XX_CP_BLIT_OP_SCALE           3u
 #define A8XX_EVENT_CCU_CLEAN_COLOR      0x21u          /* vgt_event_type（A7XX 起） */
 #define A8XX_GRAS_A2D_BLT_CNTL          0x08500u
+#define A8XX_GRAS_A2D_SRC_XMIN          0x08501u       /* XMIN, XMAX, YMIN, YMAX: the first and the last pixel, << 8 */
 #define A8XX_GRAS_A2D_DEST_TL           0x08505u       /* a6xx_reg_xy：X [13:0]，Y [29:16] */
 #define A8XX_GRAS_A2D_DEST_BR           0x08506u
 #define A8XX_RB_CCU_CACHE_CNTL          0x088E5u       /* COLOR_OFFSET [13:0]>>12、COLOR_CACHE_SIZE [15:14]、DEPTH_OFFSET [29:16]>>12、DEPTH_CACHE_SIZE [31:30] */
@@ -1643,10 +1636,25 @@ A830_STATIC_ASSERT(PKX110_PANEL_FRAME_BYTES == 0xC3F000u && PKX110_SCANOUT_BUF(2
 #define A8XX_RB_A2D_DEST_BUFFER_INFO    0x08C17u       /* COLOR_FORMAT [7:0]、TILE_MODE [9:8]、COLOR_SWAP [11:10] */
 #define A8XX_RB_A2D_DEST_BUFFER_BASE    0x08C18u       /* reg64，64 字节对齐 */
 #define A8XX_RB_A2D_DEST_BUFFER_PITCH   0x08C1Au       /* 字节 >> 6；单行缓冲为 0 */
+#define A8XX_RB_A2D_DEST_FLAG_BUFFER_BASE 0x08C20u     /* reg64, then the pitch: a row's bytes >> 6 [10:0], all bytes >> 9 [28:11] */
 #define A8XX_RB_A2D_CLEAR_COLOR_DW0     0x08C2Cu       /* DW0..DW3 */
 #define A8XX_SP_A2D_OUTPUT_INFO         0x0A9BFu       /* HALF [0]、IFMT_TYPE [2:1]、COLOR_FORMAT [10:3]、SRGB [11]、MASK [15:12] */
+#define A8XX_TPL1_A2D_SRC_TEXTURE_INFO  0x0B2C0u       /* then WIDTH [14:0] HEIGHT [29:15], reg64 BASE, a row's bytes << 3 */
+#define A8XX_TPL1_A2D_SRC_FLAG_BASE     0x0B2CAu       /* reg64, then the pitch, as the destination's */
 #define A8XX_TPL1_A2D_BLT_CNTL          0x0B2D2u       /* RAW_COPY [0]、TYPE [31:29] */
 #define A8XX_FMT6_32_UINT               0x4Bu          /* a6xx_enums.xml */
+#define A8XX_FMT6_5_6_5_UNORM           0x0Eu
+#define A8XX_FMT6_8_8_8_8_UNORM         0x30u
+#define A8XX_FMT6_10_10_10_2_UNORM      0x36u          /* as a texture; as a destination: _DEST */
+#define A8XX_FMT6_10_10_10_2_UNORM_DEST 0x37u
+#define A8XX_FMT6_16_16_16_16_UNORM     0x60u
+#define A8XX_FMT6_16_16_16_16_FLOAT     0x62u
+#define A8XX_R2D_FLOAT16                3u
+#define A8XX_OUTPUT_IFMT_2D_FLOAT       0u
+#define A8XX_A2D_BUFFER_UBWC            (3u << 8 | 1u << 12)   /* TILE_MODE TILE6_3, FLAGS */
+#define A8XX_A2D_BUFFER_BGRA            (1u << 10)     /* COLOR_SWAP WXYZ: blue lowest, red above green */
+#define A8XX_A2D_SRC_LINEAR             (1u << 16 | 1u << 20 | 1u << 22)   /* FILTER; the other two Turnip always sets (r2d_src) */
+#define A8XX_A2D_BLT_CNTL_SOLID         (1u << 7)
 #define A8XX_R2D_INT32                  7u
 #define A8XX_OUTPUT_IFMT_2D_UINT        2u
 #define A8XX_TEX_2D                     1u

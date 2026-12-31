@@ -244,7 +244,7 @@ recipe 和构建输出里有密码等账户数据，留在自己的电脑上。
 | 文件 | 内容 |
 | --- | --- |
 | `erhai-prebuilt-boot.tar.zst` | Stage 0、板级 UEFI、UniXNU 启动菜单、`Ext4Dxe.efi` 和启动镜像要用的设备树 |
-| `erhai-prebuilt-userland.tar.zst` | 图形驱动、命令行工具、Wi‑Fi 服务和自动旋转等用户态组件（不含原厂固件） |
+| `erhai-prebuilt-userland.tar.zst` | 图形驱动、命令行工具、Wi‑Fi 服务、自动旋转和虚拟机工具等用户态组件（不含原厂固件） |
 | `erhai-prebuilt-kernel.tar.zst` | 自编的 XNU 内核和本项目各驱动未链接的目标文件 |
 | `erhai-prebuilt-host-tools.tar.zst` | 静态链接的 APFS 工具和 APFS 内核模块，供组装系统盘的辅助虚拟机使用 |
 | `prebuilt-manifest.json` | 版本、构建容器和每个组件的版本标识 |
@@ -746,7 +746,7 @@ python3 tools/install restore-android --serial SERIAL \
 
 SDK 只按锁文件里 `settings_sha256` 核对 `SDKSettings.json`，不核对整个 SDK。
 
-离线构建时，把其余锁定文件按 `filename` 放进输入目录；TurnipMetal 用的三个 LLVM 源码包按下载地址里的文件名放：`llvm-21.1.8.src.tar.xz`、`cmake-21.1.8.src.tar.xz` 和 `third-party-21.1.8.src.tar.xz`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`TurnipMetal` 和 `mesa`；`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。辅助虚拟机的三个 Ubuntu 包（`pins/image-tools.lock.toml` 的 `guest.debs`）和 APFS 工具源码（`apfsprogs-1bd1c1c2.tar.gz`、`linux-apfs-rw-03187127.tar.gz`）也可以按原名放进输入目录。
+离线构建时，把其余锁定文件按 `filename` 放进输入目录；TurnipMetal 用的三个 LLVM 源码包按下载地址里的文件名放：`llvm-21.1.8.src.tar.xz`、`cmake-21.1.8.src.tar.xz` 和 `third-party-21.1.8.src.tar.xz`。可选的 Git 缓存放在 `git/` 下，名称为 `builder`、`xnu`、`refer-libdispatch`、`refer-libplatform`、`refer-AvailabilityVersions`、`ArmCpu`、`ArmDTPlatform`、`TurnipMetal`、`mesa`、`krunkit`、`libkrun` 和 `edk2`；`git/uefi/` 是 UEFI 源码及按固件锁文件路径检出的子模块。辅助虚拟机的三个 Ubuntu 包（`pins/image-tools.lock.toml` 的 `guest.debs`）和 APFS 工具源码（`apfsprogs-1bd1c1c2.tar.gz`、`linux-apfs-rw-03187127.tar.gz`）也可以按原名放进输入目录。krunkit 和 libkrun 的 crate 由 Cargo 取到输出目录的 `krunkit/cargo/`；离线时从取过的输出目录拷这个目录过来。
 
 ### 在 Linux 上取得 Apple SDK
 
@@ -787,7 +787,7 @@ python3 tools/stock-inputs.py --ssh user@tablet --inputs /path/to/inputs
 | `volumes` | 系统盘和项目映像 |
 | `desktop` | 完整桌面：图形、工具、系统盘、内核集合和启动载荷 |
 | `graphics` | Metal 驱动 `graphics/TurnipMetal.bundle`、GPU 固件加载程序和探针 |
-| `utilities`、`wifi`、`rotate`、`torch`、`dp`、`camera` | 单独的用户态组件或驱动组，用于调试 |
+| `utilities`、`wifi`、`rotate`、`krunkit`、`torch`、`virt`、`dp`、`camera` | 单独的用户态组件或驱动组，用于调试 |
 | `prebuilt` | 预构建包，见[预构建包](#预构建包) |
 
 更换工具链、内核头文件或 recipe 时，用新的输出目录。
@@ -862,6 +862,8 @@ tools/build graphics --turnipmetal /path/to/TurnipMetal --inputs /path/to/inputs
 `--turnipmetal` 可以用于每个目标：内核的 GPU 扩展和显示驱动也从那里取源码。改好以后先在 TurnipMetal 提交，再改固定的提交。
 
 `graphics`、`utilities` 和 `rotate` 都在构建容器里用 `ld64` 和 `apple-libtapi` 链接 arm64e Mach-O，用 `rcodesign` 签名。`utilities` 里的 [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) 不在这里编译：取 `pins/erhaistatus.lock.toml` 钉住的发布包，用 `rcodesign` 加上辅助功能权限重签。
+
+`krunkit` 构建[虚拟机工具](../userland/virt/README.md)：取 `pins/krunkit.lock.toml` 钉住的源码和 Rust 工具链、两份 `Cargo.lock` 列出的 crate（首次共下载约 210 MB），打上 `userland/virt/patches/` 的补丁，在构建容器里离线编译 UEFI 固件、`libkrun` 和 `krunkit`。
 
 ### 内核源码
 
@@ -954,7 +956,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 `[display.panel]` 写明 DSI 链路数（`links`，1 或 2）和面板怎么收画面（`mode`）：`video` 面板由显示控制器不停扫描；`command` 面板自己存着上一帧，有新画面才发给它。命令模式的面板还要写明用来识别它的 DCS 寄存器（`identity`）、切到每一档刷新率的命令（`switch`），以及亮度的命令、范围和尼特数（`[display.panel.brightness]`）；这时亮度由显示驱动提供，不需要板自己的背光驱动。例子见 `drivers/soc/display/tests/command-panel/board.toml`。
 
-`[power.cell]` 给出充电监管用的电池参数，电压按单节算，`series` 是串联的节数。有电荷泵的板写 `[power.pump]`，充电曲线和 `BatteryLimit.h` 放在板自己驱动目录的 `charge` 里；没有电荷泵的板在 `[power.wired]` 里按充电器、电池电压和温区给出电池电流。例子见 `drivers/soc/power/tests/wired/board.toml`。
+`[power.cell]` 给出充电监管用的电池参数，电压按单节算，`series` 是串联的节数。有电荷泵的板写 `[power.pump]`，充电曲线和 `BatteryLimit.h` 放在板自己驱动目录的 `charge` 里；没有电荷泵的板在 `[power.wired]` 里按充电器、电池电压和温区给出电池电流。充电固件自己做 SUPERVOOC 快充的板再加 `[power.adsp_pump]`，写明什么时候可以开始。例子见 `drivers/soc/power/tests/wired/board.toml`。
 
 还没有 ESP 的设备，用不带 `--esp` 的 `tools/build boot`，内核集合跟在 UEFI 后面，不带系统盘；再用 `tools/boot-hook.py --no-android --ram` 在前面加上 Stage 0，得到只供 `fastboot boot` 用的镜像。这种镜像的 Stage 0 可以用 `tools/build stage0 --reboot-to-bootloader` 构建：它一开始就把 PMIC 的重启原因写成 bootloader，之后任何复位都停在 fastboot。装进 `boot_a` 的不要带这个选项。
 
@@ -970,7 +972,7 @@ if [ "$managed" = yes ]; then sudo nmcli device set "$ncm" managed yes; fi
 
 ## 检查
 
-`tools/pr-check` 是改动的唯一门槛：贡献者、CI 和发版运行同一条命令（见[贡献指南](../CONTRIBUTING.md#提交前自审)）。它运行的主机测试另需 `tests/host-tests.toml` 开头列出的工具（`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu`）；`pins/` 中锁定的输入由它自行取得。
+`tools/pr-check` 是改动的唯一门槛：贡献者、CI 和发版运行同一条命令（见[贡献指南](../CONTRIBUTING.md#提交前自审)）。它运行的主机测试另需 `tests/host-tests.toml` 开头列出的工具（`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user`）；`pins/` 中锁定的输入由它自行取得。
 
 `gpu-*` 和 `display` 测试要用固定的 TurnipMetal 提交。它自己的测试在它的仓库里运行（`tools/test`），见它的[测试文档](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/TESTING.md)。`TURNIPMETAL_DIR=/path/to/TurnipMetal` 让这里的测试改用本地检出。
 

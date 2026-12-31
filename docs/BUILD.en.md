@@ -244,7 +244,7 @@ The prebuilt archives are seven files, all attached to the Release:
 | File | Content |
 | --- | --- |
 | `erhai-prebuilt-boot.tar.zst` | Stage 0, the board UEFI, the UniXNU boot menu, `Ext4Dxe.efi` and the device tree for the boot image |
-| `erhai-prebuilt-userland.tar.zst` | The graphics driver, command-line tools, Wi‑Fi services, automatic rotation and other userland components (no stock firmware) |
+| `erhai-prebuilt-userland.tar.zst` | The graphics driver, command-line tools, Wi‑Fi services, automatic rotation, the virtual machine tool and other userland components (no stock firmware) |
 | `erhai-prebuilt-kernel.tar.zst` | The self-built XNU kernel and the unlinked object files of this project's drivers |
 | `erhai-prebuilt-host-tools.tar.zst` | Statically linked APFS tools and the APFS kernel module for the helper virtual machine that assembles the system disk |
 | `prebuilt-manifest.json` | The version, the build container and each component's version identifier |
@@ -746,7 +746,7 @@ Every other input goes into the directory given by `--inputs`; the build downloa
 
 For an SDK, only `SDKSettings.json` is checked, against `settings_sha256` in the lock file, not the whole SDK.
 
-For an offline build, put the other pinned files into the input directory under their `filename`; the three LLVM source archives TurnipMetal uses go there under the names in their download URLs: `llvm-21.1.8.src.tar.xz`, `cmake-21.1.8.src.tar.xz` and `third-party-21.1.8.src.tar.xz`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `TurnipMetal` and `mesa`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names.
+For an offline build, put the other pinned files into the input directory under their `filename`; the three LLVM source archives TurnipMetal uses go there under the names in their download URLs: `llvm-21.1.8.src.tar.xz`, `cmake-21.1.8.src.tar.xz` and `third-party-21.1.8.src.tar.xz`. Optional Git caches go under `git/`, named `builder`, `xnu`, `refer-libdispatch`, `refer-libplatform`, `refer-AvailabilityVersions`, `ArmCpu`, `ArmDTPlatform`, `TurnipMetal`, `mesa`, `krunkit`, `libkrun` and `edk2`; `git/uefi/` holds the UEFI source with its submodules checked out at the paths of the firmware lock file. The helper virtual machine's three Ubuntu packages (`guest.debs` in `pins/image-tools.lock.toml`) and the APFS tool sources (`apfsprogs-1bd1c1c2.tar.gz`, `linux-apfs-rw-03187127.tar.gz`) can also be placed in the input directory under their original names. The crates of krunkit and libkrun are Cargo's to fetch, into `krunkit/cargo/` of the output directory; offline, copy that directory from an output directory that has it.
 
 ### Apple SDKs on Linux
 
@@ -787,7 +787,7 @@ The tablet needs Python 3, `lsblk` and SSH access; compressed firmware is unpack
 | `volumes` | The system disk and the project image |
 | `desktop` | The complete desktop: graphics, tools, system disk, kernel collection and boot payload |
 | `graphics` | The Metal driver `graphics/TurnipMetal.bundle`, the GPU firmware loader and the probe |
-| `utilities`, `wifi`, `rotate`, `torch`, `dp`, `camera` | Single userland components or driver groups, for debugging |
+| `utilities`, `wifi`, `rotate`, `krunkit`, `torch`, `virt`, `dp`, `camera` | Single userland components or driver groups, for debugging |
 | `prebuilt` | The prebuilt archives; see [Prebuilt archives](#prebuilt-archives) |
 
 Use a new output directory after changing the toolchain, the kernel headers or the recipe.
@@ -862,6 +862,8 @@ tools/build graphics --turnipmetal /path/to/TurnipMetal --inputs /path/to/inputs
 `--turnipmetal` works with every target: the GPU's kernel extension and the display driver take sources from there as well. When it is right, commit it in TurnipMetal first, then change the pinned commit.
 
 `graphics`, `utilities` and `rotate` all link arm64e Mach-O in the build container with `ld64` and `apple-libtapi` and sign with `rcodesign`. [ErhaiStatus](https://github.com/yzddmr6/ErhaiStatus) in `utilities` is not compiled here: it is the release pinned in `pins/erhaistatus.lock.toml`, re-signed with `rcodesign` to add the Accessibility entitlement.
+
+`krunkit` builds the [virtual machine tool](../userland/virt/README.en.md): it takes the sources and the Rust toolchain that `pins/krunkit.lock.toml` pins and the crates the two `Cargo.lock` files list (about 210 MB to download the first time), applies the patches in `userland/virt/patches/`, and compiles the UEFI firmware, `libkrun` and `krunkit` offline in the build container.
 
 ### Kernel source
 
@@ -954,7 +956,7 @@ Hardware the board does not have is left out: its whole section in `board.toml` 
 
 `[display.panel]` gives the number of DSI links (`links`, 1 or 2) and how the panel takes its picture (`mode`): a `video` panel is scanned continuously, a `command` panel keeps the last frame and is sent a new one only when there is one. A command-mode panel also states the DCS registers that identify it (`identity`), the commands that switch it to each refresh rate (`switch`) and its brightness command, range and nits (`[display.panel.brightness]`); its brightness then comes from the display driver, without a backlight driver of the board. `drivers/soc/display/tests/command-panel/board.toml` is an example.
 
-`[power.cell]` gives the battery's numbers for the charge supervision, voltages per cell; `series` is the number of cells in series. A board with charge pumps has `[power.pump]`, and its charge curves and `BatteryLimit.h` are in `charge` of its drivers directory. A board without them gives the battery current by charger, battery voltage and temperature region in `[power.wired]`. `drivers/soc/power/tests/wired/board.toml` is an example.
+`[power.cell]` gives the battery's numbers for the charge supervision, voltages per cell; `series` is the number of cells in series. A board with charge pumps has `[power.pump]`, and its charge curves and `BatteryLimit.h` are in `charge` of its drivers directory. A board without them gives the battery current by charger, battery voltage and temperature region in `[power.wired]`. A board whose charger firmware runs SUPERVOOC itself adds `[power.adsp_pump]`, which says when it may start. `drivers/soc/power/tests/wired/board.toml` is an example.
 
 For a device without an ESP, use `tools/build boot` without `--esp`, which puts the kernel collection behind the UEFI, without a system disk, and then `tools/boot-hook.py --no-android --ram`, which puts Stage 0 in front. The image is for `fastboot boot` only. Its Stage 0 can be built with `tools/build stage0 --reboot-to-bootloader`: it first sets the PMIC's reboot reason to bootloader, so that every later reset stops in fastboot. Leave the option out for what goes into `boot_a`.
 
@@ -970,7 +972,7 @@ The `copyright` field of each driver's JSON description is mandatory and gives t
 
 ## Checks
 
-`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu`); the inputs pinned in `pins/` it fetches itself.
+`tools/pr-check` is the one gate for a change: contributors, CI and the release run the same command (see [Contributing](../CONTRIBUTING.en.md#self-review-before-opening-a-pull-request)). The host tests it runs need the tools named at the top of `tests/host-tests.toml` (`sudo apt install mtools llvm libssl-dev libfdt-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user`); the inputs pinned in `pins/` it fetches itself.
 
 The `gpu-*` and `display` tests use the pinned TurnipMetal commit. Its own tests run in its repository (`tools/test`), see its [Testing](https://github.com/yzddmr6/TurnipMetal/blob/main/docs/TESTING.en.md). `TURNIPMETAL_DIR=/path/to/TurnipMetal` makes the tests here use a local checkout.
 

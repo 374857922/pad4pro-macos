@@ -31,6 +31,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "BtHw.h"
+#include "Sm8750TlmmConfig.h"
 #include "GeniUart.h"
 #include "HciH4.h"
 #include "QcaCodec.h"
@@ -146,13 +147,7 @@ struct UartState {
 };
 
 // ------------------------------------------------------------------------------------------------------------ small helpers
-// The TLMM control word of a pin state: pull (-1 down, 0 none, 1 up), function, drive in mA (2..16), output enable (Sm8750Wifi's).
-inline uint32_t pinConfig(int pull, unsigned function, unsigned driveMa, bool output)
-{
-  const uint32_t pullBits = pull < 0 ? 1u : pull > 0 ? 3u : 0u;
-  const uint32_t drive = driveMa >= 2 && driveMa <= 16 ? driveMa / 2 - 1 : 0u;
-  return pullBits | (function & 0xfu) << 2 | (drive & 7u) << 6 | (output ? 1u << 9 : 0u);
-}
+using sm8750tlmm::pinConfig;
 inline bool hwUsable(const Hw &hw) { return hw.read && hw.write && hw.udelay && hw.msleep && hw.nowUs; }
 inline bool cancelled(const Hw &hw) { return hw.cancelled && hw.cancelled(hw.ctx); }
 inline void announce(const Hw &hw, int step, const char *what)
@@ -662,7 +657,7 @@ inline int uartUp(Bringup &b, const Hw &hw, const Options &o)
     on = true;
     for (unsigned i = 0; i < kBranchCount; ++i) {
       u.cbcr[i] = hw.read(hw.ctx, kWinGcc, kBranches[i].cbcr);
-      on = on && branchRuns(kBranches[i], u.cbcr[i], u.voteAfter, true);
+      on = on && branchRuns(kBranches[i], u.cbcr[i], u.voteAfter);
     }
     if (on) break;
     hw.udelay(hw.ctx, 10);
@@ -889,7 +884,7 @@ inline int uartResume(Bringup &b, const Hw &hw, const Options &o)
   for (u.branchPolls = 0; u.branchPolls < 200; ++u.branchPolls) {
     on = true;
     for (unsigned i = 0; i < kBranchCount; ++i)
-      on = on && branchRuns(kBranches[i], u.cbcr[i] = hw.read(hw.ctx, kWinGcc, kBranches[i].cbcr), u.voteAfter, true);
+      on = on && branchRuns(kBranches[i], u.cbcr[i] = hw.read(hw.ctx, kWinGcc, kBranches[i].cbcr), u.voteAfter);
     if (on) break;
     hw.udelay(hw.ctx, 10);  // Linux drivers/clk/qcom/clk-branch.c clk_branch_wait(): 200 x 10 us
   }

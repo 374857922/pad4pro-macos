@@ -108,6 +108,17 @@ const char *change(Io &io, unsigned ctl, const Mode &from, const Mode &to)
   return why;
 }
 
+// A panel that is scanned out goes from `mode` to the one asked for by change(from, to). One that fails is asked for no more, so that
+// `asked` is what macOS may be told: the mode the panel runs in, or takes as it wakes.
+template <class Change>
+const char *take(unsigned &mode, unsigned &asked, Change change)
+{
+  const char *why = asked == mode ? nullptr : change(kModes[mode], kModes[asked]);
+  if (why) asked = mode;
+  else mode = asked;
+  return why;
+}
+
 // The engines' adaptive refresh (Qualcomm sde_hw_intf_avr_setup(), continuous): from here on a 1 in INTF_AVR_CONTROL stretches the
 // front porch up to kStillHz's frame, and a 0 in it starts the next frame at once. False: a 1 would stop the scanout.
 template <class Io>

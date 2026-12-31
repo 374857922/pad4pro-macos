@@ -38,8 +38,6 @@ struct UfsSlotPool {
   uint32_t poolMask = 1;
   uint32_t freeMask = 1;
   uint32_t busy = 0;
-  uint32_t peak = 0;
-  uint64_t waits = 0;
 
   void init (unsigned slotCount)
   {
@@ -48,8 +46,6 @@ struct UfsSlotPool {
     poolMask = count > 1 ? ((1U << (count - 1)) - 1U) : 1U;
     freeMask = poolMask;
     busy = 0;
-    peak = 0;
-    waits = 0;
   }
 
   unsigned poolCount () const { return count > 1 ? count - 1 : 1; }
@@ -62,7 +58,7 @@ struct UfsSlotPool {
     if (held || !freeMask) return -1;
     const unsigned idx = static_cast<unsigned> (__builtin_ctz (freeMask));
     freeMask &= ~(1U << idx);
-    if (++busy > peak) peak = busy;
+    ++busy;
     return static_cast<int> (idx);
   }
 
@@ -76,7 +72,6 @@ struct UfsSlotPool {
       outSlots[i] = idx;
     }
     busy += wanted;
-    if (busy > peak) peak = busy;
     return true;
   }
 
@@ -131,7 +126,6 @@ struct UfsAsyncCompletion {
   uint32_t ocs = 15;
   int status = kUfsAsyncIoError;
   bool live = false;
-  uint64_t reapTick = 0;
   UfsAsyncCallback callback = nullptr;
   void *ctx = nullptr;
 };
@@ -169,7 +163,6 @@ class UfsAsyncEngine {
     unsigned requeues = 0;
     uint32_t entry = 0;
     uint32_t bit = 0;
-    uint64_t submitTick = 0;
     uint64_t deadline = 0;
     uint64_t timeoutTicks = 0;
     UfsAsyncCallback callback = nullptr;
@@ -203,6 +196,7 @@ class UfsAsyncEngine {
   uint64_t armedDeadline = 0;
   bool down = false;         // a recovery failed: the transport is down
   bool recovering = false;   // a recovery runs: the interrupt is masked, new commands are held
+  bool resetDue = false;     // and nobody has taken its reset yet
   bool autoHibern8 = false;  // AHIT != 0: monitor unexpected IS.UHES / IS.UHXS
   bool manualHibern8 = false; // manual DME_HIBERNATE_ENTER/EXIT UIC command in progress
   int8_t entryToSlot[32];
@@ -234,7 +228,7 @@ class UfsAsyncEngine {
   }
 
   // The slots of `done` (doorbell bits the controller cleared) complete: direct waiters into d, callbacks onto the ready ring.
-  unsigned reapLocked (uint32_t done, uint64_t reapTick, Deliveries &d, unsigned *cbCount)
+  unsigned reapLocked (uint32_t done, Deliveries &d, unsigned *cbCount)
   {
     unsigned reaped = 0;
     __atomic_store_n (&outstanding, outstanding & ~done, __ATOMIC_RELEASE);
@@ -252,11 +246,10 @@ class UfsAsyncEngine {
         ocs = port.readOcs (static_cast<unsigned> (s));
       }
       const int status = ocs == 0 ? kUfsAsyncOk : kUfsAsyncIoError;
-      if (reapTick > st.submitTick) __atomic_fetch_add (&devTicks, reapTick - st.submitTick, __ATOMIC_RELAXED);
       if (st.directWait) {
         d.wakes[d.wakeCount++] = { static_cast<unsigned> (s), status, ocs, false };
       } else {
-        pushReadyLocked ({ static_cast<unsigned> (s), ocs, status, false, reapTick, st.callback, st.ctx });
+        pushReadyLocked ({ static_cast<unsigned> (s), ocs, status, false, st.callback, st.ctx });
         ++*cbCount;
       }
       __atomic_fetch_add (&completions, 1ULL, __ATOMIC_RELAXED);
@@ -267,13 +260,14 @@ class UfsAsyncEngine {
 
   // A recovery starts (`cause`: kUfsAsyncFatal or kUfsAsyncTimeout): the interrupt masked, the commands the controller finished
   // completed, every other one taken back.
-  void beginRecoveryLocked (int cause, uint64_t reapTick, Deliveries &d, unsigned *cbCount)
+  void beginRecoveryLocked (int cause, Deliveries &d, unsigned *cbCount)
   {
     queue.maskInterrupts ();
+    resetDue = true;
     recovering = true;
     ++recoveries;
     if (cause == kUfsAsyncTimeout) ++timeouts; else ++fatalCount;
-    reapLocked (queue.completedMask (outstanding), reapTick, d, cbCount);
+    reapLocked (queue.completedMask (outstanding), d, cbCount);
     for (unsigned s = 0; s < maxSlots; ++s) {
       if (!slots[s].active || slots[s].held) continue;
       slots[s].held = true;
@@ -302,7 +296,7 @@ class UfsAsyncEngine {
     slots[s].active = false;
     slots[s].held = false;
     if (st.directWait) d.wakes[d.wakeCount++] = { s, status, kUfsOcsInvalid, live };
-    else calls.items[calls.count++] = { s, kUfsOcsInvalid, status, live, 0, st.callback, st.ctx };
+    else calls.items[calls.count++] = { s, kUfsOcsInvalid, status, live, st.callback, st.ctx };
   }
 
   bool submitInternal (unsigned slot, uint32_t entry, uint64_t deadline, bool directWait,
@@ -321,7 +315,6 @@ class UfsAsyncEngine {
     slots[slot].directWait = directWait;
     slots[slot].entry = entry;
     slots[slot].bit = bit;
-    slots[slot].submitTick = nowTick;
     slots[slot].deadline = deadline;
     slots[slot].timeoutTicks = deadline > nowTick ? deadline - nowTick : 1;
     slots[slot].callback = cb;
@@ -368,9 +361,6 @@ public:
   uint64_t recovered = 0;       // ... that brought the controller back
   uint64_t requeued = 0;        // commands rung again after one
   uint64_t heldSubmits = 0;     // commands submitted while one ran
-  uint64_t devTicks = 0;
-  uint64_t irq2cbTicks = 0;
-  uint64_t irq2cbCount = 0;
 
   UfsAsyncEngine (Queue &q, Port &p) : queue (q), port (p) { reset (kUfsMaxSlots); }
 
@@ -388,7 +378,6 @@ public:
     for (unsigned i = 0; i < 32; ++i) entryToSlot[i] = -1;
     for (unsigned s = 0; s < kUfsMaxSlots; ++s) slots[s] = {};
     irqCount = completions = timeouts = fatalCount = recoveries = recovered = requeued = heldSubmits = 0;
-    devTicks = irq2cbTicks = irq2cbCount = 0;
   }
 
   bool isDown () const { return __atomic_load_n (&down, __ATOMIC_ACQUIRE); }
@@ -464,7 +453,6 @@ public:
     Deliveries d;
 
     port.lockIrq ();
-    const uint64_t reapTick = port.now ();
     ++irqCount;
     if (down || recovering) {
       queue.maskInterrupts ();
@@ -476,13 +464,13 @@ public:
       if (!is) break;
       if ((is & kUfsIrqFatal) || ufsAsyncAutoHibern8Error (is, autoHibern8, manualHibern8)) {
         // The fatal IS bits stay set as the handler's evidence; IE masked deasserts the level line.
-        beginRecoveryLocked (kUfsAsyncFatal, reapTick, d, &cbCount);
+        beginRecoveryLocked (kUfsAsyncFatal, d, &cbCount);
         started = true;
         break;
       }
       if (is & kUfsIrqUtrcs) {
         queue.ackTransferCompletion ();
-        reaped += reapLocked (queue.completedMask (outstanding), reapTick, d, &cbCount);
+        reaped += reapLocked (queue.completedMask (outstanding), d, &cbCount);
       }
     }
     port.unlockIrq ();
@@ -506,11 +494,6 @@ public:
       UfsAsyncCompletion item = ready[readyHead];
       readyHead = (readyHead + 1U) % kReadyCap;
       port.unlockIrq ();
-      const uint64_t nowTick = port.now ();
-      if (item.reapTick && nowTick > item.reapTick) {
-        __atomic_fetch_add (&irq2cbTicks, nowTick - item.reapTick, __ATOMIC_RELAXED);
-        __atomic_fetch_add (&irq2cbCount, 1ULL, __ATOMIC_RELAXED);
-      }
       if (item.callback) item.callback (item.ctx, item.status, item.ocs, item.live);
       ++delivered;
     }
@@ -553,7 +536,7 @@ public:
     if (anyExpired) {
       // Reap commands the controller already completed before declaring a timeout recovery.
       const uint32_t done = queue.completedMask (outstanding);
-      if (done) reapLocked (done, now, d, &cbCount);
+      if (done) reapLocked (done, d, &cbCount);
       const uint64_t next = nextEarliestLocked ();
       anyExpired = next != 0 && now >= next;
     }
@@ -566,7 +549,7 @@ public:
       if (cbCount || d.wakeCount) deliver (d, cbCount);
       return d.wakeCount + cbCount;
     }
-    beginRecoveryLocked (kUfsAsyncTimeout, now, d, &cbCount);
+    beginRecoveryLocked (kUfsAsyncTimeout, d, &cbCount);
     port.unlockIrq ();
     port.cancelTimeout ();
     port.unlockTimeout ();
@@ -576,8 +559,8 @@ public:
   }
 
   // A recovery for a reason found outside the interrupt (a register state before a command, a wake whose link did not come back).
-  // true: this call started it and the caller runs the error handler itself (then finishRecovery); false: one already runs (the
-  // caller waits for it) or the transport is down.
+  // true: this call started it and the caller runs the error handler itself; false: one already runs (the error handler waits for
+  // its reset) or the transport is down.
   bool startRecovery ()
   {
     Deliveries d;
@@ -587,7 +570,7 @@ public:
       port.unlockIrq ();
       return false;
     }
-    beginRecoveryLocked (kUfsAsyncFatal, port.now (), d, &cbCount);
+    beginRecoveryLocked (kUfsAsyncFatal, d, &cbCount);
     port.unlockIrq ();
     port.lockTimeout ();
     port.cancelTimeout ();
@@ -595,6 +578,10 @@ public:
     deliver (d, cbCount);
     return true;
   }
+
+  // Under the error handler's lock. true once per recovery: the caller resets the controller and ends with finishRecovery. false: another
+  // thread has done both, or is about to do the second.
+  bool takeReset () { return __atomic_exchange_n (&resetDue, false, __ATOMIC_ACQ_REL); }
 
   // The error handler's end. ok: the controller is back; every held command is rung again with a fresh deadline (a taken-back one
   // after prepareRequeue, and failed instead once it has been requeued kUfsRequeueMax times). !ok: every held command fails and the
@@ -636,7 +623,6 @@ public:
     for (unsigned s = 0; s < maxSlots; ++s) {
       if (!slots[s].active || !slots[s].held) continue;
       slots[s].held = false;
-      slots[s].submitTick = nowTick;
       slots[s].deadline = nowTick + slots[s].timeoutTicks;
       entryToSlot[slots[s].entry] = static_cast<int8_t> (s);
       __atomic_store_n (&outstanding, outstanding | slots[s].bit, __ATOMIC_RELEASE);

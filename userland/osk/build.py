@@ -37,12 +37,12 @@ def build(work):
 
     def sign(target, entitlements, *options):
         rights = work / f'{target.name}.entitlements.plist'
-        rights.write_bytes(plistlib.dumps(dict.fromkeys(entitlements, True)))
+        rights.write_bytes(plistlib.dumps(entitlements))
         subprocess.run([signer, 'sign', '--config-file', '/dev/null', *options, '--entitlements-xml-file', rights, target], check=True)
 
     agent = root / 'usr/local/libexec/erhai-osk'
     link('erhai-osk', agent)
-    sign(agent, ['com.apple.private.accessibility.visuals'], '--binary-identifier', 'org.erhai.osk')
+    sign(agent, {'com.apple.private.accessibility.visuals': True}, '--binary-identifier', 'org.erhai.osk')
     agents = root / 'Library/LaunchAgents'
     agents.mkdir(parents=True, exist_ok=True)
     for launch in source.glob('*.plist'):
@@ -51,7 +51,7 @@ def build(work):
 
     app = root / APP
     shutil.rmtree(app, ignore_errors=True)
-    link('TouchKeyboard', app / 'Contents/MacOS' / NAME, 'AppKit', 'InputMethodKit', 'QuartzCore', 'SkyLight')
+    link('TouchKeyboard', app / 'Contents/MacOS' / NAME, 'AppKit', 'ApplicationServices', 'InputMethodKit', 'QuartzCore', 'SkyLight')
     info = dict(CFBundleDevelopmentRegion='en', CFBundleDisplayName=TITLE['en'], CFBundleExecutable=NAME, CFBundleIdentifier=IDENTIFIER,
                 CFBundleName=TITLE['en'], CFBundlePackageType='APPL', LSMinimumSystemVersion='14.0', LSUIElement=True,
                 InputMethodType='palette', ComponentInvisibleInSystemUI=True, InputMethodConnectionName=f'{IDENTIFIER}_Connection',
@@ -62,7 +62,9 @@ def build(work):
         strings = app / f'Contents/Resources/{language}.lproj/InfoPlist.strings'
         strings.parent.mkdir(parents=True)
         strings.write_bytes(plistlib.dumps({'CFBundleDisplayName': title, 'CFBundleName': title}))
-    sign(app, ['com.apple.developer.hid.virtual.device', 'com.apple.private.SkyLight.accessibility.ui'])
+    # Accessibility tells it where the text with the focus is.
+    sign(app, {'com.apple.developer.hid.virtual.device': True, 'com.apple.private.SkyLight.accessibility.ui': True,
+               'com.apple.private.tcc.allow': ['kTCCServiceAccessibility']})
 
 
 if __name__ == '__main__':

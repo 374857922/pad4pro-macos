@@ -220,17 +220,16 @@ struct Pair {
     bootState(dpu, 3);
     Survey s;
     survey(s, [&](uint64_t pa) { return dpu.rd(pa); });
-    const SmmuSurvey m = surveySmmu(2, [&](uint32_t off) { return smmu.rd(off); });
+    const SmmuSurvey m = surveySmmu([&](uint32_t off) { return smmu.rd(off); });
     panel.pages = list.data();
     out.pages = list1.data();
     panel.cfg.level = 4;
-    out.cfg.summaryS = panel.cfg.summaryS = 0;
     ext.onVsyncIrq = [this] {
       if (!out.vblank.onVsyncIrq()) return false;
       out.irqEnable(out.intrEn &= ~ExternalOutput::kVsync);
       return true;
     };
-    if (ready) CHECK(panel.ladder(s, m, false) && panel.state == State::ready);
+    if (ready) CHECK(panel.ladder(s, m) && panel.state == State::ready);
     if (ready && external) {
       tables.pa = 0x8c3000000ull;
       tables.alloc(size_t(sm::kExternalTablePages) * 512);
@@ -338,8 +337,9 @@ static void testMode(const Sm8750DpuTiming &t, unsigned mixers)
   CHECK(p.out.request(q) == kSm8750DpuFlipSize && p.shows(b, stride));
   // Compressed, then plain rows again.
   FakeSurface tiles(0x930000000ull, 0x40000 + uint64_t((stride + 255) & ~255u) * ((t.height + 15) & ~15u));
-  const auto compressed = [&] {
+  const auto compressed = [&](uint32_t format = code("BGRA")) {
     q = outReq(&tiles, t, (stride + 255) & ~255u);
+    q.format = format;
     q.flagsBytes = 0x40000;
     q.flagsRowBytes = ((t.width + 15) / 16 + 63) & ~63u;
     CHECK(p.out.request(q) == kSm8750DpuFlipShown);
@@ -354,9 +354,22 @@ static void testMode(const Sm8750DpuTiming &t, unsigned mixers)
   q = outReq(&a, t, stride);
   CHECK(p.out.request(q) == kSm8750DpuFlipShown && p.shows(a, stride));
   CHECK(p.out.st.underruns == 0 && p.out.smmuFaults() == 0 && p.out.st.latchTimeouts == 0);
+  // Ten bits, in the usual range and the extended one.
+  const auto pipes = [&](uint32_t format, bool extended) {
+    const uint32_t *pipe = output::kPipe;
+    return p.dpu.rd(kMdp + kPipes[pipe[0]].base + sm8750dpu::kSrcFormat) == format &&
+           (mixers == 2 ? shades(p.dpu, {pipe[0], pipe[1]}, extended) : shades(p.dpu, {pipe[0]}, extended));
+  };
+  const auto ten = [&](uint32_t format) {
+    q = outReq(&a, t, stride);
+    q.format = format;
+    return p.out.request(q) == kSm8750DpuFlipShown && p.shows(a, stride);
+  };
+  CHECK(ten(code("l10r")) && pipes(0x000276ff, false) && ten(code("w30r")) && pipes(0x000276ff, true) && ten(code("BGRA")) && pipes(0x000236ff, false));
+  compressed(code("w30r"));
+  CHECK(pipes(0x800276ff, true));
 
-  compressed();
-  CHECK(p.out.stop() && p.out.start(t, kExternalMixer) && p.black());
+  CHECK(p.out.stop() && p.out.start(t, kExternalMixer) && p.black() && pipes(output::kFormat | output::kSolidFill, false));
   compressed();   // the path is new: nothing of it is taken for granted
 
   // Unplugged with a picture on it: nothing is fetched from a window that is gone.

@@ -15,7 +15,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -451,11 +450,11 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         header.write_text('2\n')
         self.assertTrue(all(new != old for new, old in zip(versions(), before)))
 
-    def test_desktop_recipe_changes_invalidate_utilities_and_rotate(self):
+    def test_desktop_recipe_changes_invalidate_userland(self):
         repo = cloned_repo(self.root, ['tools'])
         versions = {
             name: runpy.run_path(str(repo / f'tools/build-support/{name}.py'))['version']
-            for name in ('utilities', 'rotate')
+            for name in ('utilities', 'rotate', 'krunkit')
         }
         before = {name: version() for name, version in versions.items()}
         for name in versions:
@@ -507,7 +506,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             self.assertEqual(s[k], base[k], f'{k} unexpectedly changed on [display.panel] active edit')
 
         # 4. Changing [camera] affects camera, not graphics/torch/dp.
-        board_path.write_text(original.replace('rear_link_hz = 600000000', 'rear_link_hz = 500000000'))
+        board_path.write_text(original.replace('mclk_gpio = 90', 'mclk_gpio = 91'))
         s = snap()
         self.assertNotEqual(s['camera'], base['camera'])
         for k in ('graphics', 'torch', 'dp', 'thermal'):
@@ -534,9 +533,21 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
         board_path.write_text(original)
         base_digests = recipe_digests()
-        modes = plistlib.loads((self.root / 'display-override.plist').read_bytes())['scale-resolutions']
+        override = plistlib.loads((self.root / 'display-override.plist').read_bytes())
+        modes = override['scale-resolutions']
         self.assertEqual([struct.unpack('>II', m) for m in modes],
                          [(3816, 2700), (3392, 2400), (2968, 2100), (2544, 1800), (2120, 1500)])
+        self.assertEqual((override['DisplayRedPointX'], override['DisplayRedPointY']), (0.680, 0.320))
+        self.assertEqual((override['DisplayGreenPointX'], override['DisplayGreenPointY']), (0.265, 0.690))
+        self.assertEqual((override['DisplayBluePointX'], override['DisplayBluePointY']), (0.150, 0.060))
+        self.assertEqual((override['DisplayWhitePointX'], override['DisplayWhitePointY']), (0.3127, 0.3290))
+        board_path.write_text(original.replace('red = [0.680, 0.320]', 'red = [0.679, 0.320]'))
+        s = snap()
+        digests = recipe_digests()
+        self.assertEqual(plistlib.loads((self.root / 'display-override.plist').read_bytes())['DisplayRedPointX'], 0.679)
+        self.assertNotEqual(s['display'], base['display'])
+        self.assertNotEqual(digests['Project'], base_digests['Project'])
+        self.assertEqual(digests['Data'], base_digests['Data'])
         board_path.write_text(original.replace('[1908, 1350], ', ''))
         s = snap()
         digests = recipe_digests()
@@ -875,6 +886,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
             'userland/abi-probe/erhai-abi-probe.c',
             'userland/video-service/build.py',
             'drivers/soc/camera/Sm8750CameraABI.h',
+            'drivers/board/erhai/camera/CameraOptics.h',
             'drivers/soc/video/vt/Sm8750VideoCaps.h',
             'drivers/soc/video/vt/Sm8750VideoVTContract.h',
         ):
@@ -899,6 +911,26 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         source = repo / 'drivers/soc/sensors/Sm8750Rotate/daemon/sm8750-rotated.m'
         source.write_text(source.read_text() + '\n')
         self.assertNotEqual(rot['version'](), r0)
+
+        # krunkit tracks the library and the patches libkrun and its firmware are built with.
+        krunkit = runpy.run_path(str(repo / 'tools/build-support/krunkit.py'))['version']
+        for source in (repo / 'userland/virt/gunyah/src/lib.rs', *sorted((repo / 'userland/virt/patches').glob('*/*.patch'))):
+            before = krunkit()
+            source.write_text(source.read_text() + '\n')
+            self.assertNotEqual(krunkit(), before, source.name)
+
+    def test_a_program_names_only_moved_files_that_keep_a_link(self):
+        relocate = runpy.run_path(str(REPO / 'tools/build-support/desktop.py'))['relocate']
+        program = self.root / 'program'
+        for named, link in (('usr/local/lib/library.dylib', True), ('usr/local/libexec/helper', False)):
+            program.write_bytes(b'\xcf\xfa\xed\xfe/' + named.encode())
+            files = [dict(source=str(program), path=path, volume='Project', mode=0o755) for path in ('usr/local/bin/program', named)]
+            with self.subTest(named):
+                if link:
+                    relocate(files, self.root / 'work')
+                    self.assertEqual([f['path'] for f in files if f['volume'] == 'Data'], ['usr/local/bin/program', named])
+                else:
+                    self.assertRaisesRegex(ValueError, 'change its source', relocate, files, self.root / 'work')
 
     def test_wifi_firmware_of_each_model(self):
         wifi = runpy.run_path(str(REPO / 'tools/build-support/wifi.py'))
@@ -1112,9 +1144,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
 
         # LaunchAgent plist is staged into the Project volume and invalidates project_cache_key.
         fake_out = self.root / 'desk-out'
-        for sub in ('wifi/install', 'rotate/install', 'utilities/install', 'graphics/TurnipMetal.bundle'):
+        for sub in ('wifi/install', 'rotate/install', 'krunkit/install', 'utilities/install', 'graphics/TurnipMetal.bundle'):
             (fake_out / sub).mkdir(parents=True)
-        for mod_name, sub in (('wifi.py', 'wifi/install'), ('rotate.py', 'rotate/install')):
+        for mod_name, sub in (('wifi.py', 'wifi/install'), ('rotate.py', 'rotate/install'), ('krunkit.py', 'krunkit/install')):
             for entry_path, _ in runpy.run_path(str(repo / 'tools/build-support' / mod_name))['install_entries'](fake_out / sub):
                 entry_path.parent.mkdir(parents=True, exist_ok=True)
                 entry_path.write_bytes(b'stub')
@@ -1132,6 +1164,9 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         self.assertNotIn('opt/erhai/libexec/erhai-offline-services', staged)
         self.assertNotIn('erhai-offline-services', prof0.read_text())
         self.assertNotIn('com.apple.security.cryptexd', prof0.read_text())
+        self.assertEqual({path: f['mode'] for path, f in staged.items() if 'krun' in path.lower() and f['volume'] == 'Project'},
+                         {'opt/erhai/bin/krunkit': 0o755, 'opt/erhai/lib/libkrun.1.dylib': 0o755,
+                          'opt/erhai/share/krunkit/KRUN_EFI.silent.fd': 0o644})
         pk0 = vol_mod['project_cache_key'](desk_mod['_recipe_volume_digests'](prof0)['Project'], tools_lock)
         plist.write_text(orig_plist + '<!-- changed -->\n')
         with patch.dict(os.environ, {'PROJECT_REVISION': '000000000000'}):
@@ -1226,7 +1261,7 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         bsd_c_patch.write_text(orig_bsd_c)
 
         # Conversely, changing a kernel patch that touches a .h / osfmk / iokit header invalidates display_abi_version() and drivers.
-        hdr_patch = repo / 'kernel/patches/xnu-12377.121.6/local/arm64-align-LLCC-ISLAND1-views-with-llcc-qcom.patch'
+        hdr_patch = repo / 'kernel/patches/xnu-12377.121.6/local/arm64-activate-the-system-cache-and-say-what-keeps-the-SoC-a.patch'
         orig_hdr = hdr_patch.read_text()
         hdr_patch.write_text(orig_hdr + '\n')
         self.assertNotEqual(build_mod['display_abi_version'](), base_display_abi)

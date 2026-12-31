@@ -229,12 +229,15 @@ public:
         return ret;
     }
 
-    // sc8547a_suspend for both chips: stop the session, the pumps and the PHY. Nonzero leaves the pumps running.
+    // sc8547a_suspend for both chips: stop the session, the pumps and the PHY. Nonzero leaves the pumps running until
+    // *retryAt, when their watchdog has stopped them; call again then.
     // A session still wanted after the wake opens again, as battmgr's next poll would.
-    int suspend() {
+    int suspend(uint64_t *retryAt) {
         now_ = hw_.nowMs(hw_.ctx);
+        *retryAt = now_ + kSuspendRetryMs;
         if (started_) {
             const int ret = close();
+            if (stopping_ && offAt_ > *retryAt) *retryAt = offAt_;
             if (ret) return ret;
         }
         wanted_ = opening_ = false;
@@ -294,6 +297,7 @@ private:
     // stock oplus_chg_pps.c, and the erhai_pps.c parameters.
     static constexpr uint8_t kPpsWatchdog = 0x14;      // REG09: 2:1, watchdog 5 s (L168)
     static constexpr uint64_t kPpsWatchdogMs = 5000;
+    static constexpr uint64_t kSuspendRetryMs = 1100;   // over the SUPERVOOC watchdog, 1 s; PPS has offAt_
     // VBUS_OVP is 6 V + 50 mV a step (0x50 is the 10 V of init_device). The PPS profile writes the vendor's 0x71,
     // 11.65 V (oplus_hal_sc8547a.c sc8547a_cp_enable): a PPS source may be 5 % above a 10.5 V request. A SUPERVOOC
     // arm and a reset write 10 V again.

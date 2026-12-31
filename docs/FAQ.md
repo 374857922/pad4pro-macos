@@ -128,6 +128,8 @@ fastboot reboot
 - 系统在线更新；
 - FileVault 磁盘加密；
 - x86 应用；
+- 第三方内核扩展，例如 Tuxera NTFS、部分虚拟网卡和安全软件：它们要在 Mac 的恢复模式里降低安全级别才能装，这台平板的启动方式没有这一步。请改用不装内核扩展的方案；
+- 用 Apple 虚拟化接口（Hypervisor、Virtualization）的应用，例如 MuMu 等安卓模拟器和 Parallels Desktop；
 - App Store 里为 iPhone 和 iPad 设计的应用，原因见[上文](#能用-app-store-和-icloud-吗)。
 
 已知限制：
@@ -149,7 +151,7 @@ fastboot reboot
 sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true
 ```
 
-“接力”、通用剪贴板和 iMessage 仍然不能用：它们只认账户设备列表里的设备，本机的设置改变不了。
+“接力”、通用剪贴板和 iMessage 仍然不能用：它们只认账户设备列表里的设备，本机的设置改变不了。登录账户后打开“家庭”，只有背景，看不到家庭和配件：它同样要把平板登记进这份列表。
 
 ## 能用 GPU 跑 PyTorch 和大模型吗
 
@@ -214,7 +216,7 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 
 ## 没有键盘怎么打字、怎么截图
 
-手指点进文本框，屏幕键盘就升起；锁屏和登录页上它一直在屏幕顶部。用鼠标点文本框不会升起，菜单栏的键盘图标随时可以打开或收起它。横屏时长按右下角的收起键，键盘分成左右两半，再长按一次合回整条。
+手指点进文本框，屏幕键盘就升起；应用自己把光标放进文本框，或打字时取下键盘，它都不出来，点一下那个文本框就好；在 Chrome 一类应用里要点光标所在的那一行。锁屏和登录页上它一直在屏幕顶部，接着或连着键盘时先收起，手指点一下屏幕就升起。用鼠标点文本框不会升起，菜单栏的键盘图标随时可以打开或收起它。横屏时长按右下角的收起键，键盘分成左右两半，再长按一次合回整条。
 
 同时短按电源键和旁边的音量键，截取全屏，等于按 ⇧⌘3。
 
@@ -250,8 +252,8 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 - **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。
 - **应用崩溃**：崩溃报告在 `/Library/Logs/DiagnosticReports` 和 `~/Library/Logs/DiagnosticReports`。
 - **内核日志**：`sudo dmesg > ~/Desktop/kernel-log.txt`。
-- **平板自己重启了**：重启后尽快运行 `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` 和 `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt`，附上这两个文件：前者写明上一次是怎么结束的（正常重启、内核 panic、启动守卫的复位），以及电源芯片记下的最近三次复位（软件或看门狗、供电电压下降、过温、电源故障、长按按键），后者是重启前的内核日志。
-- **充电慢或充不进**：拔下充电器后、重启之前，运行 `ioreg -r -c ErhaiPower -d 1 | grep LastCharge > ~/Desktop/last-charge.txt`，附上这个文件，写明充电器的型号。它记着最近一次充电走的通路、最高功率、时长和充电器报告的档位。
+- **平板自己重启或关机了**：再开机后尽快运行 `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` 和 `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt`，附上这两个文件：前者写明上一次是怎么结束的（正常重启、内核 panic、启动守卫的复位），以及电源芯片记下的最近三次复位（软件或看门狗、供电电压下降、过流、过温、电源故障、长按按键）、关机后由什么开机（电源键、充电器、定时），以及这份记录是否从头开始（可能是电池断开或耗尽过），后者是重启前的内核日志。
+- **充电慢或充不进**：拔下充电器后、重启之前，运行 `ioreg -r -c ErhaiPower -d 1 | grep LastCharge > ~/Desktop/last-charge.txt`，附上这个文件，写明充电器的型号。它记着最近一次充电走的通路、最高功率、时长和充电器报告的档位。接着扩展坞充电中途停下时，再附上 `sudo dmesg | grep "ErhaiPower: port" > ~/Desktop/port.txt`：供电方向每次改变时，它记下改变之前发生了什么。
 - **桌面突然退回登录界面**：这是窗口服务器退出，不是重启。0.14.1 及更早版本的图形驱动会引起它，先更新到 0.15.0 或更新的版本。更新后仍然出现的，附上 `/Library/Logs/DiagnosticReports` 里时间对得上的 `WindowServer` 报告和这时段的系统日志。
 - **安装或升级出错**：附上出错屏的“停在”和原因，以及 ESP 上的 `EFI/erhai-installer/install.log`（取法见[提 Issue](INSTALL.md#提-issue)）；电脑路线附上 `tools/install` 在终端里的完整输出。不要附上备份文件。
 

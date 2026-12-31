@@ -66,7 +66,7 @@ MARKER = 'scratch.json'   # in the scratch filesystem: the geometry and macOS bu
 # Each read reports progress: at 25 KB/s (#428) 256 KiB takes about 10 s, setup_server's rate window.
 READ = 256 << 10
 CONNECTIONS, PIECE = 8, 4 * MIB   # of a release's file: in some networks each connection to GitHub is slow, and only that (#681)
-PREBUILT_BYTES = 14 * MIB   # v0.17.0's four archives: 14.6 MB. The environment has their digests, not their sizes
+PREBUILT_BYTES = 18 * MIB   # v1.1.0's four archives and krunkit: 18.6 MB. The environment has their digests, not their sizes
 BLKZEROOUT = 0x127f
 PUNCH_HOLE = 0x01 | 0x02   # FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
 
@@ -494,7 +494,7 @@ def base_collection(kernelcache, output):
                    check=True, stdout=subprocess.DEVNULL)
 
 
-def boot_files(build, output, anchor, inventory, seed, trust, project, layout, destination, product=None):
+def boot_files(build, output, anchor, inventory, seed, trust, project, layout, destination, product):
     """BOOT.BIN and the boot_a image of the ESP route (tools/build pack_boot --esp, the parts from the prebuilt archives)."""
     names = runpy.run_path(str(REPO / 'tools/boot-build-kc.py'))
     abl = output / 'boot-inputs/erhai-abl.dtb'
@@ -508,7 +508,7 @@ def boot_files(build, output, anchor, inventory, seed, trust, project, layout, d
                     '--root-image', anchor, '--trust-inventory', inventory, '--root-volume-uuid', system['uuid'],
                     '--data-seed', seed, '--trust-cache', trust, '--project-image', project,
                     '--boot-args', build['boot_arguments'](output, True, reset_after=0),
-                    *(['--product', product] if product else []),
+                    '--product', product,
                     '--output', destination / 'boot.img', '--esp-bundle', destination / 'BOOT.BIN'],
                    check=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'), stdout=subprocess.DEVNULL)
     return destination / 'BOOT.BIN', destination / 'boot.img'
@@ -539,7 +539,7 @@ def boot_a(output, boot, out):
     return {'uefi_esp': out / 'uefi-esp.img', 'stage0': out / 'stage0.bin'}
 
 
-def esp_tree(esp, layout_name, output, payload, version, scan, product=None):
+def esp_tree(esp, layout_name, output, payload, version, scan, product):
     """The files the ESP holds (tools/installer-pack esp.fat), and SCAN {name: path} under EFI/DARWIN/scan."""
     menu = runpy.run_path(str(REPO / 'boot/menu/config.py'))
     systems = menu['LAYOUTS'][layout_name]
@@ -590,7 +590,7 @@ def scratch_filesystem(partition, offset, size, directory, key):
         detach(device)
 
 
-def make_system(disk, size, grown, logical, layout, recipe, downloads, progress, out, stats, *, model=None, product=None,
+def make_system(disk, size, grown, logical, layout, recipe, downloads, progress, out, stats, *, product, model=None,
                 prebuilt_source=None, sums=SUMS, apple_mirror=None, module=MODULE, programs=PROGRAMS, transfer=None):
     """Download into DOWNLOADS (the scratch filesystem) and make the system disk of SIZE bytes on the block device DISK (GROWN:
     build_volumes.system's), then the files that go with it on the ESP and in boot_a for a tablet whose system disk has LOGICAL
@@ -702,9 +702,10 @@ def assemble(device, layout, recipe, downloads, progress=None, *, out=None, modu
     account. DOWNLOADS: an empty directory where the scratch filesystem is mounted. PROGRESS(step, done, total): 'download' in
     bytes, then 'assemble' in its steps. MODULE: apfs.ko for this kernel; PROGRAMS: the directory of mkapfs, apfsck and
     macho-inventory. OUT (a new directory in memory by default) receives esp/, every file the ESP holds, and the boot_a parts.
-    SOURCES: MODEL, the tablet's (its Wi-Fi firmware; None: the board's); PREBUILT_SOURCE, the release's download URL by
-    default, and SUMS its digests; APPLE_MIRROR, a directory of the IPSW members, for a test. Returns {'esp': that tree,
-    'files': {'stage0', 'uefi_esp'}, 'version': EFI/DARWIN/VERSION's record, 'stats': what it measured}."""
+    SOURCES: PRODUCT, the tablet's name in the boot menu and macOS; MODEL, the tablet's (its Wi-Fi firmware; None: the board's);
+    PREBUILT_SOURCE, the release's download URL by default, and SUMS its digests; APPLE_MIRROR, a directory of the IPSW members,
+    for a test. Returns {'esp': that tree, 'files': {'stage0', 'uefi_esp'}, 'version': EFI/DARWIN/VERSION's record, 'stats':
+    what it measured}."""
     began = time.monotonic()
     partition, out, downloads = device, _out(out), Path(downloads)
     partition_bytes = system_disk.size_of(partition)
@@ -784,7 +785,7 @@ def update_bytes():
     return PREBUILT_BYTES + members['KernelCache']['compressed']
 
 
-def update(esp, layout, downloads, progress=None, *, out=None, model=None, product=None, prebuilt_source=None, sums=SUMS,
+def update(esp, layout, downloads, progress=None, *, product, out=None, model=None, prebuilt_source=None, sums=SUMS,
            apple_mirror=None, module=MODULE, programs=PROGRAMS, transfer=None):
     """An update that keeps macOS: only the kernel collection member and the prebuilt archives are downloaded, into DOWNLOADS
     (memory); the trust cache is the installed system's scan (ESP's EFI/DARWIN/scan, with the installation's recipe) with the

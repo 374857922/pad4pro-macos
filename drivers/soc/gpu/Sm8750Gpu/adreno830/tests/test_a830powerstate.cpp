@@ -501,17 +501,6 @@ static void testRecoveryInterface()
 }
 
 /* ---- the system suspend (A830Suspend.h) ---- */
-static void testSuspendTargets()
-{
-    CHECK(A830SuspendRailVlvl(0,A830ScanoutRunning,0x140)==0x140 && A830SuspendRailVlvl(0,A830ScanoutUnknown,0x40)==0x40);
-    CHECK(A830SuspendRailVlvl(0,A830ScanoutStopped,0x140)==0 && A830SuspendRailVlvl(0x180,A830ScanoutRunning,0x140)==0x180);
-    static const uint16_t cx[16]={0,0x10,0x30,0x38,0x40,0x60,0x80,0xc0,0xd0,0x100,0x120,0x140,0x150,0x180,0x1a0,0x1c0};
-    CHECK(A830SuspendRailHlvl(cx,16,15,0)==0 && A830SuspendRailHlvl(cx,16,15,0x140)==11);
-    CHECK(A830SuspendRailHlvl(cx,16,15,0x141)==12);   /* the first level reaching it */
-    CHECK(A830SuspendRailHlvl(cx,16,4,0x140)==4);     /* never above what is held */
-    CHECK(A830SuspendRailHlvl(cx,16,15,0x1d0)==15 && A830SuspendRailHlvl(nullptr,0,9,0x140)==9);
-}
-
 static void testSuspendMachine()
 {
     A830SuspendMachine m;
@@ -525,13 +514,13 @@ static void testSuspendMachine()
     CHECK(m.votesUpWanted() && !m.wakeWanted() && m.voteFailures==1);
     m.votesUpDone(true);
     CHECK(m.wakeWanted());
-    m.wakeDone(true,150000,100);
+    m.wakeDone(true,150000);
     CHECK(m.sleepWanted() && m.wakes==1 && m.overBound==1);
     /* The votes could not go down: the GPU still is, and only it comes back. */
     m.sleepDone(A830SuspendOk);
     m.votesDownDone(false);
     CHECK(m.wakeWanted() && !m.votesUpWanted());
-    m.wakeDone(false,0,100);
+    m.wakeDone(false,0);
     CHECK(m.sleepWanted() && m.wakeFailures==1 && m.wakes==1);
     m.sleepDone(A830SuspendLost);
     CHECK(m.refusals==1 && !m.votesDownWanted());
@@ -647,7 +636,6 @@ int main()
     testIfpc();
     testRecoveryInterface();
     testScreenRule();
-    testSuspendTargets();
     testSuspendMachine();
     testSuspend();
     testAccessBeginBackoffWakesDrain();

@@ -128,6 +128,8 @@ Not available:
 - over-the-air system updates;
 - FileVault disk encryption;
 - x86 apps;
+- third-party kernel extensions, such as Tuxera NTFS, some virtual network adapters and some security software: a Mac needs its security lowered in recovery mode to install them, and this tablet's way of starting has no such step. Use an alternative without a kernel extension;
+- apps that use Apple's virtualization interfaces (Hypervisor, Virtualization), such as MuMu and other Android emulators, and Parallels Desktop;
 - App Store apps designed for iPhone and iPad; for the reason see [above](#can-i-use-the-app-store-and-icloud).
 
 Known limitations:
@@ -149,7 +151,7 @@ To bring pairing codes back, run this in Terminal and restart. Devices on the sa
 sudo defaults write /Library/Preferences/com.apple.Sharing PINPairingAirDrop -bool true
 ```
 
-Handoff, Universal Clipboard and iMessage still do not work: they accept only devices in the account's list, and no setting on the tablet changes that.
+Handoff, Universal Clipboard and iMessage still do not work: they accept only devices in the account's list, and no setting on the tablet changes that. While signed in, the Home app shows only its background, without homes or accessories: it needs the tablet in the same list.
 
 ## Can I run PyTorch and language models on the GPU?
 
@@ -214,7 +216,7 @@ If the request does not show up, or you clicked Cancel, take the cover off and a
 
 ## How do I type and take a screenshot without a keyboard
 
-Tap a text field and the on-screen keyboard rises; on the lock screen and at the login window it is always there, at the top of the screen. A click with a mouse does not raise it, and the keyboard icon in the menu bar opens or hides it at any time. In landscape, hold the hide key at the bottom right to split the keyboard into two halves, and hold it again to join them.
+Tap a text field and the on-screen keyboard rises. When an application puts the cursor in a field by itself, or you take a keyboard away while typing, it stays down until you tap that field; in Chrome and applications built on it, tap the line that the cursor is on. On the lock screen and at the login window it is always there, at the top of the screen, or comes at a touch of the screen when a keyboard is connected. A click with a mouse does not raise it, and the keyboard icon in the menu bar opens or hides it at any time. In landscape, hold the hide key at the bottom right to split the keyboard into two halves, and hold it again to join them.
 
 Press the power key and the volume key beside it together, briefly, for a picture of the whole screen, as ⇧⌘3 does.
 
@@ -250,8 +252,8 @@ When you open an issue, include the version, the installation layout (`--layout`
 - **System log**: soon after the problem, run `log show --last 10m --style compact > ~/Desktop/system-log.txt` and attach the file.
 - **App crashes**: crash reports are in `/Library/Logs/DiagnosticReports` and `~/Library/Logs/DiagnosticReports`.
 - **Kernel log**: `sudo dmesg > ~/Desktop/kernel-log.txt`.
-- **The tablet restarted by itself**: soon after the restart, run `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` and `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt` and attach both files: the first says how the last session ended (an orderly restart, a kernel panic, a boot-guard reset) and which resets the power chip logged last (software or a watchdog, a drop of the supply voltage, overheating, a power fault, a key held down), the second is the kernel log from before the restart.
-- **Charging is slow or does not start**: after unplugging the charger and before a restart, run `ioreg -r -c ErhaiPower -d 1 | grep LastCharge > ~/Desktop/last-charge.txt`, attach the file and name the charger model. It holds the last charge's path, peak power, duration and the profiles the charger offered.
+- **The tablet restarted or switched off by itself**: soon after it is on again, run `sudo sysctl -n machdep.sm8750_last_reset machdep.sm8750_last_panic > ~/Desktop/last-reset.txt` and `sudo sysctl -n machdep.sm8750_last_console > ~/Desktop/last-console.txt` and attach both files: the first says how the last session ended (an orderly restart, a kernel panic, a boot-guard reset) and which resets the power chip logged last (software or a watchdog, a drop of the supply voltage, an over-current, overheating, a power fault, a key held down), what started the tablet when it had been off (the power key, a charger, a timer) and whether that log begins anew (the battery may have cut off or run empty), the second is the kernel log from before the restart.
+- **Charging is slow or does not start**: after unplugging the charger and before a restart, run `ioreg -r -c ErhaiPower -d 1 | grep LastCharge > ~/Desktop/last-charge.txt`, attach the file and name the charger model. It holds the last charge's path, peak power, duration and the profiles the charger offered. When charging through a dock stops midway, attach `sudo dmesg | grep "ErhaiPower: port" > ~/Desktop/port.txt` too: at each change of the power direction it says what came before it.
 - **The desktop suddenly returns to the login window**: WindowServer exited; it is not a restart. The graphics driver of 0.14.1 and earlier could cause this, so update to 0.15.0 or later first. If it still happens, attach the `WindowServer` report from `/Library/Logs/DiagnosticReports` with the matching time and the system log for that period.
 - **Installation or upgrade errors**: attach the error screen's "Stopped at" and reason, and `EFI/erhai-installer/install.log` from the ESP (see [Opening an issue](INSTALL.en.md#opening-an-issue)); on the computer route, the complete terminal output of `tools/install`. Do not attach backup files.
 

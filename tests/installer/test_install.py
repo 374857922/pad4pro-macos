@@ -209,8 +209,9 @@ def make_v4_android_raw(kernel, ramdisk=b'gki-ramdisk', cmdline=b'console=ttynul
 
 # This tablet's persist registry and SoC identity as the RAM installer reports them (mainline socinfo), and the
 # same identity as Android's /sys/devices/soc0 shows it.
-REGISTRY = {'registry/registry/sns_reg_accel': b'{"accel": 1}\n', 'registry/registry/sns_reg_als': b'\x00\x01als',
-            'registry/sns_reg_version': b'4\n', 'registry/parsed_file_list.csv': b'a.json,1\n'}
+PERSIST = {'sensors/registry/registry/sns_reg_accel': b'{"accel": 1}\n', 'sensors/registry/registry/sns_reg_als': b'\x00\x01als',
+           'sensors/registry/sns_reg_version': b'4\n', 'sensors/registry/parsed_file_list.csv': b'a.json,1\n',
+           'media/aw_cali.bin': b'      6000      6100', 'media/aw_cali_f0.bin': b'       750       760'}
 SOCINFO = ('SOC0 soc_id 639\nSOC0 revision 2.0\nSOCINFO hardware_platform 8\n'
            'SOCINFO hardware_platform_subtype 0\nSOCINFO platform_version 65536')
 INSTALLED_IDENTITY = identity.pack(
@@ -261,8 +262,8 @@ FDT_16 = fdt([(0x80000000, 0x480000000)], [(0x80000000, 0xC0000000), (0x10000000
 def registry_tar():
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode='w') as archive:
-        for name, data in sorted(REGISTRY.items()):
-            info = tarfile.TarInfo('sensors/' + name)
+        for name, data in sorted(PERSIST.items()):
+            info = tarfile.TarInfo(name)
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
     return stream.getvalue()
@@ -433,8 +434,9 @@ class FakeSerial:
 
 class FakeSystem:
     """system_disk.SystemUpdate over a tablet whose macos partition holds the bundle's system (CHANGED: another one; REFUSAL:
-    a layout the update refuses)."""
+    a layout the update refuses; MISSING: volumes its iBoot system container lacks)."""
     changed = False
+    missing = ()
     refusal = None
     written = 'f' * 64   # the SHA-256 of the blocks the system images write before their commit
     readback = written   # and of what the macos partition reads back there
@@ -452,6 +454,9 @@ class FakeSystem:
 
     def differs(self):
         return self.installed != self.new
+
+    def isc_missing(self):
+        return list(FakeSystem.missing)
 
     def replace(self):
         plan = dict(installed=self.installed, new=self.new, xid=(7, 8), metadata_blocks=2, data_blocks=3, freed_blocks=5,
@@ -764,7 +769,7 @@ class Acceptance(unittest.TestCase):
         system_patch = patch.object(main.Installer, 'installed_system', lambda installer: FakeSystem(installer))
         system_patch.start()
         self.addCleanup(system_patch.stop)
-        FakeSystem.changed, FakeSystem.refusal, FakeSystem.readback = False, None, FakeSystem.written
+        FakeSystem.changed, FakeSystem.refusal, FakeSystem.readback, FakeSystem.missing = False, None, FakeSystem.written, ()
 
     def make_bundle(self, layout='macos', directory=None, **sizes):
         bundle = Path(directory) if directory else (self.root / f'bundle-{layout}')
@@ -789,7 +794,7 @@ class Acceptance(unittest.TestCase):
             elif role == 'uefi_esp':
                 path.write_bytes(self.uefi_esp_bytes)
             elif role == 'unixnu_toml':
-                path.write_text(menu_config.generate_unixnu_toml(systems, board_config=self.board_toml), encoding='utf-8')
+                path.write_text(menu_config.generate_unixnu_toml(systems, title='OnePlus Pad 2 Pro'), encoding='utf-8')
             else:
                 path.write_bytes(f'new-{role}-{layout}'.encode('ascii'))
             files[role] = dict(name=role, bytes=path.stat().st_size, sha256=main.digest(path))
@@ -2106,7 +2111,7 @@ class Acceptance(unittest.TestCase):
             self.run_app(again)
             self.assertEqual(again.channel.live['boot_a'], (again.work / 'boot-target.img').read_bytes())
             self.assertEqual(again.channel.files['/run/esp/' + main.MENU].decode(),
-                             menu_config.generate_unixnu_toml(('android', 'macos'), board_config=self.board_toml)
+                             menu_config.generate_unixnu_toml(('android', 'macos'), title='OnePlus Pad 2 Pro')
                              if at == 'trial' else '# customized unixnu.toml\n')
 
     def test_256gb_and_custom_android_linux_allocations(self):
@@ -2153,21 +2158,22 @@ class Acceptance(unittest.TestCase):
 
     def test_sensor_pack_equals_the_generator_output(self):
         reference = self.root / 'reference'
-        for name, data in REGISTRY.items():
-            (reference / 'persist/sensors' / name).parent.mkdir(parents=True, exist_ok=True)
-            (reference / 'persist/sensors' / name).write_bytes(data)
+        for name, data in PERSIST.items():
+            (reference / 'persist' / name).parent.mkdir(parents=True, exist_ok=True)
+            (reference / 'persist' / name).write_bytes(data)
         (reference / 'soc0').mkdir()
         for name, data in ANDROID_SOC0.items():
             (reference / 'soc0' / name).write_bytes(data)
         shutil.copytree(sensors.ROM, reference / 'rom', ignore=shutil.ignore_patterns('*.license'))
         subprocess.run([sys.executable, '-I', str(sensors.GENERATOR), '--rom-config', reference / 'rom',
-                        '--persist', reference / 'persist/sensors', '--soc0', reference / 'soc0',
+                        '--persist', reference / 'persist', '--soc0', reference / 'soc0',
                         '--out', reference / 'erhai-sensors.pack'], check=True, capture_output=True)
         expected = (reference / 'erhai-sensors.pack').read_bytes()
         for layout in ('macos', 'linux-macos'):
             app = self.app(apply=True, layout=layout, table=stock_table() if layout == 'macos' else None)
             self.run_app(app)
             self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK], expected)
+            self.assertIn(b'/mnt/vendor/persist/media/aw_cali.bin\0', expected)
             self.assertIn('blockdev --setro /dev/disk/by-partlabel/persist', (REPO / 'boot/installer/device').read_text())
             commands = app.channel.commands
             self.assertLess(commands.index('installer-device sensors'), commands.index('sgdisk --backup=/run/gpt.bin ' + CFG['disk']))
@@ -2536,6 +2542,7 @@ class Acceptance(unittest.TestCase):
             listing = subprocess.check_output(['mdir', '-b', '-i', str(out_dir / 'esp.fat'), '::/EFI/UniXNU'], text=True)
             self.assertIn('UniXNU.efi', listing)
             self.assertIn('unixnu.toml', listing)
+            self.assertEqual(menu_config.parse_unixnu_toml((out_dir / 'unixnu.toml').read_text())['title'], 'OnePlus Pad 2 Pro')
             self.assertEqual('Ext4Dxe.efi' in listing, 'linux' in LAYOUT_SYSTEMS[layout])
             # The scan of this system goes on the ESP: no stat of the build's disk in it, and of the recipe the region only.
             for name, data in [('disk.json', '{}'), ('root-inventory.json', '{"records": []}\n'), ('apple.trustcache', 'apple'),
@@ -2836,7 +2843,7 @@ class Acceptance(unittest.TestCase):
                         self.assertFalse(self.writes(app))
                         continue
                     self.run_app(app)
-                    self.assertEqual(app.channel.commands.count(COMPLETE_ISC), int(apply))
+                    self.assertEqual(app.channel.commands.count(COMPLETE_ISC), 0)
                     for role, name in main.SCAN_FILES.items():
                         self.assertEqual(app.channel.files.get(f'/run/esp/{main.SCAN}/{name}'),
                                          app.file(role).read_bytes() if apply else None)
@@ -2853,15 +2860,23 @@ class Acceptance(unittest.TestCase):
                     self.assertNotIn('/run/esp/EFI/DARWIN/BOOT.PREV.BIN', app.channel.files)
                     self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
 
-    def test_an_installer_image_without_the_tool_is_refused_before_any_write(self):
-        FakeSystem.changed = not self.update_only
-        app = self.app(action='update', apply=True)
-        del app.channel.files[main.isc_volumes.TOOL]
-        with self.assertRaisesRegex(ValueError, 'installer environment has no'):
-            self.run_app(app)
-        self.assertFalse(self.writes(app))
+    def test_missing_volumes_are_added_by_the_installer_environments_tool(self):
+        for missing, tool in ((['iSCPreboot'], True), (['iSCPreboot'], False), ((), False)):
+            with self.subTest(missing=missing, tool=tool):
+                FakeSystem.changed, FakeSystem.missing = not self.update_only, missing
+                app = self.app(action='update', apply=True)
+                if not tool:
+                    del app.channel.files[main.isc_volumes.TOOL]
+                if missing and not tool:
+                    with self.assertRaisesRegex(ValueError, 'has no .* lacks iSCPreboot'):
+                        self.run_app(app)
+                    self.assertFalse(self.writes(app))
+                    continue
+                self.run_app(app)
+                self.assertEqual(app.channel.commands.count(COMPLETE_ISC), len(missing))
 
     def test_a_failure_to_add_volumes_leaves_boot_a_as_it_was(self):
+        FakeSystem.missing = ['iSCPreboot']
         app = self.app(action='update', apply=True)
         app.keeps_boot = lambda copy: False
         before, run = app.channel.live['boot_a'], app.channel.run
@@ -3046,6 +3061,30 @@ class Acceptance(unittest.TestCase):
 
 
 class Models(unittest.TestCase):
+    def test_a_menu_the_installer_makes_has_the_tablets_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            app = main.Installer(argparse.Namespace(serial=SERIAL, fastboot='fastboot', work=work, bundle=None,
+                                                    erase_android=False, execute=False))
+            app.manifest = dict(layout='android-macos')
+            app.fetch_esp = lambda rel, local: local.write_text(f'args = "{main.TRIAL_BOOT_ARGS}"')
+            menus = []
+
+            def install_files(files, esp):
+                menus.append(files[0][0].read_text())
+                raise InterruptedError
+            app.install_files = install_files
+            for model, projects, title in (('opd2415', ['24976'], 'OnePlus Pad 3'),
+                                           ('opd2409', ['24926'], 'OnePlus Pad 2 Pro'),
+                                           ('opd2409', None, 'OPPO Pad 4 Pro')):
+                with self.subTest(model=model, projects=projects):
+                    app.model = VARIANTS[model]
+                    app.product = product(app.model, projects)
+                    with self.assertRaises(InterruptedError):
+                        app.trial_boot(None, 'android-macos', None, '')
+                    for text in (menus.pop(), app.fetch_menu(work / 'unixnu.toml').read_text()):
+                        self.assertEqual(menu_config.parse_unixnu_toml(text)['title'], title)
+
     def test_gpt_geometry_names_the_model(self):
         for model, super_last in MODEL_SUPER_LAST.items():
             with self.subTest(model=model):

@@ -267,8 +267,6 @@ static void planTests()
 }
 
 struct MiniHw {
-  // This model logs nothing; the ladder's answer keeps the layers' lines as they were.
-  bool ladder() const { return true; }
   uint32_t tlbStatus = 0;
   bool tlbStuck = false;
   unsigned bankSyncs = 0;
@@ -301,8 +299,7 @@ struct MiniHw {
   void stage(int, const char *) {}
   uint32_t mmWordsArr[SM8750_MM_CLIENTS] = {};
   uint32_t mmLockWord = 0;
-  bool drv2Take(uint32_t *w = nullptr) { (void)w; return true; }
-  void drv2Give() {}
+  bool rpmhWrite(const rpmh::Cmd *, unsigned) { return true; }
   uint32_t *mmWords() { return mmWordsArr; }
   volatile uint32_t *mmLock() { return &mmLockWord; }
   int scmAuth(uint32_t, const void *, uint64_t) { return 0; }
@@ -316,13 +313,7 @@ struct MiniHw {
     if (bytes) *bytes = 0;
     return nullptr;
   }
-  const uint8_t *cmdDb(uint32_t *bytes)
-  {
-    if (bytes) *bytes = 0;
-    return nullptr;
-  }
-  bool dmaAlloc(Dma &) { return false; }
-  void dmaFree(Dma &) {}
+  const uint8_t *cmdDb() { return nullptr; }
   bool dmaAllocArena(const Dma &, Arena &, uint32_t) { return false; }
   void dmaFreeArena(Arena &) {}
   void *lockSmmu() { return this; }
@@ -339,7 +330,6 @@ static void smmuAndLifecycleTests()
 {
   MiniHw hw;
   Bringup<MiniHw> b(hw);
-  b.opt.level = 6;
   b.firstHfi = true;
   b.dmaHeld = true;
   b.pst.on = b.pst.railsUp = b.pst.busOn = b.pst.axi0 = b.pst.axi1 = b.pst.rcg = true;

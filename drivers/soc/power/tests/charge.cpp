@@ -364,6 +364,14 @@ int main() {
         s.run(30000); assert(s.find(ChgEn, 0, at) >= 0 && s.m.cell.rearms == 2);
         at = s.mark(); s.f.battery.ma = 800; s.run(300000); assert(s.find(ChgEn, 0, at) < 0);
     }
+    { // A dock's 9 V below the load: the cell gives the rest, and charging was never stopped.
+        Sim s; s.f.battery.ma = -740; s.raise(); size_t at = s.mark();
+        s.run(300000); assert(s.find(ChgEn, 0, at) < 0 && s.m.cell.rearms == 0);
+        // Under a load that comes and goes a stopped charge is found once the load is gone, and still backs off.
+        s.f.battery.ma = 0; s.run(68000); assert(s.m.cell.rearms == 1);
+        at = s.mark(); s.f.battery.ma = -740; s.run(8000); s.f.battery.ma = 0; s.run(100000);
+        assert(s.find(ChgEn, 0, at) < 0);
+    }
     { // 80 % stop, 75 % resume, and the input stays at 9 V meanwhile.
         Sim s; s.raise(); s.f.limit = 80; size_t at = s.mark();
         s.f.battery.capacity = 8000; s.tick(); assert(s.find(ChgEn, 0, at) >= 0);
@@ -858,10 +866,13 @@ int main() {
         size_t at = s.mark();
         s.f.inputSuspend = true; s.tick();
         assert(s.find(Icl, Supply::suspendUA, at) >= 0 && s.m.supply.suspended);
+        assert(s.m.needsAwake(s.f));              // asleep, nothing would end the hold
         // If firmware drops USB_ONLINE while suspended, suspension stays held (no releaseUA).
         at = s.mark();
         s.f.usb.online = false; s.tick();
         assert(s.m.supply.suspended && s.find(Icl, Supply::releaseUA, at) < 0);
+        assert(!s.m.online && s.m.needsAwake(s.f));
+        s.f.inputSuspend = false; assert(!s.m.needsAwake(s.f)); s.f.inputSuspend = true;
         // After a system sleep (wake() forgets acks), Icl=0 is reasserted while held.
         s.m.wake(1000); at = s.mark(); s.tick();
         assert(s.find(Icl, Supply::suspendUA, at) >= 0 && s.m.supply.suspended);

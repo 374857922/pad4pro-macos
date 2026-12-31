@@ -3,7 +3,6 @@
 """Build native macOS components in an external output directory on x86_64 Linux."""
 import argparse
 import fcntl
-import functools
 import hashlib
 import json
 import os
@@ -14,7 +13,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import tomllib
 import urllib.request
@@ -292,7 +290,7 @@ def usb_version():
     spec = [board()['usb'], board()['wifi'], board()['boot']['stage0']['sdam_ppid']]
     return driver_key('usb', spec, REPO / 'drivers/soc/usb', REPO / 'drivers/soc/power/Sm8750Power',
                       REPO / 'drivers/common/usbss',
-                      REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/soc/bluetooth/BtRpmh.h',
+                      REPO / 'drivers/soc/power/UsbcWake.h', REPO / 'drivers/common/rpmh',
                       REPO / 'drivers/soc/wifi/board-header.py')
 
 
@@ -362,13 +360,16 @@ def bluetooth_version():
 
 
 def extra_version(name):
-    # Each extra driver counts only what it reads of board.toml: whether there is an external display for dp, [camera] for camera.
-    spec = None
+    # Each extra driver counts only what it reads of the board: whether there is an external display for dp, [camera] and the
+    # board's own sensors for camera, the lamp's channels for torch.
+    spec, own = None, []
     if name == 'camera':
-        spec = board()['camera']
+        spec, own = board()['camera'], [board_files()['DRIVERS'] / 'camera']
     elif name == 'dp':
         spec = 'external' in board()['display']
-    return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu')
+    elif name == 'torch':
+        spec = board()['adt']['chosen']['erhai-torch']['u64']['channel-mask']
+    return driver_key(name, spec, REPO / 'drivers/soc' / name, REPO / 'drivers/common/smmu', *own)
 
 
 # The shared drivers, by what is compiled together: the key of the sources and the modules.
@@ -388,6 +389,7 @@ SHARED_DRIVERS = {
     'audio': (lambda: audio_tools()['version'](), ['ErhaiAudio', 'ErhaiAudioOutput']),
     'power': (power_version, ['ErhaiPower']),
     'torch': (lambda: extra_version('torch'), ['Sm8750Torch']),
+    'virt': (lambda: extra_version('virt'), ['Sm8750Gunyah']),
     'dp': (lambda: extra_version('dp'), ['Sm8750Dp']),
     'camera': (lambda: extra_version('camera'), ['Sm8750Camera']),
 }
@@ -860,8 +862,8 @@ def firmware_version(esp):
     }
     paths = ['pins/firmware.lock.toml',
              'tools/fw-prepare-diagnostic.py', 'tools/fw-stage-profile.py', 'tools/boot-stage-darwin.py',
-             'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h', 'firmware/diagnostic/Banner.c',
-             'firmware/diagnostic/Banner.inf', 'boot/stage0/handoff.h', 'boot/guard/boot_guard.h',
+             'tools/fw-compile-diagnostic.sh', 'firmware/diagnostic/Checkpoint.h',
+             'boot/stage0/handoff.h', 'boot/guard/boot_guard.h',
              'tools/erhai-memory.py', 'firmware/erhai', 'firmware/boot-manager', 'boot/darwin/DarwinBoot',
              'drivers/common/touch/TouchSpiTiming.h', 'drivers/common/touch/TouchSpiTlmm.h',
              'drivers/board/erhai/touch/Nt36536Protocol.h',
@@ -1062,6 +1064,7 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
     console = config['ramoops_base'] + config['console_offset']
     if data:
         # Boot the desktop from the system disk on the macos partition. The firmware keeps the panel state.
+        # sheng-smp starts the CPUs but the first: ArmCpu reads it, whose source the kernel's build fetches.
         args = (f'sheng-smp=1 pstore-console={console:#x} pstore-console-size={config["console_size"]:#x} '
                 'vm_compressor=4 '
                 'sm8750-usb=2 sm8750-usb-net=1 sm8750-usb-net-txflow=1 droidvm-timebase-hz=24000000 native-ufs-root=1 offline-apfs-load=1 '
@@ -1100,20 +1103,18 @@ def boot_arguments(output, data, development=False, reset_after=300, boot_args=(
         if 'panic_record_offset' in reset:
             args += f' erhai-panic-record={config["ramoops_base"] + reset["panic_record_offset"]:#x}'
         # Sleep defaults aligned with Linux sm8750.dtsi (domain_ss3 0x0200c354: 7.2 ms entry+exit, 10.15 ms min-residency;
-        # OSI enabled via sm8750-cpuidle=2) and drivers/soc/qcom/llcc-qcom.c (LLCC_ISLAND1 SCID 12), which the
-        # kernel reserves before the ADSP starts; sm8750-llcc-island-live=1 reads it again at suspend entry.
+        # OSI enabled via sm8750-cpuidle=2).
         wake_mask = 0x5 | (0x2 if lid else 0) | (0x10 if lid and 'kbd_gpio' in sleep_cfg else 0) | (0x20 if touch else 0)
-        args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-state=3 sm8750-sleep-poll=250'
-                 f' sm8750-llcc-island-live=1 sm8750-sleep-wake={wake_mask:#x}'
+        args += (f' sm8750-policy=2 sm8750-sleep=1 sm8750-sleep-wake={wake_mask:#x}'
                  f' sm8750-policy-lid={int(lid and sleep_cfg["lid_enabled"])}')
         args += ''.join(f' sm8750-sleep-{pin}-gpio={sleep_cfg[f"{pin}_gpio"]}' for pin in ('hall', 'kbd') if f'{pin}_gpio' in sleep_cfg)
         args += (' sm8750-gpu-suspend=1 native-ufs-suspend=1 sm8750-wifi-sleepoff=2 sm8750-bt=1'
                  ' bt_pcie_srs=2 bt-transport-override=3')
-        args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 sm8750-dpu-pcc=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 sm8750-torch=2'
+        args += ' sm8750-dpu=2 sm8750-dpu-flip=4 native-gop-display-flip=1 sm8750-dpu-ahb-vote=1 native-gop-display-night-shift=1 native-gop-display-shot=1 sm8750-torch=2'
         # Publish the SM8750 Iris VPU 3.5 decoder to VideoToolbox at boot (allocates ~6 MiB core UC/SMMU
         # tables and registers kern.sm8750_video_vt at stage 2; per-session DMA arenas are allocated
         # dynamically and freed on clean close). Set sm8750-video-vt=0 to stay on software decode.
-        args += ' sm8750-video=6 sm8750-video-vt=1 sm8750-sensors=4'
+        args += ' sm8750-video=1 sm8750-video-vt=1 sm8750-sensors=1'
         args += ' sm8750-usb-handoff=1 sm8750-usb-smmu=2 sm8750-usbhost=1'
         args = merge_boot_args(args, board['boot'].get('arguments', ()))
     else:
@@ -1474,7 +1475,7 @@ def main():
     layouts = layout_mod['LAYOUTS']
     presets = sorted(layout_mod['DISK_PRESETS'])
     parser = argparse.ArgumentParser(description=__doc__, parents=[selection])
-    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'graphics', 'desktop', 'wifi', 'rotate', 'kernel-update', 'utilities', 'torch', 'dp', 'camera', 'bundle', 'prebuilt'])
+    parser.add_argument('target', choices=['kernel', 'collection', 'firmware', 'stage0', 'boot', 'volumes', 'graphics', 'desktop', 'wifi', 'rotate', 'krunkit', 'kernel-update', 'utilities', 'torch', 'virt', 'dp', 'camera', 'bundle', 'prebuilt'])
     parser.add_argument('--output', type=Path, required=True, help='new or empty build directory')
     parser.add_argument('--inputs', type=Path, required=True, help='local Apple inputs and optional download cache')
     parser.add_argument('--reset-after', type=int, metavar='SECONDS',
@@ -1611,9 +1612,9 @@ def _dispatch(args, output, inputs, mode, data_size):
     if args.target == 'kernel-update':
         update_kernel(output, inputs)
         return
-    if args.target in ('torch', 'dp', 'camera'):
-        ensure_driver_groups(output, inputs, ('torch', 'dp', 'camera'),
-                             {name: extra_version(name) for name in ('torch', 'dp', 'camera')})
+    if args.target in ('torch', 'virt', 'dp', 'camera'):
+        ensure_driver_groups(output, inputs, ('torch', 'virt', 'dp', 'camera'),
+                             {name: extra_version(name) for name in ('torch', 'virt', 'dp', 'camera')})
         return
     if args.target in ('utilities', 'desktop'):
         output.mkdir(parents=True, exist_ok=True)
@@ -1649,6 +1650,11 @@ def _dispatch(args, output, inputs, mode, data_size):
                 merged.unlink(missing_ok=True)
             run(sys.executable, __file__, 'collection', '--inputs', inputs, '--output', output, *mode)
             print(output / 'rotate/install.tar')
+            return
+    if args.target == 'krunkit' or (args.target == 'desktop' and 'Sm8750Gunyah' in board_files()['MODULES']):
+        installed = runpy.run_path(str(REPO / 'tools/build-support/krunkit.py'))['artifacts'](output, inputs, globals())
+        if args.target == 'krunkit':
+            print(installed)
             return
     if args.target == 'desktop':
         graphics(output, inputs)

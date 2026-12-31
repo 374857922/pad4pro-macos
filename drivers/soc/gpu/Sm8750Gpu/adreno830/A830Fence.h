@@ -41,8 +41,6 @@ public:
      * when the thread was interrupted. */
     IOReturn wait(uint32_t seq,uint64_t deadline_abs,A830WaitStats *stats=nullptr);
     IOReturn waitNs(uint32_t seq,uint64_t timeout_ns,A830WaitStats *stats=nullptr) {return wait(seq,GpuDeadlineAfterNs(timeout_ns),stats);}
-    /* NativeAdrenoRingWaiter::wait: cookie = the fence; observed = the completed number. */
-    static IOReturn ringWaiter(void *cookie,uint32_t seq,uint32_t timeout_us,uint32_t *observed);
     /* Primary interrupt context (A830Irq on bit20). */
     void signal();
     void wakeAll() {GpuWakeup(&event_);}

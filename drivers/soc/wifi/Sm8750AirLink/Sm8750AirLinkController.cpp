@@ -12,8 +12,10 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOWorkLoop.h>
+#include <IOKit/network/IONetworkMedium.h>
 #include <LogLine.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
 #include <net/if.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
@@ -198,6 +200,18 @@ bool Sm8750AirLinkController::start(IOService *provider)
   if (!loop || !getWorkQueue() || !getIO80211CommandGate()) {
     IO80211Controller::stop(provider);
     return startFailed("missing-controller-resources");
+  }
+
+  // The family answers SIOCGIFMEDIA from this dictionary: the one medium awdl0 is registered with.
+  OSDictionary *media = OSDictionary::withCapacity(1);
+  IONetworkMedium *medium = IONetworkMedium::medium(IOMediumType(sm8750_airlink::kMediaWifiAuto), 0);
+  const bool mediumPublished = media && medium && IONetworkMedium::addMedium(media, medium) &&
+                               publishMediumDictionary(media) && setSelectedMedium(medium);
+  OSSafeReleaseNULL(media);
+  OSSafeReleaseNULL(medium);
+  if (!mediumPublished) {
+    IO80211Controller::stop(provider);
+    return startFailed("medium-unavailable");
   }
 
   auto *infra = new Sm8750AirLinkInfra;

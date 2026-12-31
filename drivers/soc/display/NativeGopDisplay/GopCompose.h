@@ -4,21 +4,20 @@
 // the references and the lock, and calls these pieces (docs/drivers/native-gop-display.md §5a).
 //
 //   - Geometry: rectangles, clipping at the panel's edges, the damage of a cursor change (its old and new rectangles).
-//   - Pixels: the base formats ('BGRA', 'RGhA' half float, 'b3a8' extended range) into the panel's 0xAARRGGBB, premultiplied 'BGRA'
-//     over an opaque pixel, one composed row (the base, black where it has no pixel, the overlay blended over it).
+//   - Pixels: the base formats (baseFormat) into the panel's 0xAARRGGBB, premultiplied 'BGRA' over an opaque pixel, one composed row
+//     (the base, black where it has no pixel, the overlay blended over it).
 //   - Layers: what a swap does to each of the family's four layers (bit set with a surface: shown; bit set without: off; bit clear:
 //     unchanged) and which surfaces it takes off the screen.
 //   - The pipeline: the copy thread's one waiting job (newest state wins, a refresh never displaces a swap's job), the job the copy
-//     thread is drawing, and the rules that close the race of 2026-11-11: by default a swap completes only once its own job is done
-//     (the family hands the surface the swap replaces back to WindowServer at the completion, and WindowServer draws its next frame
-//     into it at once; no read of it is left by then); with native-gop-display-defer=1 only a swap that takes a surface off the
-//     screen while the copy thread reads it waits. A refresh copy in the way stops at its next row.
+//     thread is drawing, and the completion rule: a swap completes only once its own job is done (the family hands the surface the
+//     swap replaces back to WindowServer at the completion, and WindowServer draws its next frame into it at once; no read of it is
+//     left by then). A refresh copy in the way stops at its next row.
 //   - The fence rule: a job is drawn only once the GPU retired the fence of its swap (never a frame still being drawn: the previous
 //     one stays on the panel); a frame whose fence did not retire (the GPU lost or not there) is retried on the next ticks.
 //   - The panel (copy thread): flipped or not, whether the boot framebuffer holds the composition, where the cursor was drawn; the
 //     plan of a job (flip it, compose the whole panel, or only the cursor's old and new rectangles).
 //   - Refresh copies: the ticks after a frame (1, 2, 4, 8, 16, 30) and which of them a fence-covered frame still needs.
-//   - Damage (2026-11-12): the swap's dirty region (IOMFBSwapRec's, as the family keeps it in the request), so a frame whose GPU work
+//   - Damage: the swap's dirty region (IOMFBSwapRec's, as the family keeps it in the request), so a frame whose GPU work
 //     was fence-covered recomposes only what changed since the frame before it; the audit points that check the region against the
 //     panel, and the plan's rules for when the whole panel is composed instead.
 #pragma once
@@ -34,6 +33,12 @@ constexpr uint32_t fourcc(char a, char b, char c, char d)
 static constexpr uint32_t kFormatBGRA = fourcc('B', 'G', 'R', 'A');
 static constexpr uint32_t kFormatRGhA = fourcc('R', 'G', 'h', 'A');
 static constexpr uint32_t kFormatB3A8 = fourcc('b', '3', 'a', '8');
+// What an application's full-screen layer may hold besides, which macOS 27.3's WindowServer hands on without asking the display
+// (AppleDisplay::detachable_layer_impl): BGR10A2, BGR10_XR, BGRA10_XR and B5G6R5.
+static constexpr uint32_t kFormatL10R = fourcc('l', '1', '0', 'r');
+static constexpr uint32_t kFormatW30R = fourcc('w', '3', '0', 'r');
+static constexpr uint32_t kFormatW40A = fourcc('w', '4', '0', 'a');
+static constexpr uint32_t kFormatL565 = fourcc('L', '5', '6', '5');
 // '&BGA': Apple's lossless-compressed spelling of BGRA, one plane. macOS 27.3's WindowServer takes it for its framebuffers on the
 // Mac17,11 identity (2026-11-13, ram-k273-desk-dev-s1b: "a frame surface 3200x2136 format 0x26424741 row 3200 ... is not read").
 // SurfacePixels.h says what plane 0 holds: UBWC tiles, which the DPU shows and nothing here reads, or plain BGRA rows.
@@ -151,7 +156,7 @@ inline uint8_t halfToByte(uint16_t half)
 struct Tables {
   uint8_t half[16384];   // 'RGhA': indexed by a half float >> 2 (8 bits of mantissa left, finer than a byte's step in [0, 1]);
                          // +infinity shares its index with NaNs and reads 0 (Core Animation's frames hold none)
-  uint8_t xr10[1024];    // 'b3a8': a 10-bit extended-range channel (384 is 0.0, 894 is 1.0)
+  uint8_t xr10[1024];    // 'b3a8', 'w30r', 'w40a': a 10-bit extended-range channel (384 is 0.0, 894 is 1.0)
   void init()
   {
     for (uint32_t index = 0; index < 16384; index++) half[index] = halfToByte(static_cast<uint16_t>(index << 2 | 2));
@@ -166,11 +171,21 @@ inline uint32_t plainFormat(uint32_t format)
   case kFormatBGRALossless: return kFormatBGRA;
   case fourcc('&', 'R', 'h', 'A'): return kFormatRGhA;
   case fourcc('&', 'b', '3', '8'): return kFormatB3A8;
+  case fourcc('&', 'l', '1', 'r'): return kFormatL10R;
+  case fourcc('&', 'w', '3', 'r'): return kFormatW30R;
+  case fourcc('&', 'w', '4', 'a'): return kFormatW40A;
   default: return format;
   }
 }
-inline bool baseFormat(uint32_t format) {return format == kFormatBGRA || format == kFormatRGhA || format == kFormatB3A8;}
-inline unsigned bytesPerPixel(uint32_t format) {return format == kFormatRGhA ? 8 : 4;}
+inline bool baseFormat(uint32_t format)
+{
+  return format == kFormatBGRA || format == kFormatRGhA || format == kFormatB3A8 || format == kFormatL10R || format == kFormatW30R ||
+         format == kFormatW40A || format == kFormatL565;
+}
+inline unsigned bytesPerPixel(uint32_t format)
+{
+  return format == kFormatRGhA || format == kFormatW40A ? 8 : format == kFormatL565 ? 2 : 4;
+}
 
 // Only visible bytes of the final row need to be mapped.
 inline bool surfaceRowsFit(uint64_t length, uint64_t offset, uint64_t stride, uint64_t rowBytes, uint64_t height)
@@ -179,26 +194,37 @@ inline bool surfaceRowsFit(uint64_t length, uint64_t offset, uint64_t stride, ui
   return height == 1 || stride <= (length - offset - rowBytes) / (height - 1);
 }
 
-// count pixels as read from a base surface into out (0xAARRGGBB). 'BGRA' and 'b3a8' may convert in place (src == out).
+template <typename Pixel, typename Convert>
+void convertPixels(const void *src, uint32_t *out, uint32_t count, Convert convert)
+{
+  for (uint32_t x = 0; x < count; x++) {
+    Pixel p;
+    memcpy(&p, static_cast<const uint8_t *>(src) + size_t(x) * sizeof p, sizeof p);
+    out[x] = convert(p);
+  }
+}
+constexpr uint32_t opaque(uint32_t r, uint32_t g, uint32_t b) {return kBlack | r << 16 | g << 8 | b;}
+// count pixels as read from a base surface into out (0xAARRGGBB), in place (src == out) if a pixel has 4 bytes. No alpha is shown.
 inline void convertSpan(uint32_t format, const void *src, uint32_t *out, uint32_t count, const Tables &t)
 {
-  if (format == kFormatBGRA) {
+  switch (format) {
+  case kFormatBGRA:
     if (src != out) memmove(out, src, size_t(count) * 4);
     return;
-  }
-  if (format == kFormatB3A8) {   // blue in the low bits, as BGR10A2; alpha (the second plane) is not shown
-    const uint8_t *p = static_cast<const uint8_t *>(src);
-    for (uint32_t x = 0; x < count; x++) {
-      uint32_t bgr;
-      memcpy(&bgr, p + size_t(x) * sizeof(bgr), sizeof(bgr));
-      out[x] = kBlack | uint32_t(t.xr10[bgr >> 20 & 1023]) << 16 | uint32_t(t.xr10[bgr >> 10 & 1023]) << 8 | t.xr10[bgr & 1023];
-    }
-    return;
-  }
-  uint64_t rgba;   // 'RGhA': red in the low half
-  for (uint32_t x = 0; x < count; x++) {
-    memcpy(&rgba, static_cast<const uint8_t *>(src) + size_t(x) * 8, 8);
-    out[x] = kBlack | uint32_t(t.half[rgba >> 2 & 0x3fff]) << 16 | uint32_t(t.half[rgba >> 18 & 0x3fff]) << 8 | t.half[rgba >> 34 & 0x3fff];
+  case kFormatB3A8:   // blue in the low bits of all but 'RGhA'
+  case kFormatW30R:
+    return convertPixels<uint32_t>(src, out, count, [&t](uint32_t p) {return opaque(t.xr10[p >> 20 & 1023], t.xr10[p >> 10 & 1023], t.xr10[p & 1023]);});
+  case kFormatL10R:
+    return convertPixels<uint32_t>(src, out, count, [](uint32_t p) {return opaque(p >> 22 & 255, p >> 12 & 255, p >> 2 & 255);});
+  case kFormatW40A:   // ten bits at the top of each 16
+    return convertPixels<uint64_t>(src, out, count, [&t](uint64_t p) {return opaque(t.xr10[p >> 38 & 1023], t.xr10[p >> 22 & 1023], t.xr10[p >> 6 & 1023]);});
+  case kFormatL565:
+    return convertPixels<uint16_t>(src, out, count, [](uint32_t p) {
+      const uint32_t r = p >> 11, g = p >> 5 & 63, b = p & 31;
+      return opaque(r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2);
+    });
+  case kFormatRGhA:
+    return convertPixels<uint64_t>(src, out, count, [&t](uint64_t p) {return opaque(t.half[p >> 2 & 0x3fff], t.half[p >> 18 & 0x3fff], t.half[p >> 34 & 0x3fff]);});
   }
 }
 
@@ -262,7 +288,7 @@ inline Span overlaySpan(const Overlay &o, const Rect &onPanel, int32_t y, int32_
 
 // One row y of a panel rectangle [x0, x1), in three steps the kernel times apart. line is indexed by panel x (the panel's width);
 // scratch holds (x1 - x0) * 8 bytes. Uncached memory is read once per row, in one run (single uncached loads are the copy's cost).
-// 1. The base's part of the row: into line for 4-byte formats, into scratch for 'RGhA'. Returns its pixels from x0 (0: none there).
+// 1. The base's part of the row: into line for 4-byte formats, into scratch for the others. Returns its pixels from x0 (0: none there).
 inline uint32_t readBaseSpan(uint32_t *line, void *scratch, int32_t y, int32_t x0, int32_t x1, const RowSource *base)
 {
   if (!base || !base->bytes || !baseFormat(base->format) || y < 0 || uint32_t(y) >= base->height || x0 < 0 || x1 <= x0 ||
@@ -271,14 +297,14 @@ inline uint32_t readBaseSpan(uint32_t *line, void *scratch, int32_t y, int32_t x
   const uint32_t count = uint32_t(min64(x1, base->width) - x0);
   const unsigned pixelBytes = bytesPerPixel(base->format);
   const uint8_t *src = base->bytes + uint64_t(y) * base->rowBytes + uint64_t(x0) * pixelBytes;
-  memcpy(base->format == kFormatRGhA ? scratch : static_cast<void *>(line + x0), src, size_t(count) * pixelBytes);
+  memcpy(pixelBytes != 4 ? scratch : static_cast<void *>(line + x0), src, size_t(count) * pixelBytes);
   return count;
 }
 // 2. Converted in place; black where the base has no pixel.
 inline void convertBaseSpan(uint32_t *line, const void *scratch, int32_t x0, int32_t x1, uint32_t count, const RowSource *base,
                             const Tables &t)
 {
-  if (count) convertSpan(base->format, base->format == kFormatRGhA ? scratch : line + x0, line + x0, count, t);
+  if (count) convertSpan(base->format, bytesPerPixel(base->format) != 4 ? scratch : line + x0, line + x0, count, t);
   for (int64_t x = int64_t(x0) + count; x < x1; x++) line[x] = kBlack;
 }
 // 3. The overlay over it: its part of the row read in one run into scratch (4 bytes a pixel), blended. Returns the pixels blended.
@@ -441,8 +467,8 @@ struct Job {
   bool refresh = false;   // a refresh copy (no swap waits for it)
   bool last = false;      // the countdown's last refresh (tick 30): it runs even after a fence-covered frame
   bool flip = false;      // flip mode: a full job may be shown by the DPU itself
-  // What of layer 0 the job must compose (damage, 2026-11-12): frameAll, the whole panel (a frame without a dirty region, layer 0
-  // off, a forced refresh); else only frameDamage (a frame's dirty region, possibly empty; a cursor job's is empty). A refresh of the
+  // What of layer 0 the job must compose: frameAll, the whole panel (a frame without a dirty region, layer 0
+  // off, a retry); else only frameDamage (a frame's dirty region, possibly empty; a cursor job's is empty). A refresh of the
   // countdown has neither: the copy thread recomposes what it drew since its last whole composition, or the whole panel (planJob).
   bool frameAll = true;
   Rect frameDamage;
@@ -505,32 +531,26 @@ inline bool readsReleased(const Busy &busy, const LayerChange &change)
     if (change.released[i] && (change.released[i] == busy.base || change.released[i] == busy.overlay)) return true;
   return false;
 }
-// native-gop-display-defer: when a swap completes.
-enum DeferMode : uint32_t {
-  kDeferNever = 0,    // at once (before 2026-11-12): the copy thread may still read a surface WindowServer is drawing again
-  kDeferWhenRead = 1, // at once, unless the copy thread is reading a surface the swap takes off the screen: then once that read is done
-  kDeferAlways = 2,   // (default) once the swap's own job is done (flip mode: the replaced surface is free once the new one latched)
-};
 struct Admission {
   bool hadJob = false;
   Offer offer = Offer::Taken;
   Job displaced;            // with Offer::Merged: its references to drop
-  uint64_t waitSerial = 0;  // the swap completes once the job with this serial (and so every earlier one) is done; 0: now
+  uint64_t waitSerial = 0;  // the swap completes once the job with this serial (and so every earlier one) is done: its own, or, for a
+                            // swap without one, the job that reads a surface it takes off the screen; 0: now
   bool abortBusy = false;   // the job in the way is a refresh copy: it stops at its next row (it re-reads the frame on screen, and
                             // this swap's job draws a newer state), so the swap waits for one row, not a whole copy
 };
 // A swap's job into the slot and its completion rule in one step under the caller's lock, so the copy thread cannot take a waiting
 // job (that may read a surface this swap releases) between the check and the offer: the offer merges it into this swap's job, whose
 // snapshot holds only the surfaces on screen after the swap.
-inline Admission admitSwap(Slot &slot, const Busy &busy, const Job &job, const LayerChange &change, uint32_t defer)
+inline Admission admitSwap(Slot &slot, const Busy &busy, const Job &job, const LayerChange &change)
 {
   Admission a;
   if (job.kind != Job::kNone) {
     a.hadJob = true;
     a.offer = offer(slot, job, &a.displaced);
+    a.waitSerial = job.serial;
   }
-  if (defer == kDeferNever) return a;
-  if (defer == kDeferAlways && a.hadJob) a.waitSerial = job.serial;
   if (readsReleased(busy, change) && busy.serial > a.waitSerial) a.waitSerial = busy.serial;
   a.abortBusy = busy.refresh && a.waitSerial && a.waitSerial >= busy.serial;
   return a;
@@ -547,7 +567,6 @@ struct InFlight {
     Swap *swap = nullptr;
     uint32_t id = 0;
     uint64_t serial = 0;
-    uint64_t start = 0;
     bool cursor = false;   // a kCursor job that is not ordered
   };
   Entry entry[N];
@@ -643,11 +662,10 @@ struct Plan {
   bool cursorOnlyFlip = false;  // flip mode: keep current flipped base and update/hide hardware cursor only
   unsigned count = 0;        // the rectangles to compose into the boot framebuffer (when not flipped)
   Rect rect[3];
-  bool full = false;         // rect[0] is the whole panel (statistics and thumbnails come from those)
+  bool full = false;         // rect[0] is the whole panel
   bool damage = false;       // a frame (or its refresh) composed from its damage: frameRect and the cursor's rectangles
   Rect frameRect;            // with damage: the part of layer 0 recomposed (possibly empty)
   bool bootBack = false;     // then ask the DPU for the boot framebuffer back (flip mode)
-  bool cursorForced = false; // flip mode composes because a cursor is on the panel without hardware cursor support
 };
 // One more rectangle of a damage plan: every rectangle it overlaps is folded into it (again while it grows), then it is added. Composing
 // a pixel twice would be harmless, but costs; a plan gets at most three (the frame's damage and the cursor's two).
@@ -670,13 +688,12 @@ inline void addRect(Plan &plan, const Rect &r)
   else
     plan.rect[2] = unite(plan.rect[2], merged);
 }
-// cursor: the overlay's rectangle on the panel for this job (overlayOnPanel; empty when hidden). damageOk (the copy thread's verdict,
-// 2026-11-12): a frame may be composed from its damage: damage copies are on for the boot, the frame's GPU work was fence-covered (a
-// refresh: the frame on screen was), no whole composition is due. Then a frame whose job knows its damage, on a boot framebuffer that
-// is on the panel and holds the composition, recomposes only that damage and the cursor's old and new rectangles; every other frame
-// the whole panel, as before. flipRetry: in flip mode, a job was left undrawn; its retry (a refresh) is offered to the DPU as it was.
+// cursor: the overlay's rectangle on the panel for this job (overlayOnPanel; empty when hidden). damageOk (damageAllowed): a frame
+// whose job knows its damage, on a boot framebuffer that is on the panel and holds the composition, recomposes only that damage and
+// the cursor's old and new rectangles; every other frame the whole panel. flipRetry: in flip mode, a job was left undrawn; its retry
+// (a refresh) is offered to the DPU as it was.
 inline Plan planJob(const PanelState &panel, const Job &job, const Rect &cursor, const Rect &whole, bool damageOk = false,
-                    bool hwCursor = false, bool flipRetry = false)
+                    bool flipRetry = false)
 {
   Plan plan;
   if (job.kind == Job::kNone) return plan;
@@ -684,14 +701,13 @@ inline Plan planJob(const PanelState &panel, const Job &job, const Rect &cursor,
   const bool fullJob = job.kind == Job::kFull;
   if (fullJob || panel.flipped || (!panel.current && job.base)) {
     if (panel.flipped && !fullJob) {
-      if (cursor.empty() && (!hwCursor || panel.cursor.empty())) return plan;
-      if (hwCursor && job.flip && !job.refresh) {
+      if (cursor.empty() && panel.cursor.empty()) return plan;
+      if (job.flip && !job.refresh) {
         plan.tryFlip = true;
         plan.cursorOnlyFlip = true;
       }
     }
-    if ((job.refresh ? flipRetry : job.flip) && fullJob && job.base && (hwCursor || cursor.empty())) plan.tryFlip = true;
-    plan.cursorForced = !hwCursor && (job.flip || flipRetry) && !cursor.empty();
+    if ((job.refresh ? flipRetry : job.flip) && fullJob && job.base) plan.tryFlip = true;
     if (damageOk && fullJob && !job.frameAll && panel.current && !panel.flipped) {
       plan.damage = true;
       plan.frameRect = intersect(job.refresh ? panel.sinceFull : job.frameDamage, whole);
@@ -744,7 +760,7 @@ inline void commitJob(PanelState &panel, const Plan &plan, bool flipped, const R
   panel.cursor = cursor;
   if (plan.bootBack) panel.flipped = false;
 }
-// The copy thread's damage verdict for one job (planJob's damageOk). enabled: native-gop-display-damage and no failed audit;
+// The copy thread's damage verdict for one job (planJob's damageOk). enabled: no failed audit;
 // covered: the job's frame (a refresh: the frame on screen) was fence-covered; fullDue: the periodic whole composition is due.
 inline bool damageAllowed(bool enabled, bool covered, bool fullDue)
 {
@@ -752,12 +768,6 @@ inline bool damageAllowed(bool enabled, bool covered, bool fullDue)
 }
 
 // ------------------------------------------------------------------------------------------------------------- refresh copies
-// native-gop-display-refresh: which of a frame's refresh copies run.
-enum RefreshPolicy : uint32_t {
-  kRefreshOff = 0,        // none
-  kRefreshUncovered = 1,  // all six after a frame no GPU fence covered (none known, or the wait gave up); only the last after one it did
-  kRefreshAlways = 2,     // all six after every frame (before 2026-11-12)
-};
 // One VBL tick of a countdown (left > 0 after a frame): decrements it; true when this tick is one of 1, 2, 4, 8, 16, 30; *last for 30.
 inline bool refreshTick(unsigned &left, bool *last)
 {
@@ -766,46 +776,14 @@ inline bool refreshTick(unsigned &left, bool *last)
   *last = !left;
   return !(elapsed & (elapsed - 1)) || !left;
 }
-// The work loop's VBL tick while the display is off (2026-11-12): none once nothing needs it. darkStop: native-gop-display-vbl not 0;
-// dark: the display's power is known and off. A swap queued or waiting, a refresh countdown or an undrawn job's retry keep it.
-inline bool vblStops(bool darkStop, bool dark, unsigned refreshLeft, bool unfinished, bool waiting, bool queued)
-{
-  return darkStop && dark && !refreshLeft && !unfinished && !waiting && !queued;
-}
-// The tick while the display is on and nothing moves (2026-11-12, native-gop-display-vbl=2, flip mode's rule since 2026-11-11): none
-// once no refresh is counting down, no undrawn job waits for a retry, and the queue is empty or its head waits behind a swap whose
-// completion (jobDoneAction) programs it. The family calls swap_begin_gated itself when a swap becomes ready
-// (swap_queue_finalize_gated: on_swap_queued, then swap_begin_gated), so nothing waits for a tick.
-inline bool vblIdleStops(bool idleStop, unsigned refreshLeft, bool unfinished, bool waiting, bool queued)
-{
-  return idleStop && !refreshLeft && !unfinished && (waiting || !queued);
-}
-// The family's queue as swap_begin_gated leaves it (a VBL tick, a submission, a deferred completion; the periodic line's counters).
-// Behind: a swap queued behind the current one, which waits for its completion rule (native-gop-display-defer, flip mode):
-// WindowServer swapping faster than the copies go, the back-pressure that rule exists for (expected in animations and while the GPU
-// finishes slow first frames). Stalled: a swap queued while none is current, which nothing in progress will program (0 expected).
-enum class QueueTick : uint8_t {Idle, Behind, Stalled};
-inline QueueTick queueTick(bool queued, bool current)
-{
-  if (!queued) return QueueTick::Idle;
-  return current ? QueueTick::Behind : QueueTick::Stalled;
-}
-// On the copy thread, when a refresh job runs: whether it copies (covered: the last frame's copy waited for its fence and saw it
-// retired, so it read the finished frame).
-inline bool refreshNeeded(uint32_t policy, bool covered, bool last)
-{
-  if (policy == kRefreshOff) return false;
-  if (policy == kRefreshUncovered && covered && !last) return false;
-  return true;
-}
-
 // What the copy thread does with a job. finished: the GPU wrote what the job reads (true without a GPU). A frame the GPU is still
-// drawing is never read: the previous composition stays, and the work loop retries on the next ticks.
+// drawing is never read: the previous composition stays, and the work loop retries on the next ticks. covered: the copy of the frame on
+// screen waited for its fence and saw it retired, so of its refreshes only the last still runs.
 enum class Verdict : uint8_t {Draw, NotNeeded, Unfinished};
-inline Verdict verdict(const Job &job, bool finished, uint32_t policy, bool covered)
+inline Verdict verdict(const Job &job, bool finished, bool covered)
 {
   if (!finished) return Verdict::Unfinished;
-  return job.refresh && !refreshNeeded(policy, covered, job.last) ? Verdict::NotNeeded : Verdict::Draw;
+  return job.refresh && covered && !job.last ? Verdict::NotNeeded : Verdict::Draw;
 }
 
 // Flip mode returning to the boot framebuffer on Verdict::Unfinished: pure flip mode never composes into the boot framebuffer, so
@@ -843,7 +821,6 @@ struct Pipeline {
   uint64_t serial = 0, content = 0;
   unsigned refreshLeft = 0;
   bool pending = false;     // a swap waits for its completion rule
-  bool damage = false;      // native-gop-display-damage: a new frame's job takes its swap's dirty region
   bool afterOff = false;    // layer 0 was turned off since the last frame: the panel shows black, not the frame the region is about
 
   void snapshot(Job &job) const
@@ -855,9 +832,9 @@ struct Pipeline {
     job.content = content;
   }
   // The job a swap needs (kind kNone: none; it then completes at once) and what it did to the layers. A new frame starts the refresh
-  // countdown; layer 0 off ends it. A new frame with a dirty region (and damage on) names what of layer 0 changed; one without, the
-  // first after layer 0 was off (the panel is black then, not the frame before), or layer 0 turned off, needs the whole panel; a cursor
-  // change alone, nothing of layer 0.
+  // countdown; layer 0 off ends it. A new frame with a dirty region names what of layer 0 changed; one without, the first after layer 0
+  // was off (the panel is black then, not the frame before), or layer 0 turned off, needs the whole panel; a cursor change alone, nothing
+  // of layer 0.
   Job swapJob(const SwapLayers &swap, bool flip, LayerChange *change)
   {
     const bool cursorOn = layers.surface[1];
@@ -866,7 +843,7 @@ struct Pipeline {
     job.ordered = change->overlay && (change->base || change->baseOff || cursorOn != bool(layers.surface[1]));
     if (change->base || change->baseOff) {
       job.kind = Job::kFull;
-      job.frameAll = !(change->base && damage && swap.dirty.known && !afterOff);
+      job.frameAll = !(change->base && swap.dirty.known && !afterOff);
       if (!job.frameAll) job.frameDamage = swap.dirty.rect;
       afterOff = change->baseOff;
     } else if (change->overlay) {
@@ -902,8 +879,6 @@ struct Pipeline {
     job->serial = ++serial;
     return true;
   }
-  // A refresh asked for out of the countdown (a thumbnail that is due on a static screen): it always runs, over the whole panel.
-  bool forcedRefreshJob(Job *job) { return !pending && currentJob(job); }
   // The state of the moment once more, whatever waits: an output that has just started shows nothing of it.
   bool currentJob(Job *job)
   {
@@ -920,7 +895,7 @@ struct Pipeline {
   // drawn once the GPU is done.
   bool retryJob(bool unfinished, Job *job)
   {
-    return unfinished && forcedRefreshJob(job);
+    return unfinished && !pending && currentJob(job);
   }
   // The last swap that waited completed; a flipped frame needs no refresh copies.
   void swapDone(bool flipped)
