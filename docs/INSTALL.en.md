@@ -160,12 +160,21 @@ The files and settings on macOS stay. How to update depends on the version the t
 | Case | What to do |
 | --- | --- |
 | From 0.16.0 or earlier | A computer once more: run `fastboot boot` on the new version's `installer.img`, choose "Update to N", join Wi‑Fi and hold to start |
-| From 0.17.0 or later | The tablet alone, in the three steps below |
+| From 0.17.0 to 1.2.0 | The tablet alone, from the boot menu, in the three steps below |
+| From 1.3.0 or later | Click Update once on the macOS desktop; from the boot menu when macOS does not start |
 | The new version changes the macOS version | The same, but it downloads about 13 GiB and needs free space, see [Changing the macOS version](#changing-the-macos-version) |
 
 A tablet whose boot menu has no "Install and update" (installed from a computer and not yet updated on the tablet) also needs the computer once; after that the tablet is enough.
 
-On the tablet:
+On the macOS desktop:
+
+1. Click the status icon on the right of the menu bar to open the panel, then the version in its title row to open the release notes; with a new version, "Update…" is at the bottom right. The battery must be at 35% or more, or a charger connected.
+2. Read the note, confirm and enter an administrator's password. The window shows the progress of the download, about 150 MB; if the network goes, clicking again takes the download up where it stopped. When GitHub is slow, tick "Allow third-party mirrors of GitHub" in the confirmation.
+3. After the download the tablet restarts, installs the update by itself and returns to the macOS desktop. When the new version changes the macOS version, it asks for Wi‑Fi once after the restart. After a failure or a power cut the tablet starts its default system as usual; click "Update…" again. If the tablet returned to the desktop at once after "Update" was pressed, start the update from the boot menu once.
+
+The same in Terminal: `sudo erhai-update N && sudo boot-switch next update`, where `N` is the version, such as `1.4.0`; add `--relays` after the version to allow third-party mirrors.
+
+From the boot menu:
 
 1. Choose "Install and update" in the boot menu and tap "Check for update"; join Wi‑Fi first when the tablet is offline. On the macOS-only layout, hold a volume key while powering on to open the menu, or run `sudo boot-switch next menu` in macOS.
 2. When there is a new version, "Update to N" is shown; hold to start. The tablet first downloads the new version's `installer.img` (96 MiB), checks it and writes it to the ESP in the place of the installation environment there. This step does not touch macOS, Android, Ubuntu or `boot_a`; if the network or the power goes, the environment there still works, and doing it again takes the download up where it stopped. When it does not fit on the ESP, nothing is written and the screen says how much it takes and how much is free.

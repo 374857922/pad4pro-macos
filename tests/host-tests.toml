@@ -1927,6 +1927,11 @@ mkdir "$OUT/sys"
 '''
 
 [[test]]
+name = "erhai-update"
+paths = ["tests/tools/test_erhai_update.py", "userland/update/", "tools/build-support/tablet.py", "tools/build-support/utilities.py"]
+run = "python3 tests/tools/test_erhai_update.py"
+
+[[test]]
 name = "installer-erhai-net"
 paths = ["boot/installer/erhai-net", "tests/installer/test_erhai_net.py"]
 run = "python3 tests/installer/test_erhai_net.py"
@@ -1948,7 +1953,7 @@ run = "python3 tests/installer/test_slots.py"
 
 [[test]]
 name = "installer-tablet"
-paths = ["tests/reuse.py", "tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
+paths = ["tests/reuse.py", "tests/installer/test_tablet.py", "tests/installer/test_install.py", "tools/installer/", "tools/build-support/tablet.py", "tools/boot-hook.py", "boot/menu/", "boards/erhai/board.toml"]
 run = "python3 tests/installer/test_tablet.py"
 
 [[test]]
