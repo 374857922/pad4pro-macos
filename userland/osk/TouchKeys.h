@@ -216,6 +216,13 @@ static inline void touch_shortcut(uint8_t modifiers, uint8_t usage, TouchReport 
     out[1].keys[usage / 8] = (uint8_t)(1u << usage % 8);
 }
 
+// Whether a key is down that repeats: not a modifier.
+static inline bool touch_holds(const TouchState *s) {
+    for (unsigned i = 0; i < sizeof(s->now.keys); ++i)
+        if (s->now.keys[i]) return true;
+    return false;
+}
+
 // Every key up, whatever still touches them.
 static inline TouchReports touch_release(TouchState *s) {
     TouchReports out = {{{0, 0, {0}}}, 0};

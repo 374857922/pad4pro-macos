@@ -1027,7 +1027,7 @@ run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
 [[test]]
 name = "osk-policy"
 paths = ["userland/osk/"]
-run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/osk/tests/osk_policy.cpp -o $OUT/t && $OUT/t"
+run = "c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all userland/osk/tests/osk_policy.cpp -o $OUT/t && $OUT/t userland/osk/tests/taps.txt"
 
 [[test]]
 name = "touch-keys"

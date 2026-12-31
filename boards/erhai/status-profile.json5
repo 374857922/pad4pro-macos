@@ -49,6 +49,16 @@
       notify: "org.erhai.sm8750-rotated.prefs",
     },
     {
+      id: "keyboard-on-tap",
+      kind: "preference-toggle",
+      label: { en: "Auto Keyboard", "zh-Hans": "自动弹键盘", "zh-Hant": "自動彈鍵盤" },
+      symbol: "keyboard",
+      // The on-screen keyboard (userland/osk) reads it at every touch.
+      domain: "org.erhai.inputmethod.touchkeyboard",
+      key: "IconOnly",
+      invert: true,
+    },
+    {
       id: "torch",
       kind: "iokit-level",
       label: { en: "Flashlight", "zh-Hans": "手电筒", "zh-Hant": "手電筒" },

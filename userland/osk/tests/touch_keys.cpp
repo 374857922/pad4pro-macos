@@ -221,7 +221,10 @@ static void testHeldModifiers() {
 
 static void testRelease() {
     Hands h;
-    h.down(kShift), h.down(kA);
+    h.down(kShift);
+    assert(!touch_holds(&h.state));  // it does not repeat
+    h.down(kA);
+    assert(touch_holds(&h.state));
     const TouchReport none = {};
     TouchReports out = touch_release(&h.state);
     assert(out.count == 1 && !memcmp(&out.report[0], &none, sizeof(none)) && h.idle());
