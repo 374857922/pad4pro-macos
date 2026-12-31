@@ -366,6 +366,16 @@ static void testParallelRows()
       joinedLit += (p & 0x00ffffffu) != 0;
     }
   CHECK(joinedSamples != 0 && joinedLit * 2 >= joinedSamples);
+
+  // A frame's damage and the cursor's old and new rectangles, all apart: no row of the third is left out.
+  Plan apart;
+  apart.count = 3;
+  for (int32_t i = 0; i < 3; i++) apart.rect[i] = {40 * i, 40 * i, 12, 13 + i};
+  Rect bands[gopcopy::kMaxBands];
+  const unsigned bandCount = gopcopy::buildBands(apart, bands);
+  int32_t rows = 0;
+  for (unsigned i = 0; i < bandCount; i++) rows += bands[i].h;
+  CHECK(bandCount == 18 && rows == 13 + 14 + 15);
 }
 
 // The reference: pixel by pixel from the definitions (base converted, black outside it, the glyph blended where it lies).

@@ -72,7 +72,6 @@ using gopcompose::Rect;
 extern "C" task_t kernel_task;
 
 SYSCTL_DECL(_machdep);
-static constexpr unsigned kCopyThreads = 6;   // the bands a composition's rows are divided into
 
 static bool gFrameTimed;     // a frame is under way whose deadline the GPU's clock follows: one at a time, also as the other display takes over
 
@@ -698,7 +697,7 @@ bool NativeGopDisplay::startPanel(IOService *provider)
     GOPLOG("composition: layer 0 the frame, layer 1 the cursor blended over it; a swap completes once its frame or cursor is on the "
            "panel; a frame is copied only once the GPU retired its fence, in %u bands, a fence-covered one only where its dirty region "
            "says it changed: %u panel pixels outside that are checked after each, one that differs turns damage off for the boot; the "
-           "whole panel again every %u s while frames come\n", kCopyThreads, gopcompose::kAuditPoints, kWholeSeconds);
+           "whole panel again every %u s while frames come\n", gopcopy::kCopyThreads, gopcompose::kAuditPoints, kWholeSeconds);
     if (!readFramebuffer())
         return false;
     IOMemoryDescriptor *memory = IOMemoryDescriptor::withPhysicalAddress(fVideoPhys, fVideo.v_rowBytes * fVideo.v_height,
@@ -3015,17 +3014,12 @@ bool NativeGopDisplay::compose(const gopcompose::Plan &plan, const Job &job, IOS
     if (base && !haveBase) return true;
     bool aborted = false;
     BandJob shared = {this, &baseRows, &cursorRows, haveBase, haveCursor, &o, &onPanel, &job, nullptr, 0};
-    Band bands[16] = {};
-    unsigned bandCount = 0;
-    for (unsigned i = 0; i < plan.count && bandCount < 16; i++) {
-        const Rect &r = plan.rect[i];
-        const unsigned count = gopcopy::sliceCount(r.y, static_cast<int32_t>(r.bottom()), kCopyThreads);
-        for (unsigned j = 0; j < count && bandCount < 16; j++) {
-            const gopcopy::RowSlice slice = gopcopy::sliceAt(r.y, static_cast<int32_t>(r.bottom()), kCopyThreads, j);
-            bands[bandCount].shared = &shared;
-            bands[bandCount].rect = {r.x, slice.y0, r.w, slice.y1 - slice.y0};
-            ++bandCount;
-        }
+    Rect rects[gopcopy::kMaxBands];
+    const unsigned bandCount = gopcopy::buildBands(plan, rects);
+    Band bands[gopcopy::kMaxBands] = {};
+    for (unsigned i = 0; i < bandCount; i++) {
+        bands[i].shared = &shared;
+        bands[i].rect = rects[i];
     }
     IOLock *bandLock = shared.doneLock = bandCount > 1 ? IOLockAlloc() : nullptr;
     for (unsigned i = 1; i < bandCount; i++) {
