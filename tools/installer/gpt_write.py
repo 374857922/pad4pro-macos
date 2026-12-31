@@ -28,6 +28,12 @@ def copies(saved):
         found.append([(first, entries), (own, header)])
     if not found[0][1][0] > found[1][1][0] == 1:
         raise ValueError('sgdisk saved the two copies at other places')
+    # Some tablets come with a copy at the end that names itself as the other one: sgdisk keeps that, and its --verify refuses it.
+    for copy, other in zip(found, (found[1][1][0], found[0][1][0])):
+        own, header = copy[1]
+        size = struct.unpack_from('<I', header, 12)[0]
+        header = header[:16] + bytes(4) + header[20:32] + struct.pack('<Q', other) + header[40:]
+        copy[1] = own, header[:16] + struct.pack('<I', zlib.crc32(header[:size])) + header[20:]
     return found
 
 

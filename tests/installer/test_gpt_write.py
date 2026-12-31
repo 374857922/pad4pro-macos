@@ -3,10 +3,12 @@
 """A partition table written by gpt_write.py over sgdisk's own, with the power going after each of its writes."""
 from pathlib import Path
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/installer'))
@@ -45,6 +47,19 @@ class Write(unittest.TestCase):
         self.assertEqual(self.moved(), ['81919'])
         self.sgdisk(*NEW)
         self.assertEqual(self.disk.read_bytes(), written)
+
+    def test_a_copy_that_names_itself_as_the_other_one(self):
+        last = os.path.getsize(self.disk) // 512 - 1
+        with self.disk.open('r+b') as disk:
+            disk.seek(last * 512)
+            header = disk.read(92)
+            header = header[:16] + bytes(4) + header[20:32] + struct.pack('<Q', last) + header[40:]
+            disk.seek(last * 512)
+            disk.write(header[:16] + struct.pack('<I', zlib.crc32(header)) + header[20:])
+        self.assertNotIn('No problems found', self.sgdisk('--verify'))
+        gpt_write.write(self.disk, NEW)
+        self.assertIn('No problems found', self.sgdisk('--verify'))
+        self.assertEqual(self.moved(), ['81919'])
 
     def test_one_copy_is_whole_after_each_write(self):
         before, seen = self.disk.read_bytes(), []
