@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The 32-bit window of sm8750-wifi-iova=1: a translating context bank for the endpoint's stream (0x1401) that maps the DMA window
+// The endpoint's 32-bit window: a translating context bank for the endpoint's stream (0x1401) that maps the DMA window
 // in 2 MiB blocks. XNU's memory on this SoC is all above 4 GiB, so with a bypassing stream, where a bus address is a physical
 // address, no address given to the chip fits 32 bits; the data path's rings take 32-bit ones.
 //
@@ -195,7 +195,7 @@ inline Plan plan(uint16_t stream, uint64_t windowBytes, Read rd)
   } else {
     p.slot = freeSlot;
   }
-  // The stream's own bank (a bypass bank level 3 gave it) counts as free; any other bank with translation on belongs to someone.
+  // The stream's own bank counts as free; any other bank with translation on belongs to someone.
   const unsigned own = p.reuse && ((p.s2cr >> 16) & 3u) == 0 ? (p.s2cr & 255u) : ~0u;
   for (unsigned b = p.banks - 1; b-- > 0;) {
     if ((used[b / 64] >> (b % 64)) & 1u) continue;

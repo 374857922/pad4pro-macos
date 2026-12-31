@@ -35,7 +35,7 @@ static constexpr uint64_t kMsiAddress = 0x120c01000ull;
 static int failures;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
-static constexpr uint64_t kBusBase = 0x20000000;        // the window's bus address, as sm8750-wifi-iova=1 gives it
+static constexpr uint64_t kBusBase = 0x20000000;        // the window's bus address
 static constexpr uint32_t kWindowBytes = 32u << 20;
 
 static uint32_t get32(const uint8_t *at)

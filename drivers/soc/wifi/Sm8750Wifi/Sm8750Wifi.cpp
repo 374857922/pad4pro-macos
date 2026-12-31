@@ -5,7 +5,6 @@
 //   6 the copy engine, the transport and the first scan (WifiLink.h), 7 the joins (WifiSta.h), 8 the data path (WifiDp.h).
 // After a failure or a system sleep the pass starts again from level 2. Kernel arguments:
 //   sm8750-wifi=N            0, the default: the chip is never touched; anything else runs the radio
-//   sm8750-wifi-iova=1       the endpoint's stream translates a 32-bit window; 0: it bypasses, with physical addresses
 //   sm8750-wifi-country=XX   the radio's country; without it the firmware keeps its own domain
 //   sm8750-wifi-phy=N        the most wanted PHY of a join (WifiHtVht.h PhyKind)
 //   sm8750-wifi-sleepoff=N   at a system sleep: 2, the default, powers the radio down until the wake; 1 until the next boot; 0
@@ -36,10 +35,6 @@
 #include "CmdDbCopy.h"
 #include "Sm8750WifiNet.h"
 #include "Sm8750WifiRadio.h"
-#include "Sm8750SmmuStream.h"
-using sm8750smmu::SmmuPlan;
-using sm8750smmu::applySmmuStream;
-using sm8750smmu::planSmmuStream;
 #include "WifiAwdlBridge.h"
 #include "WifiBa.h"
 #include "WifiBringup.h"
@@ -83,7 +78,7 @@ vm_offset_t ml_stack_remaining(void);
 namespace {
 
 struct Args {
-  uint32_t level, iova, l8status, sleepOff, phy, apple80211;
+  uint32_t level, l8status, sleepOff, phy, apple80211;
   bool nativeBoot;
   char country[3];   // empty keeps the firmware's own domain
 };
@@ -95,7 +90,6 @@ char gCountryWanted[3];
 void readArgs()
 {
   gArgs.level = bootArg("sm8750-wifi", 0);
-  gArgs.iova = bootArg("sm8750-wifi-iova", 0);
   gArgs.l8status = bootArg("sm8750-wifi-l8status", 5000);
   if (gArgs.l8status && gArgs.l8status < 500) gArgs.l8status = 500;
   gArgs.sleepOff = bootArg("sm8750-wifi-sleepoff", 2);
@@ -817,17 +811,12 @@ void reportLink(const LinkState &l)
   note("level 3: step %d (%s)", l.step, l.error ? errorName(l.error) : "done");
 }
 
-// =========================================================================================== level 3's tail: the SMMU stream
-// The endpoint's stream (0x1401) through a bypass context bank, exactly as Sm8750Dwc3 gives stream 0x40 and NativeUfs the UFS one
-// (SmmuStream.h): a free group and a free bank, nothing of an existing UFS / GPU / USB entry touched, and an entry the firmware
-// already left that bypasses is kept as it is.
+// ================================================================================================== level 4: DMA, BAR0, MHI
 IOMemoryMap *gSmmuMap;
 uintptr_t gSmmuVa;
-unsigned gEndpointBank = ~0u, gSmmuPages = 0;   // stream 0x1401's bypass bank (level 3's tail), for the fault report
 
 uint32_t smmuRead(uint32_t off) { return rd32(gSmmuVa + off); }
 
-// Mapped on demand, by level 3's tail and by the 32-bit window.
 bool mapSmmu()
 {
   if (gSmmuVa) return true;
@@ -843,45 +832,12 @@ bool mapSmmu()
   return true;
 }
 
-bool smmuStream(uint16_t stream)
-{
-  if (!mapSmmu()) return false;
-  const SmmuPlan p = planSmmuStream(stream, kSmmuBytes, smmuRead);
-  note("SMMU stream %#x: groups %u banks %u pages %u; %s slot %u (smr %08x s2cr %08x sctlr %08x cbar %08x cba2r %08x) -> %s bank %u%s%s",
-       stream, p.groups, p.banks, p.pages, p.reuse ? "existing entry" : "free", p.slot, p.smr, p.s2cr, p.sctlr, p.cbar, p.cba2r,
-       p.keep ? "keep" : "bypass", p.bank, p.error ? ": " : "", p.error ? p.error : "");
-  if (p.error) return false;
-  const uint64_t deadline = nowMs() + 100;
-  const char *failure = applySmmuStream(p, stream, smmuRead, [](uint32_t off, uint32_t v) { wr32(gSmmuVa + off, v); dsb(); },
-                                        [deadline] { return nowMs() >= deadline; });
-  note("SMMU stream %#x: %s (slot %u: smr %08x s2cr %08x)", stream, failure ? failure : p.keep ? "left as it was" : "bypass set",
-       p.slot, smmuRead(0x800 + 4 * p.slot), smmuRead(0xc00 + 4 * p.slot));
-  if (!failure && stream == kStreamEndpoint) {
-    gEndpointBank = p.bank;
-    gSmmuPages = p.pages;
-  }
-  return failure == nullptr;
-}
-
-// ================================================================================================== level 4: DMA, BAR0, MHI
-// The DMA window: one physically contiguous range below 2^36 (what ath12k and the 13T's cnss2 both allow this chip).
-// With sm8750-wifi-iova=1 (what tools/build sets), SM8750 PCIe0 and apps_smmu are hardware cache-coherent (sm8750.dtsi pcie0/apps_smmu
-// dma-coherent), so the CPU uses XNU's normal WB-RWA cached mapping directly and matches it in the SMMU stage-1 PTEs.
-// Only the bypass debug path (sm8750-wifi-iova=0) falls back to a write-combined alias.
+// The DMA window: one physically contiguous range below 2^36 (what ath12k and the 13T's cnss2 both allow this chip), given to
+// the chip at 32-bit addresses (iovaWindow() below). PCIe0 and the SMMU are cache-coherent (sm8750.dtsi, dma-coherent), so
+// the CPU uses XNU's cached mapping.
 IOBufferMemoryDescriptor *gDmaBuffer;
-IOMemoryMap *gDmaMap;
 Arena gArena;
 uint64_t gDmaPa;
-
-void cleanToPoc(const void *start, size_t length)
-{
-  uint64_t ctr = 0;
-  __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-  const uintptr_t line = uintptr_t(4) << ((ctr >> 16) & 15);
-  for (uintptr_t a = uintptr_t(start) & ~(line - 1); a < uintptr_t(start) + length; a += line)
-    __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
-  dsb();
-}
 
 bool dmaWindow()
 {
@@ -901,41 +857,24 @@ bool dmaWindow()
   }
   IOByteCount contiguous = 0;
   const uint64_t pa = buffer->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
-  uint8_t *cached = static_cast<uint8_t *>(buffer->getBytesNoCopy());
-  if (!pa || !cached || contiguous < bytes || pa + bytes > (1ull << 36)) {
+  uint8_t *va = static_cast<uint8_t *>(buffer->getBytesNoCopy());
+  if (!pa || !va || contiguous < bytes || pa + bytes > (1ull << 36)) {
     buffer->complete();
     buffer->release();
     note("dma: the window is not usable (pa %#llx contiguous %llu)", (unsigned long long)pa, (unsigned long long)contiguous);
     return false;
   }
-  bzero(cached, size_t(bytes));
-  uint8_t *va = nullptr;
-  if (gArgs.iova) {
-    dsb();
-    va = cached;
-  } else {
-    cleanToPoc(cached, size_t(bytes));
-    gDmaMap = buffer->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
-    va = gDmaMap ? reinterpret_cast<uint8_t *>(gDmaMap->getVirtualAddress()) : nullptr;
-    if (!va) {
-      buffer->complete();
-      buffer->release();
-      note("dma: no write-combined mapping of the window");
-      return false;
-    }
-  }
+  bzero(va, size_t(bytes));
+  dsb();
   gDmaBuffer = buffer;
   gDmaPa = pa;
-  // sm8750-wifi-iova=1: the chip's addresses are the 32-bit window's, which the SMMU translates to this range (iovaWindow()
-  // below, called once stream 0x1401 has its bank); otherwise they are physical, which only works while the stream bypasses.
-  arenaInit(gArena, va, gArgs.iova ? uint64_t(kIovaWindowBase) : pa, uint32_t(bytes));
-  note("dma: %llu MiB at %#llx (%s mapping %p), the endpoint's addresses are %s",
-       (unsigned long long)(bytes >> 20), (unsigned long long)pa, gArgs.iova ? "cached dma-coherent" : "write-combined", va,
-       gArgs.iova ? "this window's 32-bit addresses (stream 0x1401 translates)" : "physical (stream 0x1401 bypasses)");
+  arenaInit(gArena, va, kIovaWindowBase, uint32_t(bytes));
+  note("dma: %llu MiB at %#llx (mapping %p), at %#x for the endpoint", (unsigned long long)(bytes >> 20), (unsigned long long)pa,
+       va, kIovaWindowBase);
   return true;
 }
 
-// ---- the 32-bit window for the endpoint's stream (WifiSmmuWindow.h), with sm8750-wifi-iova=1 ----
+// ---- the 32-bit window for the endpoint's stream (WifiSmmuWindow.h) ----
 // The page table is a buffer of its own, not part of the window: the chip can reach every byte of the window, and its own
 // translation tables must not be among them. The context bank uses coherent WBWA/ISH walks (sm8750.dtsi apps_smmu dma-coherent).
 IOBufferMemoryDescriptor *gIovaTable;
@@ -1346,8 +1285,8 @@ void rasReport()
          reads, data, bare, bare ? "errors: a read the SMMU or the NoC refused" : data ? "the reads were served" : "no answer");
 }
 
-// The image as the chip reads it: the boot loader's buffer and the file's parts in the window, read through its write-combined
-// mapping (DRAM), against the stock file's identity.
+// The image as the chip reads it: the boot loader's buffer and the file's parts in the window, against the
+// stock file's identity.
 struct ImageParts {
   Span spans[1 + kMhiMaxSegments];
   unsigned count = 0, fileFrom = 0;   // the file is spans[fileFrom .. count)
@@ -1415,11 +1354,9 @@ void dmaReport(const LinkState &link)
   note("dma: SMMU sCR0 %08x, global fault sGFSR %08x sGFSYNR0 %08x sGFSYNR1 %08x (stream %#x) sGFSYNR2 %08x sGFAR %08x:%08x",
        smmuRead(0x000), smmuRead(0x048), smmuRead(0x050), smmuRead(0x054), smmuRead(0x054) & 0xffffu, smmuRead(0x058),
        smmuRead(0x044), smmuRead(0x040));
-  const bool window = gArgs.iova && !gIovaPlan.error && gIovaPlan.cb;
-  const unsigned bank = window ? gIovaPlan.bank : gEndpointBank;
-  if (bank == ~0u) return;
-  const uint32_t cb = window ? gIovaPlan.cb : (gSmmuPages + bank) * 4096u;
-  note("dma: SMMU bank %u (%s): sctlr %08x fsr %08x far %08x:%08x fsynr0 %08x", bank, window ? "the 32-bit window" : "bypass",
+  const uint32_t cb = gIovaPlan.cb;
+  if (gIovaPlan.error || !cb) return;
+  note("dma: SMMU bank %u: sctlr %08x fsr %08x far %08x:%08x fsynr0 %08x", gIovaPlan.bank,
        smmuRead(cb + iova::kCbSctlr), smmuRead(cb + iova::kCbFsr), smmuRead(cb + 0x064), smmuRead(cb + 0x060), smmuRead(cb + 0x068));
 }
 
@@ -1708,11 +1645,9 @@ int level4(const LinkState &link)
        "given to the device at READY, as the MHI host does",
        (unsigned long long)contextBus, kMhiChannels, kMhiEventRings, (unsigned long long)contexts.eventBus[0],
        (unsigned long long)contexts.eventBus[1], (unsigned long long)contexts.commandBus);
-  // The image reaches the chip through the write-combined mapping only: everything written so far is pushed out before the doorbell
-  // (the dsb above; barWr ends every register write with another).
-  note("level 4: the image: %u bytes at bus %#llx (%s), aligned to %llu KiB; the vector table at %#llx", plan.layout.sblBytes,
-       (unsigned long long)plan.sblBus, gArgs.iova ? "the 32-bit window, translated by the SMMU" : "physical, the stream bypasses",
-       (unsigned long long)(arenaAlign(kMhiSblBytes) >> 10), (unsigned long long)plan.tableBus);
+  // Everything written so far is ordered before the doorbell by the dsb above; barWr ends every register write with another.
+  note("level 4: the image: %u bytes at bus %#llx, aligned to %llu KiB; the vector table at %#llx", plan.layout.sblBytes,
+       (unsigned long long)plan.sblBus, (unsigned long long)(arenaAlign(kMhiSblBytes) >> 10), (unsigned long long)plan.tableBus);
   dumpMhi("before the doorbell", boot);
   rasArm();
   deferStart();   // from the doorbell on, the console must not hold this thread
@@ -6651,8 +6586,8 @@ bool Sm8750Wifi::start(IOService *provider)
   if (gArgs.level) allocateLists();
   note("start: sm8750-wifi=%u (WCN7860 %04x:%04x on PCIe0 %#llx)", gArgs.level, kEndpointVendor, kEndpointDevice,
        (unsigned long long)kParf);
-  note("options: iova %u, sleepoff %u, phy %u, apple80211 %u, native-boot %u, l8status %u ms", gArgs.iova, gArgs.sleepOff,
-       gArgs.phy, gArgs.apple80211, gArgs.nativeBoot ? 1u : 0u, gArgs.l8status);
+  note("options: sleepoff %u, phy %u, apple80211 %u, native-boot %u, l8status %u ms", gArgs.sleepOff, gArgs.phy,
+       gArgs.apple80211, gArgs.nativeBoot ? 1u : 0u, gArgs.l8status);
   setProperty("sm8750-wifi", gArgs.level, 32);
   if (gArgs.level) gProfileLock = IOLockAlloc();
   // en0's way in (Sm8750WifiNet.h) and Sm8750AirLink's AWDL bridge exist before Sm8750Wifi registers.
@@ -6943,20 +6878,6 @@ void Sm8750Wifi::runPass(uint32_t pass)
   }
   note("level 3: done (L0 at Gen%u x%u, the endpoint answers 17cb:110e, BAR0 %llu KiB at %#llx)", (link.linkStatus >> 16) & 0xfu,
        (link.linkStatus >> 20) & 0x3fu, (unsigned long long)(link.barBytes / 1024), (unsigned long long)link.barAddress);
-  // The endpoint's SMMU stream is set up once: the controller's reset in a restart's level 3 leaves the SMMU as it was (and its
-  // translation, iovaWindow below, in place).
-  if (pass > 1) {
-    note("level 3: the SMMU's stream for the endpoint is kept from pass 1");
-  } else {
-    stage(kStepBar + 1, "the SMMU: the endpoint's stream through a bypass context bank");
-    if (!smmuStream(kStreamEndpoint)) {
-      stage(-(kStepBar + 1), "level 3: the endpoint's SMMU stream was not set up; no DMA is started");
-      safeOff(gHw);
-      chipPut();
-      e.failed = true;
-      return;
-    }
-  }
   if (stopAsked()) return;
 
   // ---- level 4 ---------------------------------------------------------------------------------------------------------
@@ -6970,8 +6891,8 @@ void Sm8750Wifi::runPass(uint32_t pass)
     e.failed = true;
     return;
   }
-  static bool iovaReady;   // the window's translation, once (a restart keeps it)
-  if (gArgs.iova && !iovaReady) {
+  static bool iovaReady;   // once: the PCIe controller's reset in a restart leaves the SMMU as it was
+  if (!iovaReady) {
     if (!iovaWindow()) {
       stage(-400, "level 4: the window's 32-bit addresses were not set up; nothing was given to the endpoint");
       safeOff(gHw);
