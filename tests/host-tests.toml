@@ -1723,10 +1723,10 @@ paths = [
   "tests/kernel/test_page_ends.c",
 ]
 run = '''
-for f in vm_map_enter_fill_last_page vnode_pagein_after_end vm_map_copy_trim_to_target; do
+for f in vm_map_enter_fill_last_page vnode_pagein_after_end cluster_pageout_after_end vm_map_copy_trim_to_target; do
   sed -n "/^+$f($/,/^+}$/p" \
     kernel/patches/xnu-12377.121.6/local/vm-16-KiB-pages-for-programs-on-a-kernel-of-4-KiB-pages.patch \
-    | sed 's/^+//; 1s/^/static '"$([ $f = vnode_pagein_after_end ] && echo bool || echo void)"' /'
+    | sed 's/^+//; 1s/^/static '"$(case $f in vnode_pagein*) echo bool;; cluster*) echo int;; *) echo void;; esac)"' /'
 done > "$OUT/ends.h"
 cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$OUT" tests/kernel/test_page_ends.c -o "$OUT/t"
