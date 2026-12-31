@@ -42,9 +42,9 @@ constexpr unsigned kPaBits[6] = {32u, 36u, 40u, 42u, 44u, 48u};
 
 constexpr uint64_t kOutMask = 0x0000fffffffff000ull;
 constexpr uint64_t kDescTable = 3ull;
-// VMSAv8-64 L3 page descriptor: AF | SH=ISH | AP[1]=RW | AttrIndx=1 (WB-RWA) | UXN | PXN | Page(3).
+// VMSAv8-64 L3 page descriptor: nG | AF | SH=ISH | AP[1]=RW | AttrIndx=1 (WB-RWA) | UXN | PXN | Page(3).
 constexpr uint64_t kDescPageCoherent =
-    (1ull << 10) | (3ull << 8) | (1ull << 6) | (1ull << 2) | (1ull << 54) | (1ull << 53) | 3ull;
+    (1ull << 11) | (1ull << 10) | (3ull << 8) | (1ull << 6) | (1ull << 2) | (1ull << 54) | (1ull << 53) | 3ull;
 
 inline uint32_t tcr2For(unsigned pasize) { return (pasize & 7u) | (7u << 15); }
 inline uint32_t ttbrHi(uint64_t pa, unsigned bank) { return uint32_t(pa >> 32) | ((bank & 0xffu) << 16); }

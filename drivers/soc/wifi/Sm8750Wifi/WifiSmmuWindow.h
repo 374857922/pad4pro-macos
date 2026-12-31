@@ -65,11 +65,14 @@ constexpr unsigned kPaBits[6] = {32, 36, 40, 42, 44, 48};
 // ---- the descriptors ----
 constexpr uint64_t kOutMask = 0x0000fffffffff000ull;
 constexpr uint64_t kDescTable = 3, kDescBlock = 1;
+// nG: the translation is the ASID's own (io-pgtable-arm.c sets it on every stage-1 leaf). Without it an entry serves every bank,
+// and the windows of different drivers start at the same addresses.
+constexpr uint64_t kNg = 1ull << 11;
 constexpr uint64_t kAf = 1ull << 10, kXn = 1ull << 54, kPxn = 1ull << 53;
 // Stage 1, attribute index 0 (NC), read-write at any privilege level, accessed, never executable (QUP/audio).
-constexpr uint64_t kLeafRw = kAf | 1ull << 6 | kXn | kPxn;
+constexpr uint64_t kLeafRw = kNg | kAf | 1ull << 6 | kXn | kPxn;
 // Stage 1, attribute index 1 (MAIR0 0xff WB-RWA), inner-shareable (SH 11b), read-write, accessed, never executable (PCIe0).
-constexpr uint64_t kLeafRwCoherent = kAf | (3ull << 8) | (1ull << 6) | (1ull << 2) | kXn | kPxn;
+constexpr uint64_t kLeafRwCoherent = kNg | kAf | (3ull << 8) | (1ull << 6) | (1ull << 2) | kXn | kPxn;
 constexpr uint64_t blockDesc(uint64_t pa, bool coherent = false)
 {
   return (pa & kOutMask) | (coherent ? kLeafRwCoherent : kLeafRw) | kDescBlock;
