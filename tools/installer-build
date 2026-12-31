@@ -464,7 +464,7 @@ def native(work):
         f'SDAM_HEADER_B64={sdam_header_b64}\nSDAM_OFFSET={stage0["sdam_offset"]}\nSESSION_SECONDS={seconds}\n'
         + LAYOUT['names']())
     kernel = (work / 'Image').read_bytes()
-    dtb = hook['place_ramoops'](hook['list_socs']((work / 'linux.dtb').read_bytes()),
+    dtb = hook['place_ramoops'](hook['without_displayport'](hook['list_socs']((work / 'linux.dtb').read_bytes())),
                                 BOARD['CONFIG']['boot']['firmware']['ramoops_base'])
     # Deterministic gzip: ABL inflates a gzip kernel, and the 66 MB Image would leave no room in boot_a.
     kernel_gz = gzip.compress(kernel, 9, mtime=0)
