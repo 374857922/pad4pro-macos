@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import functools
 import hashlib
 import html
+import json
 import os
 from pathlib import Path
 import posixpath
@@ -969,6 +970,20 @@ def touches(test, path):
     return path in test['paths'] or path.startswith(tuple(test['paths'])) and not path.endswith(('.md', '.license'))
 
 
+def passed_before(rev, test, env):
+    """The mark a test leaves once it has passed: its command, what its inputs are, and the files under its paths at rev. After a
+    rebase most of a series is the same."""
+    inputs = []
+    for need in test.get('needs', []):
+        given = os.environ.get(need)
+        pin = INPUTS.get(need, {}).get('pin')
+        inputs.append([given, given and os.path.exists(given) and os.stat(given).st_mtime_ns,
+                       pin and git('show', f'{rev}:{pin[0]}', check=False)])
+    tree = [line for line in git('ls-tree', '-r', rev).splitlines() if touches(test, line.split('\t', 1)[1])]
+    said = json.dumps([test['run'], inputs, tree, sys.version])
+    return input_cache() / 'passed' / hashlib.sha256(said.encode()).hexdigest()
+
+
 ERROR_AT = re.compile(r'([\w./+-]+\.\w+)(?::(\d+)(?::\d+)?: |", line (\d+))')
 
 
@@ -1015,7 +1030,7 @@ def check_tests(commits, diffs, release):
             if missing:
                 why = '; '.join(f'{n}: {INPUTS.get(n, {}).get("about", "not described")}' for n in missing)
                 skipped[test['name'], ', '.join(missing), why].append(short)
-            else:
+            elif release or not passed_before(rev, test, env).exists():
                 jobs.append((rev, short, test, env))
     for (name, missing, why), shorts in skipped.items():
         (fail if release else note)('tests', name, f'skipped at {", ".join(shorts)}: this host has no {why}',
@@ -1053,10 +1068,14 @@ def check_tests(commits, diffs, release):
 
         took, failed = [], defaultdict(list)
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-            for (rev, short, test, _), code, output, seconds in pool.map(run, jobs):
+            for (rev, short, test, env), code, output, seconds in pool.map(run, jobs):
                 took.append((seconds, test['name']))
                 if code:
                     failed[test['name']].append((rev, short, code, output))
+                    continue
+                mark = passed_before(rev, test, env)
+                mark.parent.mkdir(parents=True, exist_ok=True)
+                mark.touch()
         head = commits[-1][0]
         changed = {f.new for rev in diffs for f in diffs[rev]}
         for name, runs in failed.items():
@@ -1070,7 +1089,6 @@ def check_tests(commits, diffs, release):
     finally:
         for tree in trees.values():
             git('worktree', 'remove', '--force', tree, check=False)
-        git('worktree', 'prune', check=False)
         shutil.rmtree(temp, ignore_errors=True)
 
 
@@ -1124,6 +1142,9 @@ def check(base, head, merge_base, body, tests, release=False):
     if body is not None:
         check_description(body, commits, oversized)
     if tests:
+        # The tests take minutes: what is known by now can be fixed meanwhile.
+        for finding in ordered('FAIL'):
+            print(finding, file=sys.stderr, flush=True)
         check_tests(info, diffs, release)
     return len(commits) + len(merges), {p for f in whole for p in (f.old, f.new)}
 
