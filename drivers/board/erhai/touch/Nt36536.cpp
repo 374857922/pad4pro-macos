@@ -268,9 +268,9 @@ class ErhaiTouchHID : public IOService {
     uint32_t penReleases = 0, penIdFrames = 0, penBadChecksums = 0;
 
     // Native multi-touch screen and dev-only injection
-    // (lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311, 8 ms frame step).
+    // (lenzhang/UniXNU-xiaomipad8pro@ba3f4c833e93e47a319d8a6668f6b2baf06d4311).
     bool injectEnabled = false;
-    static constexpr uint32_t injectPeriodMs = 8;
+    static constexpr uint32_t injectPeriodMs = 2;   // the panel reports a finger 500 to 542 times a second (#1190)
     TouchScreen screen{"ErhaiTouch", "NT36536 Touch Screen", "ErhaiTouchScreen"};
 
     // Dev-only touch frame injection (allocated dynamically when erhai-touch-inject=1).
