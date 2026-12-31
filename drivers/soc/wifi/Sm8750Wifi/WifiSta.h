@@ -187,7 +187,7 @@ struct StaOptions {
   uint32_t profileWaitMs = kAssocProfileWaitMs;
   uint32_t stepMs = 3000;              // a command's answer (the start response, the peer map, the confirmation)
   uint32_t frameWaitMs = kAssocFrameWaitMs, frameTries = kAssocFrameTries;
-  uint32_t rescans = 3, scanWaitMs = kScanWaitMsDefault;
+  uint32_t rescans = 2, scanWaitMs = kScanWaitMsDefault;
   uint32_t paceMs = 20;                // between the many small commands of 704 and 707
   int32_t minRssi5 = -82;              // a 5 GHz access point weaker than this loses to a stronger 2.4 GHz one
   uint32_t phy = 0;                    // boot 10r: the most wanted (WifiHtVht.h kPhyLegacy, kPhyHt, kPhyVht)
@@ -1127,15 +1127,18 @@ inline uint32_t staSaePortAuth(Sta &s, uint32_t transaction, uint16_t status, co
   return uint32_t(d);
 }
 
-// The probe requests' rates (a probe request must carry them): the 5 GHz band's eight OFDM rates; the 2.4 GHz band's four
-// CCK rates and four OFDM ones, and the other four OFDM rates as extended rates (500 kb/s units, bit 7 basic).
-inline constexpr uint8_t kProbeIes5[] = {kDot11ElementRates, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
-inline constexpr uint8_t kProbeIes24[] = {kDot11ElementRates, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24,
-                                          kDot11ElementExtRates, 4, 0x30, 0x48, 0x60, 0x6c};
+// The probe requests' rates (a probe request must carry them): the 2.4 GHz band's four CCK rates and four OFDM ones, and the
+// other four OFDM rates as extended rates; then the 5 GHz band's eight OFDM rates (500 kb/s units, bit 7 basic). A scan of both
+// bands carries both, in this order, as mac80211's does (ieee80211_put_preq_ies).
+inline constexpr uint32_t kProbeIes24Bytes = 16;
+inline constexpr uint8_t kProbeIes[] = {kDot11ElementRates, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24,
+                                        kDot11ElementExtRates, 4, 0x30, 0x48, 0x60, 0x6c,
+                                        kDot11ElementRates, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c};
 
 // A scan's channels and probes by kind: 1, an active scan whose probes name each of `names` (`count` of them, the caller's:
 // the request points at them) on the 5 GHz channels the station may transmit on; 2, the same on 2.4 GHz (a network that hides
-// its name answers only a probe that names it); 3, passive over every channel. A kind with no channel of its own becomes 3.
+// its name answers only a probe that names it); 3, passive over every channel; 4, active over every channel, where the
+// firmware only listens on those the channel list marks passive. A kind with no channel of its own becomes 3.
 // Returns the kind planned; the identifiers are the caller's. Level 7's own scans and the menu's scans for names
 // (WifiNameScan.h) plan with it.
 inline uint32_t planDirected(WmiScanRequest &req, const ChanList *chanList, uint32_t kind, const WmiScanName *names,
@@ -1157,7 +1160,7 @@ inline uint32_t planDirected(WmiScanRequest &req, const ChanList *chanList, uint
         uint32_t keep = 0;
         for (uint32_t i = 0; i < req.channelCount; ++i) {
           const bool five = req.channels[i] >= 4900;
-          if ((kind == 1) == five) req.channels[keep++] = req.channels[i];
+          if (kind == 4 || (kind == 1) == five) req.channels[keep++] = req.channels[i];
         }
         req.channelCount = keep;
       }
@@ -1169,15 +1172,17 @@ inline uint32_t planDirected(WmiScanRequest &req, const ChanList *chanList, uint
   if (kind != 3) {
     req.ssids = names;
     req.ssidCount = count;
-    req.extraIe = kind == 1 ? kProbeIes5 : kProbeIes24;
-    req.extraIeLength = kind == 1 ? uint32_t(sizeof kProbeIes5) : uint32_t(sizeof kProbeIes24);
+    req.extraIe = kind == 1 ? kProbeIes + kProbeIes24Bytes : kProbeIes;
+    req.extraIeLength = kind == 1   ? uint32_t(sizeof kProbeIes) - kProbeIes24Bytes
+                        : kind == 2 ? kProbeIes24Bytes
+                                    : uint32_t(sizeof kProbeIes);
   }
   return kind;
 }
 
-// Level 7's own scan number `n` (0, 1, ...): the first is kind 1 (directed, 5 GHz), the second kind 2 (directed, 2.4 GHz), the
-// rest kind 3 (passive). `probe` holds the profile's name for the request while
-// its command is built. Returns the kind (1, 2, 3).
+// Level 7's own scan number `n` (0, 1, ...): the first is kind 4 (directed), the rest kind 3 (passive). Each covers every
+// channel: the choice and the candidates after it need all the network's access points. `probe` holds the profile's name for
+// the request while its command is built. Returns the kind.
 inline uint32_t planScan(const Sta &s, uint32_t n, WmiScanRequest &req, WmiScanName &probe)
 {
   renew(req);
@@ -1187,7 +1192,7 @@ inline uint32_t planScan(const Sta &s, uint32_t n, WmiScanRequest &req, WmiScanN
   probe = WmiScanName();
   probe.length = s.ssidLength <= kSsidMax ? s.ssidLength : kSsidMax;
   for (uint32_t i = 0; i < probe.length; ++i) probe.bytes[i] = s.ssid[i];
-  return planDirected(req, s.env.chanList, n < 2 ? n + 1 : 3u, &probe, 1);
+  return planDirected(req, s.env.chanList, n ? 3u : 4u, &probe, 1);
 }
 
 }  // namespace stadetail

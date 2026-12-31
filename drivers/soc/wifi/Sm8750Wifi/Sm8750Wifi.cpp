@@ -2,7 +2,7 @@
 // Sm8750Wifi: the Qualcomm WCN7860 Wi-Fi on PCIe0 of the SM8750, native at EL1. Facts and their sources: WifiHw.h.
 // The radio comes up in levels, each ending the pass where it fails with WLAN_EN low and PERST# asserted:
 //   2 power, 3 the PCIe link (WifiBringup.h), 4 the firmware over MHI (WifiMhi.h), 5 its QMI service (WifiWlfw.h),
-//   6 the copy engine, the transport and the first scans (WifiLink.h), 7 the joins (WifiSta.h), 8 the data path (WifiDp.h).
+//   6 the copy engine, the transport and the first scan (WifiLink.h), 7 the joins (WifiSta.h), 8 the data path (WifiDp.h).
 // After a failure or a system sleep the pass starts again from level 2. Kernel arguments:
 //   sm8750-wifi=N            0, the default: the chip is never touched; anything else runs the radio
 //   sm8750-wifi-iova=1       the endpoint's stream translates a 32-bit window; 0: it bypasses, with physical addresses
@@ -2528,9 +2528,9 @@ BoardMac boardMac(uint8_t *mac)
   return board;
 }
 
-// The level as a whole: twelve message steps, the regulatory wait, two scans, the data interface's version and rings, and two
-// waits for the radio's statistics (LinkOptions).
-constexpr uint32_t kLevel6Ms = kWmiTimeoutMs * 12 + 2000 + kScanWaitMsDefault * 2 + 4000 + 2000;
+// The level as a whole: thirteen message steps, the regulatory wait, the data interface's version and the scan (LinkOptions).
+constexpr uint32_t kLevel6Ms = kWmiTimeoutMs * 13 + 2000 + 2000 + kScanWaitMsDefault;
+WifiJoinRequest joinRequest();
 int level6(IOService *owner)
 {
   stage(600, "level 6: the copy engine, the host transport and the firmware's messages");
@@ -2544,7 +2544,7 @@ int level6(IOService *owner)
   if (gHttPlanned) httFill(gHtt);
   note("level 6: the receive rings: %s (a refill ring of %u buffers of %u bytes for the firmware, %u radio buffer rings of "
        "%u, an error ring of %u, %u status rings of %u buffers; the buffers return to software ring 1)",
-       gHttPlanned ? "planned and filled, announced after the first scan" : "not planned: the window has no room for them",
+       gHttPlanned ? "planned and filled, announced before the radio's parameters" : "not planned: the window has no room for them",
        kRxRefillEntries - 1, kRxBufferBytes, kRxRadios, kRxMacBufEntries, kRxErrDstEntries, kRxRadios, kRxMonStatusEntries - 1);
   // The data path's rings too, so that a buffer released during the scan finds its ring.
   gDpPlanned = false;
@@ -2556,6 +2556,8 @@ int level6(IOService *owner)
        kCeHostPipes[0].pipe, kCeHostPipes[1].pipe, kCeHostPipes[2].pipe, kCeHostPipes[3].pipe, posted, gCe.writes);
   LinkOptions options;
   options.htt = gHttPlanned ? &gHtt : nullptr;
+  // A join already asked for (a wake's, rearmJoin) looks for its network itself; the system's list follows it (bgScanTurn).
+  options.scan = !(joinRequest().canStart(nowMs()) && gUserControl.allowed(gUserControl.read()));
   // The station takes en0's address (Sm8750WifiEthernet's), the tablet's Wi-Fi address.
   const BoardMac board = boardMac(options.ownMac);
   options.ownMacSet = true;
@@ -2674,8 +2676,7 @@ int level6(IOService *owner)
       at += uint32_t(snprintf(ids + at, sizeof ids - at, "%s%#x", i ? ", " : "", gLink.unknownEvent[i]));
     note("level 6: %u event(s) this level knows nothing about: %s", gLink.unknownEvents, ids);
   }
-  // What each scan round saw (the first without the receive buffers, the second with them), the radio's own counters,
-  // the data interface and the rings, and every event identifier with its count.
+  // The data interface and the rings, and every event identifier with its count.
   note("level 6: the data interface: %s, version %s%u.%u, %u message(s) out, %u in (types %#x %#x %#x %#x), %u peer map(s); "
        "rings announced %u of %u; refill: %u buffer(s) given, the firmware's tail at %u; status buffers given back %u; error "
        "entries %u; radio buffer rings filled to %u and %u",
@@ -2683,38 +2684,6 @@ int level6(IOService *owner)
        gHtt.versionSeen ? "" : "not answered, ", gHtt.versionMajor, gHtt.versionMinor, gLink.httMessages, gHtt.t2hMessages,
        gHtt.t2hTypes[0], gHtt.t2hTypes[1], gHtt.t2hTypes[2], gHtt.t2hTypes[3], gHtt.peerMaps, gHtt.announced, kHttRings,
        gHtt.refillPosted, gHtt.refillTaken, gHtt.statusRecycled, gHtt.errorsSeen, gHtt.macBufFilled[0], gHtt.macBufFilled[1]);
-  for (uint32_t r = 0; r < 2; ++r) {
-    const ScanRound &round = gLink.rounds[r];
-    if (!round.ran) continue;
-    note("level 6: scan round %u (%s): %s, %u scan event(s), %u channel visit(s), %u management frame(s), %u network(s) new "
-         "in this round",
-         r + 1, r ? "with the receive buffers" : "before the receive buffers",
-         round.completed ? wmiScanReasonName(round.reason) : round.started ? "it did not report an end" : "it did not start",
-         round.scanEvents, round.channels, round.mgmtFrames, round.networks);
-    // The channel visits: frequency, noise floor, and the busy and receiving shares of the visit's cycles (a radio that hears
-    // the air has busy and receiving cycles even when it keeps no frame).
-    for (uint32_t i = 0; i < round.visits; i += 6) {
-      char line[260] = {};
-      uint32_t at = 0;
-      for (uint32_t k = i; k < round.visits && k < i + 6 && at + 40 < sizeof line; ++k) {
-        const ChanVisit &v = round.visit[k];
-        const uint32_t busy = v.cycles ? uint32_t(uint64_t(v.busy) * 100 / v.cycles) : 0;
-        const uint32_t rx = v.cycles ? uint32_t(uint64_t(v.rxFrames) * 100 / v.cycles) : 0;
-        at += uint32_t(snprintf(line + at, sizeof line - at, "%s%u: nf %d busy %u%% rx %u%%", k > i ? "; " : "", v.freq,
-                                int(v.noiseFloor), busy, rx));
-      }
-      note("level 6: round %u visits: %s", r + 1, line);
-    }
-    if (round.stats.seen)
-      note("level 6: round %u radio: nf %d, cycles %u (busy %u, receiving %u, transmitting %u), PHY errors %u; received: "
-           "statuses %u, MPDUs to the host %u and to the firmware %u (MSDUs %u and %u), MPDU errors %u, PHY errors %u (%u "
-           "dropped)",
-           r + 1, int(round.stats.noiseFloor), round.stats.cycles, round.stats.busyCycles, round.stats.rxCycles,
-           round.stats.txCycles, round.stats.phyErrCount, round.stats.statusRcvd, round.stats.httMpdus, round.stats.locMpdus,
-           round.stats.httMsdus, round.stats.locMsdus, round.stats.mpduErrs, round.stats.phyErrs, round.stats.phyErrDrop);
-    else
-      note("level 6: round %u radio: the statistics were not answered", r + 1);
-  }
   for (uint32_t i = 0; i < gLink.eventKinds; i += 8) {
     char line[200] = {};
     uint32_t at = 0;
@@ -2723,11 +2692,15 @@ int level6(IOService *owner)
                               gLink.eventCount[k].count));
     note("level 6: events by identifier: %s%s", line, gLink.eventKindsDropped && i + 8 >= gLink.eventKinds ? " (and more)" : "");
   }
-  note("level 6: the scan: %u channel(s) asked for, started %u, %u scan event(s), %u channel visit(s), %s%s",
-       gLink.request.channelCount, gLink.scanStarted ? 1u : 0u, gLink.scanEventsSeen, gLink.scanChannels,
-       gLink.scanCompleted ? wmiScanReasonName(gLink.scanReason) : "it did not report an end",
-       gLink.scanTimedOut ? " (after this driver stopped waiting for it)" : "");
-  publishScan(owner, gLink.scan);
+  if (options.scan) {
+    note("level 6: the scan: %u channel(s) asked for, started %u, %u scan event(s), %u channel visit(s), %s%s",
+         gLink.request.channelCount, gLink.scanStarted ? 1u : 0u, gLink.scanEventsSeen, gLink.scanChannels,
+         gLink.scanCompleted ? wmiScanReasonName(gLink.scanReason) : "it did not report an end",
+         gLink.scanTimedOut ? " (after this driver stopped waiting for it)" : "");
+    publishScan(owner, gLink.scan);
+  } else {
+    note("level 6: no scan: the join asked for looks for its network itself; the list published before stays");
+  }
   note("WMI MAC config: advertised=%u submitted=%u scan=%#x default-fw=%#x",
        gLink.macConfigSeen, gLink.macConfigSent, gLink.concurrentScanConfig, gLink.firmwareModeConfig);
   note("level 6: %u commands, %u events (%u extended capability), %u management frames (%u refused by the firmware's own "
@@ -2738,7 +2711,7 @@ int level6(IOService *owner)
        gCe.completions, gCe.refused, gCe.dropped);
   const bool handOff = gLink.step == kLinkHandOff;
   const bool done = gLink.step == kLinkDone || handOff;
-  note("level 6: %s after %llu ms (step %d: %s%s%s)", done ? "the scan is done" : "stopped",
+  note("level 6: %s after %llu ms (step %d: %s%s%s)", done ? "done" : "stopped",
        (unsigned long long)(nowMs() - started), done ? gLink.step : gLink.failedStep,
        linkStepName(done ? gLink.step : gLink.failedStep), done ? "" : ", ", done ? "" : linkErrorName(gLink.error));
   // Level 7 keeps the device and the rings: its own teardown comes after the join (level7()).
@@ -3308,10 +3281,7 @@ void staReport(void *, uint32_t what, uint32_t a, uint32_t b)
     return;
   case kStaRepScanPlan:
     note("level 7: our scan %u: %s on %u channel(s)", a,
-         (b & 0xff) == 1 ? "active, a probe naming the profile's network, 5 GHz (not radar)"
-         : (b & 0xff) == 2 ? "active, a probe naming the profile's network, 2.4 GHz"
-                           : "passive",
-         b >> 8);
+         (b & 0xff) == 3 ? "passive" : "active, a probe naming the profile's network", b >> 8);
     return;
   case kStaRepTeardown:
     note("level 7: the teardown: %s%s",
@@ -6505,6 +6475,8 @@ int level7(IOService *owner)
   }
   // the next pass may be a rejoin whose own scans need the radio, or the loop's end
   nameScanStop(ECANCELED, "the station's join ended");
+  // The join's own scans, over every channel, did not hear its network: the system chooses from what they heard.
+  if (gSta.error == kStaErrNotFound) publishScan(owner, gLink.scan);
   const uint64_t finishedAt = nowMs();
   recordAppleJoin(generation, 2, finishedAt);
   // an end that was not ours (the firmware's beacon miss, the access point's deauthentication or disassociation) makes the next
@@ -7047,8 +7019,8 @@ void Sm8750Wifi::runPass(uint32_t pass)
   if (rc) chipPut();   // level 6's failures end in safeOff as well
   writeSummary("level 6");
   e.level = 6;
-  stage(rc ? -613 : 613, rc ? "level 6 stopped before the scan was done" : "level 6: the scan is done");
-  note("level 6: %s; %s", rc ? "the scan did not finish" : "the scan is done",
+  stage(rc ? -613 : 613, rc ? "level 6 stopped before its end" : "level 6: done");
+  note("level 6: %s; %s", rc ? "it did not finish" : "done",
        rc ? "the pass ends here"
           : gLink.step == kLinkHandOff ? "level 7 joins on its virtual device" : "this driver stopped the scan, so level 7 has no virtual device");
   if (rc) {
