@@ -385,8 +385,7 @@ class Session {
     rec.on = now;
     if (rc || !now.read) return opt.blind ? Failure::none : Failure::rail;
     if (!now.enabled() || !now.ready()) return Failure::rail;
-    if (now.mv + 8 < kRails[i].mv || (!sharedRail(i) && now.mv > kRails[i].mv + 8)) return Failure::railVoltage;
-    return Failure::none;
+    return railAccepts(i, now.mv) ? Failure::none : Failure::railVoltage;
   }
   void railOff(unsigned i)
   {

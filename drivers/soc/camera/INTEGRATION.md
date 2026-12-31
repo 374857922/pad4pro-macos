@@ -9,7 +9,7 @@
 
 后摄：CCI0 master 1，地址 0x36，GPIO115/116，MCLK1/GPIO90，复位 PPID 0x88c，PHY4/600 MHz。前摄：GPIO4/5 软件 I²C，地址 0x10，MCLK4/GPIO93，TLMM7 复位，PHY5/368 MHz。两颗均为四条数据通道、24 MHz MCLK。
 
-专用轨：DOVDD ldob4/1800 mV；后摄 DVDD ldoi1/1200 mV、前摄 DVDD ldob11/1200 mV；AVDD ldob16/2800 mV；后摄对焦马达 ldob9/2800 mV。共享轨：后摄 ldoi3/880 mV、前摄 ldof1/880 mV，两颗均用 ldog3/1200 mV。共享轨按需开启，关闭相机绝不发 enable=0。对焦马达（CN3927，地址 0x0c）随后摄传感器一起上电，之后总线引脚才上拉、CCI 控制器才复位，在用的总线上不再有电源接入；停流时先把镜头分几步放回再断电。客户端用 `kSm8750CameraLiveLens` 请求镜头位置，马达出错不影响出图。
+专用轨：DOVDD ldob4/1800 mV；后摄 DVDD ldoi1/1200 mV、前摄 DVDD ldob11/1200 mV；AVDD ldob16/2800 mV；后摄对焦马达 ldob9/2800 mV，有的平板上别处把它保持在 2960 mV，所以最高接受 3008 mV。共享轨：后摄 ldoi3/880 mV、前摄 ldof1/880 mV，两颗均用 ldog3/1200 mV。共享轨按需开启，关闭相机绝不发 enable=0。对焦马达（CN3927，地址 0x0c）随后摄传感器一起上电，之后总线引脚才上拉、CCI 控制器才复位，在用的总线上不再有电源接入；停流时先把镜头分几步放回再断电。客户端用 `kSm8750CameraLiveLens` 请求镜头位置，马达出错不影响出图。
 
 ## 自动构建与打包
 

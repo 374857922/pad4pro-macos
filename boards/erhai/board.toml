@@ -660,12 +660,14 @@ spmi-channels = 0x0c500000
 [camera]
 chips = ["SmartSens.h"]          # the headers with the SensorChip of each `chip` below
 
-[camera.rails]                   # cmd-db name = [SPMI SID, LDO number, minimum millivolts]
-ldoi1 = [8, 1, 1200]
-ldob4 = [1, 4, 1800]
-ldob16 = [1, 16, 2800]
-ldob11 = [1, 11, 1200]
-ldob9 = [1, 9, 2800]
+# cmd-db name = [SPMI SID, LDO number, millivolts to ask for, highest millivolts to accept]. RPMh runs a rail at the highest of its
+# voters' requests. A PHY's rail also feeds other PHYs, whose requests are theirs to make: it has no fourth number.
+[camera.rails]
+ldoi1 = [8, 1, 1200, 1200]
+ldob4 = [1, 4, 1800, 1800]
+ldob16 = [1, 16, 2800, 2800]
+ldob11 = [1, 11, 1200, 1200]
+ldob9 = [1, 9, 2800, 3008]       # some units read 2960; 3008: Linux sm8750-mtp.dts, vreg_l9b_2p9; the CN3927 takes 2.3 to 5.5 V
 ldog3 = [6, 3, 1200]
 ldof1 = [5, 1, 880]
 ldoi3 = [8, 3, 880]

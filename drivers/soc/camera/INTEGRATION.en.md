@@ -9,7 +9,7 @@
 
 Rear: CCI0 master 1, address 0x36, GPIO115/116, MCLK1/GPIO90, reset PPID 0x88c, PHY4 at 600 MHz. Front: software I²C GPIO4/5, address 0x10, MCLK4/GPIO93, reset TLMM7, PHY5 at 368 MHz. Both use four lanes and 24 MHz MCLK.
 
-Sensor rails: DOVDD ldob4/1800 mV; rear DVDD ldoi1/1200 mV, front DVDD ldob11/1200 mV; AVDD ldob16/2800 mV; rear focus motor ldob9/2800 mV. Shared rails: rear ldoi3/880 mV, front ldof1/880 mV, and ldog3/1200 mV for both. Shared rails are enabled as needed and never receive enable=0 on shutdown. The focus motor (CN3927, address 0x0c) gets power together with the rear sensor; only then are the bus pins pulled up and the CCI controller reset, so no supply comes up on a bus in use. When the stream stops, the lens is let down in steps before the supply goes. Clients ask for a lens position with `kSm8750CameraLiveLens`; a motor fault does not stop the video.
+Sensor rails: DOVDD ldob4/1800 mV; rear DVDD ldoi1/1200 mV, front DVDD ldob11/1200 mV; AVDD ldob16/2800 mV; rear focus motor ldob9/2800 mV, accepted up to 3008 mV because something else holds it at 2960 mV on some tablets. Shared rails: rear ldoi3/880 mV, front ldof1/880 mV, and ldog3/1200 mV for both. Shared rails are enabled as needed and never receive enable=0 on shutdown. The focus motor (CN3927, address 0x0c) gets power together with the rear sensor; only then are the bus pins pulled up and the CCI controller reset, so no supply comes up on a bus in use. When the stream stops, the lens is let down in steps before the supply goes. Clients ask for a lens position with `kSm8750CameraLiveLens`; a motor fault does not stop the video.
 
 ## Automatic build and packaging
 

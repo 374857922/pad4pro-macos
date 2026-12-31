@@ -1506,7 +1506,7 @@ static void testBoard() {
   CHECK(r.b.stores==before && survey.mclk.read); verify(r.b);
 }
 static bool sensorRailsOff(const Board &b) {
-  for (unsigned i=0;i<kRailCount;++i) if (!kRails[i].phy && b.railOn(i)) return false;
+  for (unsigned i=0;i<kRailCount;++i) if (!sharedRail(i) && b.railOn(i)) return false;
   return true;
 }
 static bool phyRailsOn(const Board &b, const Sensor &s) { return b.railOn(s.phyRails[0]) && b.railOn(s.phyRails[1]); }
@@ -1896,6 +1896,20 @@ static void testLens() {
     CHECK(l.r.ops.lensReady.front() == (fault == 2) && !l.r.ops.lensReady.back());
     CHECK(!l.r.b.railOn(kRailRearLens));
     verify(l.r.b);
+  }
+  for (const auto &[mv, works] : {std::pair{2960, true}, {3008, true}, {3100, false}}) {   // another voter holds the supply above the request
+    LiveRun l(false);
+    l.r.b.wrongMv = kRailRearLens;
+    l.r.b.wrongMvValue = uint16_t(mv);
+    const auto &res = l.run();
+    CHECK(res.ok && l.r.ops.liveFrames == 8 && l.r.ops.lensReady == std::vector<bool>{works} && !l.r.b.railOn(kRailRearLens));
+    verify(l.r.b);
+  }
+  for (const auto &[mv, works] : {std::pair{2960, true}, {3100, false}}) {   // and has it on before the camera
+    LiveRun l(false);
+    l.r.b.ldo[kRailRearLens].en = 0x80;
+    l.r.b.ldo[kRailRearLens].mv = uint16_t(mv);
+    CHECK(l.run().ok && l.r.ops.lensReady == std::vector<bool>{works} && l.r.b.railOn(kRailRearLens));
   }
   {   // the front camera has none
     LiveRun l(true);
