@@ -2,7 +2,7 @@
 /* The external display's frames drawn at the size of its mode (Adreno830Scale.h): what the 2D engine is told, behind whose jobs it runs, how
  * a job that goes wrong ends, and what stays wired. */
 #include "GpuRig.h"
-#include "Adreno830Scale.h"
+#include "Adreno830Mirror.h"
 #include <thread>
 
 struct Blit {std::map<uint32_t,uint32_t> regs;};
@@ -199,10 +199,91 @@ static void endings()
     CHECK(s.draw()!=kIOReturnSuccess);
 }
 
+/* The caller's memory is the destination, including its offset, padding and pixels outside the rectangle. */
+static void virtualPicture()
+{
+    unsigned char raw[1+0x1b0]={};
+    auto put=[&](unsigned at,uint32_t value) {std::memcpy(raw+1+at,&value,4);};
+    put(0,1);put(4,2);put(8,13);put(16,17);put(24,19);put(32,1<<13);
+    put(0x48,640);put(0x4c,360);put(0x70,320);put(0x74,180);
+    put(0x28,4<<16);put(0x38,600<<16);put(0x40,360<<16);
+    put(0x60,12);put(0x64,8);put(0x68,280);put(0x6c,160);
+    int draws=0,callbacks=0;
+    IOReturn result=kIOReturnSuccess;
+    const auto copy=[&](bool port=true,size_t size=432) {
+        return mirrorTransfer(raw+1,size,port,[&](const MirrorRequest &,GpuScale &r) {
+            ++draws;
+            CHECK(r.source.x==4 && r.source.w==600 && r.source.h==360);
+            r.pixels=gpuScalePixels(640,360);
+            uint32_t words[Adreno830ScaleWords];
+            Adreno830Output out{{64,1344,4,0,0},0x430,false};
+            auto drawsOf=[&] {return decode(words,adreno830ScaleWords(r,0x10000,0x20000,words,&out));};
+            const auto partial=drawsOf();
+            CHECK(partial.size()==1);
+            const auto &b=partial.back();
+            CHECK(b.regs.at(0x8c17)==0x430 && b.regs.at(0x8c1a)==21 && pair(b,0x8c18)==0x20040);
+            CHECK(!pair(b,0x8c20) && b.regs.at(0x8505)==A8XX_REG_XY(12,8) && b.regs.at(0x8506)==A8XX_REG_XY(291,167));
+            CHECK(b.regs.at(0x8501)==4<<8 && b.regs.at(0x8502)==603<<8);
+            out.clear=true;
+            CHECK(drawsOf().size()==2);
+            return result;
+        },[&](const MirrorRequest &q) {
+            CHECK(q.callback==13 && q.context==17 && q.info==19 && draws==1);
+            ++callbacks;
+            return kIOReturnSuccess;
+        });
+    };
+    CHECK(copy(false)==kIOReturnNotReady && copy(true,431)==kIOReturnBadArgument && copy(true,433)==kIOReturnBadArgument);
+    for(unsigned at:{0x78,0x90,0x20,0x28,0x3c,0x60,0x70,0x110,0x124,0x138,0x14c,0x160,0x174,0x188,0x19c}) {
+        uint32_t was;std::memcpy(&was,raw+1+at,4);
+        put(at,at==0x60?41:at==0x70?0:1);CHECK(copy()!=kIOReturnSuccess);put(at,was);
+    }
+    put(32,2<<13);CHECK(copy()==kIOReturnUnsupported);put(32,1<<13);
+    put(36,1u<<(54-32));CHECK(copy()==kIOReturnUnsupported);   /* SymmetricScaling */
+    put(36,1u<<(53-32));                                     /* DestinationSurfaceDisplayBound */
+    CHECK(!draws && !callbacks && !copy() && callbacks==1);
+    result=kIOReturnIOError;
+    CHECK(copy()==kIOReturnIOError && callbacks==1);
+    put(8,0);result=kIOReturnSuccess;
+    CHECK(!copy(false) && callbacks==1 && draws==3);
+}
+
+static void mirrorOrder()
+{
+    Scale s;
+    IOSurface *target=Rig::surface(2,320*4*180,{&s.app.task});
+    MirrorSurface from,to;
+    s.frame->retain();from.object=s.frame;from.memory=s.frame->memory;from.bytes=s.frame->bytes;
+    from.offset=0;from.pixels=s.request.pixels;from.format=0x42475241;
+    target->retain();to.object=target;to.memory=target->memory;to.bytes=target->bytes;
+    to.offset=0;to.pixels={0,320*4,4,0,0};to.format=0x42475241;
+    auto draw=[&] {return mirrorDraw(s.scaler,s.rig.device,s.connection,s.request,from,to,false);};
+    from.format=0x77333072;CHECK(draw()==kIOReturnUnsupported);from.format=0x42475241;
+    to.format=0x77333072;CHECK(draw()==kIOReturnUnsupported);to.format=0x42475241;
+    --to.bytes;CHECK(draw()==kIOReturnBadArgument);++to.bytes;
+    to.pixels.offset=UINT64_MAX;CHECK(draw()==kIOReturnBadArgument);to.pixels.offset=0;
+    ++to.pixels.bytesPerRow;CHECK(draw()==kIOReturnBadArgument);--to.pixels.bytesPerRow;
+    ++to.offset;CHECK(draw()==kIOReturnBadArgument);--to.offset;
+    const auto w=s.app.queue(),reader=s.app.queue();
+    s.app.submit(w.handle,{{s.app.ib(7)},{{s.app.import(1).handle,GpuSurfaceWrite,0}}});
+    std::atomic<bool> done=false;
+    IOReturn status=kIOReturnBusy;
+    std::thread waits([&] {status=draw();done=true;});
+    while(!done && !HostWaiting(&s.connection->slots.waiting))std::this_thread::yield();
+    HostAbort(waits.get_id());   /* a signal does not give the command page back to the CPU */
+    while(!done && !HostWaiting(&s.connection->slots.waiting))std::this_thread::yield();
+    CHECK(!done);
+    s.app.submit(reader.handle,{{s.app.ib(9)},{{s.app.import(2).handle,GpuSurfaceRead,0}}});
+    s.rig.run();
+    waits.join();
+    CHECK(!status && target->current && !from.object && !to.object);
+    CHECK((s.rig.ran==std::vector<uint32_t>{7,s.begins,9}) && s.rig.faults.empty());
+}
+
 int main()
 {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    instructions();order();targets();endings();
+    instructions();virtualPicture();mirrorOrder();order();targets();endings();
     HostShutdown();
     if(!failures)std::puts("a830 scale: ok");
     return failures!=0;

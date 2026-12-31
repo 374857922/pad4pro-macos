@@ -27,10 +27,16 @@ inline uint32_t adreno830ScaleSource(const GpuScale &r)
  * filter works on the encoded values, as the scaler of the panel's pipes does: the engine is told of no sRGB curve to undo. Returns the
  * number of words. */
 enum : size_t {Adreno830ScaleWords=128};               /* room for all of it */
-inline size_t adreno830ScaleWords(const GpuScale &r,uint64_t from,uint64_t to,uint32_t *out)
+struct Adreno830Output {
+    SurfacePixels pixels;
+    uint32_t format;
+    bool clear;
+};
+inline size_t adreno830ScaleWords(const GpuScale &r,uint64_t from,uint64_t to,uint32_t *out,const Adreno830Output *output=nullptr)
 {
-    const SurfacePixels &in=r.pixels,made=gpuScalePixels(r.targetWidth,r.targetHeight);
-    constexpr uint32_t control=A8XX_A2D_BLT_CNTL(A8XX_FMT6_10_10_10_2_UNORM_DEST,A8XX_R2D_FLOAT16);
+    const SurfacePixels &in=r.pixels,made=output?output->pixels:gpuScalePixels(r.targetWidth,r.targetHeight);
+    const uint32_t format=output?output->format:A8XX_FMT6_10_10_10_2_UNORM_DEST|A8XX_A2D_BUFFER_UBWC;
+    const uint32_t control=A8XX_A2D_BLT_CNTL(format,A8XX_R2D_FLOAT16);
     size_t count=0;
     const auto packet=[&](auto header,uint32_t what,auto... words) {
         const uint32_t all[]={0,uint32_t(words)...};
@@ -61,9 +67,9 @@ inline size_t adreno830ScaleWords(const GpuScale &r,uint64_t from,uint64_t to,ui
     reg(A8XX_TPL1_A2D_BLT_CNTL,A8XX_TPL1_A2D_BLT_CNTL_TYPE(A8XX_TEX_2D));
     reg(A8XX_SP_A2D_OUTPUT_INFO,A8XX_SP_A2D_OUTPUT_INFO_VALUE(A8XX_OUTPUT_IFMT_2D_FLOAT,A8XX_FMT6_16_16_16_16_FLOAT));
     const uint64_t source=from+in.offset,target=to+made.offset;
-    reg(A8XX_RB_A2D_DEST_BUFFER_INFO,A8XX_FMT6_10_10_10_2_UNORM_DEST|A8XX_A2D_BUFFER_UBWC,target,target>>32,made.bytesPerRow>>6);
+    reg(A8XX_RB_A2D_DEST_BUFFER_INFO,format,target,target>>32,made.bytesPerRow>>6);
     flags(A8XX_RB_A2D_DEST_FLAG_BUFFER_BASE,to,made);
-    if(uint32_t(r.destination.w)!=r.targetWidth || uint32_t(r.destination.h)!=r.targetHeight) {
+    if((!output || output->clear) && (uint32_t(r.destination.w)!=r.targetWidth || uint32_t(r.destination.h)!=r.targetHeight)) {
         reg(A8XX_RB_A2D_CLEAR_COLOR_DW0,0,0,0,0);
         draw(control,{0,0,int32_t(r.targetWidth),int32_t(r.targetHeight)});
     }
@@ -107,6 +113,7 @@ class Adreno830Scaler final {
         t={};
     }
 public:
+    GpuConnection *connection() const {return connection_;}
     bool ready() const {return connection_;}
     /* The connection is the scaler's from here on: one of a render server. */
     IOReturn start(GpuDevice *device,GpuConnection *connection)
@@ -131,19 +138,26 @@ public:
         GpuBoCreated source{};
         IOReturn status=device_->useSurface(connection_,surface,memory,offset,bytes,&source);
         if(status)return status;
-        uint64_t target=0,value=0;
+        uint64_t target=0;
         /* Past the edge the sampler clamps, as every linear filter at a picture's border relies on. */
         status=adreno830ScaleSource(r) && r.source.in(r.width+(r.width&1),r.height) && r.destination.in(r.targetWidth,r.targetHeight) && gpuScaleBytes(r.pixels,r.height)<=bytes?
             reach(r.target,gpuScaleBytes(gpuScalePixels(r.targetWidth,r.targetHeight),r.targetHeight),&target):kIOReturnBadArgument;
-        if(!status) {
-            const size_t words=adreno830ScaleWords(r,source.iova,target,reinterpret_cast<uint32_t *>(words_.cpu));
-            const struct {GpuSubmit job;GpuIb ib;GpuSurfaceUse use;} request={{queue_.handle,1,1,0,0},{words_.iova,uint32_t(words),GpuIbBegins},
-                {source.handle,GpuSurfaceRead,0}};
-            status=device_->submit(connection_,&request,sizeof request,&value);
-        }
-        device_->closeHandle(connection_,source.handle);   /* the job has the surface */
+        GpuBoCreated to{};to.iova=target;
+        if(!status)status=submit(r,source,to,nullptr);
+        device_->closeHandle(connection_,source.handle);
+        return status;
+    }
+    /* The caller owns both handles. A later reader of the target must wait even on another ring. */
+    IOReturn submit(const GpuScale &r,const GpuBoCreated &source,const GpuBoCreated &target,const Adreno830Output *output)
+    {
+        const size_t words=adreno830ScaleWords(r,source.iova,target.iova,reinterpret_cast<uint32_t *>(words_.cpu),output);
+        const struct {GpuSubmit job;GpuIb ib;GpuSurfaceUse uses[2];} request={{queue_.handle,1,uint16_t(output?2:1),0,0},
+            {words_.iova,uint32_t(words),GpuIbBegins},{{source.handle,GpuSurfaceRead,0},{target.handle,GpuSurfaceWrite,0}}};
+        uint64_t value=0;
+        IOReturn status=device_->submit(connection_,&request,sizeof request-(output?0:sizeof(GpuSurfaceUse)),&value);
         const struct {GpuWait wait;GpuPoint point;} done={{UINT64_MAX,1,0},{queue_.handle,value}};
-        if(!status)status=device_->wait(connection_,&done,sizeof done);
+        /* GpuDevice::sleep returns Timeout on a signal even with no deadline. Only the fence releases words_. */
+        if(!status)do {status=device_->wait(connection_,&done,sizeof done);} while(status==kIOReturnTimeout);
         /* Skipped: it hung the GPU, or there was no memory for the surface. */
         return !status && connection_->slots.load(queue_.fault_slot)==value?kIOReturnIOError:status;
     }
