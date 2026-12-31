@@ -188,6 +188,7 @@ struct Trackpad {
         for (unsigned i = 0; i < erhaiwire::Contacts::slotCount; ++i)
             if (filtered.slots[i].palm() && !delivered.slots[i].down()) filtered.slots[i].flags = 0;
         if (!filtered.occupied() && !delivered.occupied()) return;
+        filtered.findThumb(delivered, thumbApart);
         deliver(filtered, send);
     }
 };

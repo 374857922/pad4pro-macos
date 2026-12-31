@@ -38,9 +38,16 @@ static_assert(surface.maxY > 0 && surface.maxY / 2 <= 4095 && surface.maxY - sur
 static_assert(surface.left() >= -32768 && surface.bottom() >= -32768 &&
               surface.right() <= 32767 && surface.top() <= 32767, "D9 bounds exceed int16_t");
 
-// VoodooInputTransducer.h defines thumb=1 through little=5. The cover only has
-// slots; assign index first and keep the assigned identity for the whole path.
+constexpr int thumbApart = 25 * erhaiboard::touchpad_counts_per_mm;
+
+// VoodooInputTransducer.h defines thumb=1 through little=5. The cover only has slots: index first, and the thumb, once it is
+// told apart, trades places with the last.
 constexpr uint8_t fingerIdentity[erhaiwire::Contacts::slotCount] = {2, 3, 4, 5, 1};
+constexpr uint8_t identityOf(unsigned slot, uint8_t thumb) {
+    constexpr unsigned last = erhaiwire::Contacts::slotCount - 1;
+    if (!thumb) return fingerIdentity[slot];
+    return fingerIdentity[slot + 1 == thumb ? last : slot == last ? thumb - 1 : slot];
+}
 // Apple HSTouchHIDService MTParserPath_::isPalmContact() recognises finger
 // identity 6 as a firmware-classified palm (Frame 31 record[3] bits 2..4 = 6).
 constexpr uint8_t palmIdentity = 6;
@@ -69,7 +76,8 @@ struct InputReport {
             unsigned x = Surface::centered(s.x, surface.maxX) & 0x1fff;
             unsigned y = -Surface::centered(s.y, surface.maxY) & 0x1fff;
             unsigned phase = down ? (wasDown ? 4 : 3) : 7;
-            unsigned identity = (down ? s.palm() : last.slots[i].palm()) ? palmIdentity : fingerIdentity[i];
+            const auto &held = down ? now : last;
+            unsigned identity = held.slots[i].palm() ? palmIdentity : identityOf(i, held.thumb);
             uint8_t *record = bytes + length;
             record[0] = uint8_t(x);
             record[1] = uint8_t((x >> 8) | (y << 5));

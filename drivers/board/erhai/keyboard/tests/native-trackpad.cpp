@@ -612,6 +612,82 @@ static void palmRejection() {
     }
 }
 
+static void thumb() {
+    std::vector<unsigned> told;
+    unsigned ms = 0;
+    Trackpad pad{};
+    auto send = [&](const Contacts &last, const Contacts &now) {
+        InputReport r{};
+        r.encode(last, now, cover, ms++);
+        told.assign(Contacts::slotCount, 0);
+        for (unsigned n = 12; n < r.length; n += 9) told[bits(r.bytes + n, 64, 4) - 1] = bits(r.bytes + n, 26, 3);
+        return true;
+    };
+    using Told = std::vector<unsigned>;
+    Contacts f{};
+    auto put = [&](unsigned slot, unsigned x, unsigned y, unsigned flags = 3) {
+        f.slots[slot] = {uint16_t(x), uint16_t(y), uint8_t(flags)};
+        pad.publish(f, send);
+    };
+    // Below four fingers that land near each other nothing is told apart: two scroll, three swipe.
+    put(0, 900, 1000);
+    put(1, 1200, 500);
+    put(2, 1500, 450);
+    assert((told == Told{2, 3, 4, 0, 0}));
+    // The fourth makes the lowest the thumb, whichever landed first, and only one is.
+    put(3, 1800, 600);
+    assert((told == Told{1, 3, 4, 5, 0}));
+    // It stays that one when the fingers pass it, when a fifth lands lower, and while they lift.
+    put(3, 1800, 1300);
+    put(4, 2000, 1500);
+    assert((told == Told{1, 3, 4, 5, 2}));
+    put(4, 2000, 1500, 0);
+    put(3, 1800, 1300, 0);
+    put(2, 1500, 450, 0);
+    put(1, 1200, 500, 0);
+    assert((told == Told{1, 3, 0, 0, 0}));
+    put(0, 900, 1000, 0);
+    assert((told == Told{1, 0, 0, 0, 0}));
+    put(0, 900, 1000);
+    assert((told == Told{2, 0, 0, 0, 0}));
+    // A palm is not counted and is not the thumb.
+    put(1, 1200, 500);
+    put(2, 1500, 450);
+    put(3, 1800, 1600);
+    assert(told[3] == 1);
+    put(3, 1800, 1600, 2);
+    assert((told == Told{2, 3, 4, palmIdentity, 0}));
+    // A thumb that lifts hands over when four are down again.
+    put(3, 1800, 1600, 0);
+    put(3, 1800, 100);
+    assert((told == Told{1, 3, 4, 5, 0}));
+
+    // Two fingers that land far apart up and down pinch: the lower is the thumb, also when it lands first or passes the other.
+    const auto far = unsigned(thumbApart);
+    f = {};
+    pad.publish(f, send);
+    put(0, 900, 1200);
+    put(1, 1900, 1200 - far);
+    assert((told == Told{1, 3, 0, 0, 0}));
+    put(0, 1300, 500);
+    assert((told == Told{1, 3, 0, 0, 0}));
+    f = {};
+    pad.publish(f, send);
+    // A little closer they scroll, and go on doing so when they move apart.
+    put(0, 900, 1200);
+    put(1, 1200, 1201 - far);
+    assert((told == Told{2, 3, 0, 0, 0}));
+    put(1, 1200, 100);
+    assert((told == Told{2, 3, 0, 0, 0}));
+    f = {};
+    pad.publish(f, send);
+    // A thumb that rests stays one while two fingers scroll.
+    put(2, 800, 1500);
+    put(0, 1300, 700);
+    put(1, 1600, 650);
+    assert((told == Told{2, 3, 1, 0, 0}));
+}
+
 int main() {
     static_assert(Surface::hundredthsOfMillimetre(1,3) == 33);
     static_assert(Surface::hundredthsOfMillimetre(2,3) == 67);
@@ -622,5 +698,6 @@ int main() {
     descriptor();
     clockAndHeartbeat();
     palmRejection();
+    thumb();
     puts("MT2 five-slot input, USB descriptor, feature handshake and bounds PASS");
 }
