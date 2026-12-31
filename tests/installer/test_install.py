@@ -50,10 +50,12 @@ from layout import (  # noqa: E402
     Table,
     commands,
     disk_capacity_mib,
+    give_to_macos,
     identify,
     keep_partitions,
     macos_bytes,
     names,
+    others,
     parse,
     plan,
     product,
@@ -989,6 +991,39 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual([(p.first, p.last) for p in planned], [(p.first, p.last) for p in plan(table, layout, 0).parts])
         with self.assertRaisesRegex(ValueError, 'Unexpected ESP size'):
             validate(with_tail(user, replace(esp, first=esp.first + 1), nvram, macos))
+
+    def with_another(self, table, **changes):
+        """TABLE and a partition of the user's between the macOS ones, which made room for it; numbered last."""
+        nvram, macos = table.part('macos_nvram'), table.part(MACOS_NAME)
+        first = macos.last - GIB // SECTOR + 1
+        mine = replace(Partition(len(table.parts) + 1, first, macos.last, 'games', TYPES['linux_data'], GUID), **changes)
+        return replace(table, parts=[replace(p, last=first - 1) if p is macos else p for p in table.parts] + [mine]), nvram
+
+    def test_a_partition_of_the_users_stops_only_what_writes_the_table(self):
+        table, nvram = self.with_another(distinct(installed_table()))
+        self.assertEqual(validate(table), 'linux-macos')
+        self.assertEqual([p.name for p in others(table)], ['games'])
+        # Its number and place are the user's; it may not lie over another partition, and ours keep their types.
+        self.assertEqual(validate(self.with_another(table, name='more', number=40)[0]), 'linux-macos')
+        with self.assertRaisesRegex(ValueError, 'Overlapping'):
+            validate(self.with_another(table, name='more', first=nvram.first, last=nvram.last)[0])
+        with self.assertRaisesRegex(ValueError, 'Wrong type for macos_nvram'):
+            validate(replace(table, parts=[replace(p, kind=TYPES[MACOS_NAME]) if p.name == nvram.name else p
+                                           for p in table.parts]))
+        for writes in (lambda: plan(table, 'macos', 0), lambda: give_to_macos(table, linux_gib=61)):
+            with self.assertRaisesRegex(ValueError, r'does not know: games \(number 21\).*nothing was written'):
+                writes()
+
+    @both_formats
+    def test_update_leaves_a_partition_of_the_users(self):
+        table, _ = self.with_another(installed_table())
+        app = self.app(action='update', apply=True, table=table, layout='android-linux-macos')
+        app.manifest['store_bytes'] = table.part(MACOS_NAME).size
+        self.run_app(app)
+        self.assertEqual(app.channel.table, table)
+        self.assertFalse([c for c in app.channel.commands if 'write-table' in c])
+        self.assertIn('Partition 21 (games) is not the installer\'s', self.log.getvalue())
+        self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
 
     def test_a_bundle_fits_an_installed_linux_area_of_another_split(self):
         # 0.13 laid Linux out as 64 + 1 GiB: a bundle for the same total has the installed macos partition's size.
@@ -1934,26 +1969,6 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(app3.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app3.file('payload').read_bytes())
 
     @both_formats
-    def test_update_refuses_legacy_boot_a(self):
-        # Stock unhooked Android v4 boot_a and legacy direct v2 boot_a are refused.
-        legacy_v2_path = self.root / 'legacy-v2.img'
-        HOOK['seal_boot_image'](
-            HOOK['write_v2_boot'](make_arm64_image(b'legacy-direct'), b'', make_arm64_image(b'dtb'), b'', 0,
-                                  (0xA8000000, 0, 0, 0)),
-            BOOT_BYTES, None, AVBTOOL, legacy_v2_path,
-        )
-        legacy_v2 = legacy_v2_path.read_bytes()
-        for label, live_boot in (('stock-android', self.android_boot_bytes), ('legacy-v2', legacy_v2)):
-            with self.subTest(case=label):
-                app = self.app(action='update', apply=True, layout='macos', bundle=self.bundle)
-                app.args.work = app.work = self.root / f'refuse-{label}'
-                app.channel.live['boot_a'] = live_boot
-                app.channel.files['/dev/disk/by-partlabel/boot_a'] = live_boot
-                with self.assertRaisesRegex(ValueError, 'does not carry the unified Stage 0 boot image; reinstall'):
-                    self.run_app(app)
-                self.assertFalse(self.writes(app))
-
-    @both_formats
     def test_update_replaces_a_failed_boot_bin_and_keeps_the_one_that_starts(self):
         boot, previous = (f'/run/esp/EFI/DARWIN/{name}' for name in ('BOOT.BIN', 'BOOT.PREV.BIN'))
         # Whole, cut off before the new file has its name, and cut off after that, before the counters are cleared.
@@ -1996,6 +2011,26 @@ class Acceptance(unittest.TestCase):
                 self.run_app(app)
                 self.assertEqual(app.channel.files[boot], app.file('payload').read_bytes())
                 self.assertEqual(app.channel.files[previous], kept)
+
+    @both_formats
+    def test_update_refuses_legacy_boot_a(self):
+        # Stock unhooked Android v4 boot_a and legacy direct v2 boot_a are refused.
+        legacy_v2_path = self.root / 'legacy-v2.img'
+        HOOK['seal_boot_image'](
+            HOOK['write_v2_boot'](make_arm64_image(b'legacy-direct'), b'', make_arm64_image(b'dtb'), b'', 0,
+                                  (0xA8000000, 0, 0, 0)),
+            BOOT_BYTES, None, AVBTOOL, legacy_v2_path,
+        )
+        legacy_v2 = legacy_v2_path.read_bytes()
+        for label, live_boot in (('stock-android', self.android_boot_bytes), ('legacy-v2', legacy_v2)):
+            with self.subTest(case=label):
+                app = self.app(action='update', apply=True, layout='macos', bundle=self.bundle)
+                app.args.work = app.work = self.root / f'refuse-{label}'
+                app.channel.live['boot_a'] = live_boot
+                app.channel.files['/dev/disk/by-partlabel/boot_a'] = live_boot
+                with self.assertRaisesRegex(ValueError, 'does not carry the unified Stage 0 boot image; reinstall'):
+                    self.run_app(app)
+                self.assertFalse(self.writes(app))
 
     @both_formats
     def test_update_rehooks_boot_a_when_stage0_or_uefi_changes(self):

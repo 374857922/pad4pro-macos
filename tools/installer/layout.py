@@ -172,22 +172,20 @@ def parse(text):
 
 def validate(table):
     """The kind of layout TABLE has. Its partitions may have been resized since plan() made them: whole GiB, alignment
-    and adjacency are plan()'s, not asked here."""
+    and adjacency are plan()'s, not asked here. Nor are the partitions others() finds: only what writes a table refuses them."""
     need(table.sectors >= MIN_DISK_SECTORS and table.last == table.sectors - 6,
          'Only supported UFS disk geometries (>= 256 GB) are accepted; the disk has '
          + geometry(table.sectors, SECTOR, table.last))
-    need([p.number for p in table.parts] == list(range(1, len(table.parts) + 1)), 'Unexpected partition numbering')
     need(len({p.name for p in table.parts}) == len(table.parts), 'Duplicate partition names')
     model = identify(table)
     data = table.part('userdata')
     need(data.number == 15 and data.first == model['super_last_lba'] + 1 and data.kind == ANDROID,
          'userdata identity or start differs')
-    for a, b in zip(table.parts, table.parts[1:]):
-        need(a.first <= a.last < b.first, 'Overlapping or out-of-order partitions')
-    last = table.parts[-1]
-    need(last.first <= last.last, 'Overlapping or out-of-order partitions')
-    need(last.last <= table.last, 'Partition exceeds the disk')
-    tail = table.parts[15:]
+    tail = [p for p in table.parts[15:] if p not in others(table)]
+    for parts in (table.parts[:15] + tail, sorted(table.parts, key=lambda p: p.first)):
+        need(all(p.first <= p.last for p in parts) and all(a.last < b.first for a, b in zip(parts, parts[1:])),
+             'Overlapping or out-of-order partitions')
+        need(parts[-1].last <= table.last, 'Partition exceeds the disk')
     linux, macos = ['linux_rootfs', 'linux_data'], [ESP_NAME, NVRAM_NAME, MACOS_NAME]
     kinds = {(): 'stock', tuple(linux): 'linux', tuple(macos): 'macos', (*linux, *macos): 'linux-macos'}
     kind = kinds.get(tuple(p.name for p in tail))
@@ -201,9 +199,24 @@ def validate(table):
     return kind
 
 
+def others(table):
+    """The partitions after userdata that are no installation's."""
+    return [p for p in table.parts[15:] if p.name not in TYPES]
+
+
+def validate_own(table):
+    """validate(), for what writes the partition table: it knows no place for a partition that is not an installation's."""
+    kind = validate(table)
+    found = others(table)
+    need(not found, 'This changes the partition table, which holds partitions the installer does not know: '
+         f'{", ".join(f"{p.name} (number {p.number})" for p in found)}. Delete them first; nothing was written')
+    need([p.number for p in table.parts] == list(range(1, len(table.parts) + 1)), 'Unexpected partition numbering')
+    return kind
+
+
 def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
     """DISK_BYTES: the system disk the macos partition stores (0 to size the partition only)."""
-    validate(table)
+    validate_own(table)
     need(layout in LAYOUT_SYSTEMS, 'Unknown requested layout')
     nvram_bytes = CFG['macos_nvram_mib'] * MIB
     need(nvram_bytes > 0 and nvram_bytes % (ALIGN * SECTOR) == 0, 'Invalid NVRAM size')
@@ -245,7 +258,7 @@ def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
 def give_to_macos(table, *, android_gib=None, linux_gib=None):
     """TABLE with the macOS partitions moved up behind a shorter Linux, LINUX_GIB in all, or without a Linux behind an Android of
     ANDROID_GIB, and macos to the end of the disk. The others begin where they did and all keep their identity."""
-    need(validate(table).endswith('macos'), 'macOS is not installed here')
+    need(validate_own(table).endswith('macos'), 'macOS is not installed here')
     parts, linux = table.parts[:15], [p for p in table.parts if p.name in PARTITIONS['linux']]
 
     def shorter(part, last):

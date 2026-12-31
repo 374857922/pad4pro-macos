@@ -41,12 +41,14 @@ from layout import (
     identify,
     keep_partitions,
     need,
+    others,
     parse,
     plan,
     product,
     show,
     stock,
     validate,
+    validate_own,
 )
 import boot_slot
 import identity
@@ -254,6 +256,8 @@ class Installer:
                  f'This bundle is for the {built}; build one for this tablet with --model {tablet["name"]}')
         print(f'Disk: {self.table.sectors} sectors')
         show(self.table)
+        for part in others(self.table):
+            print(f'Partition {part.number} ({part.name}) is not the installer\'s; it stays as it is')
 
     def to_bootloader(self):
         """Back to fastboot, the way every step there is reached: slot A has to be the active one still."""
@@ -1439,8 +1443,9 @@ class Installer:
         their types and flags."""
         need(self.owns_backup(record), 'Backup belongs to a different tablet or disk')
         need(digest(backup / 'table.txt') == record['table_sha256'], 'GPT backup differs from saved record')
+        validate_own(self.table)
         saved = parse((backup / 'table.txt').read_text())
-        kind = validate(saved)
+        kind = validate_own(saved)
         place = lambda table: [(p.number, p.first, p.last, p.name, p.guid) for p in table.parts[:14]]
         need(place(saved) == place(self.table), 'Protected partitions differ from backup')
         saved.parts[:14] = self.table.parts[:14]

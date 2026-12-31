@@ -1120,6 +1120,27 @@ class TabletFlows(unittest.TestCase):
                 self.assertEqual(t.table, table)
                 self.assertFalse([event for event in t.events if event[0] in ('erase', 'format', 'table')])
 
+    def test_a_partition_of_the_users_stays_and_stops_what_changes_the_table(self):
+        t, _ = self.install('android-macos')
+        macos = t.table.part(MACOS_NAME)
+        first = macos.last - host.GIB // host.SECTOR + 1
+        t.table = table = replace(t.table, parts=[replace(p, last=first - 1) if p is macos else p for p in t.table.parts] + [
+            replace(macos, number=macos.number + 1, name='games', first=first, guid=host.GUID)])
+        games = t.root / 'dev/disk/by-partlabel/games'
+        games.write_bytes(b'saves' * 1000)
+        t.sysfs()
+        for mode in ('update', 'reinstall-macos'):
+            with self.subTest(mode=mode):
+                self.run_installer(self.installer(t, mode))
+                self.assertEqual((t.table, games.read_bytes()), (table, b'saves' * 1000))
+        for mode, options in (('install', dict(layout='macos')), ('resize', dict(sizes=dict(android=16))), ('restore-android', {})):
+            with self.subTest(mode=mode):
+                t.events.clear()
+                with self.assertRaisesRegex(ValueError, r'does not know: games \(number 19\)'):
+                    self.run_installer(self.installer(t, mode, **options))
+                self.assertFalse([e for e in t.events if e[0] in ('flash', 'erase', 'assemble', 'format', 'table')])
+                self.assertEqual((t.table, games.read_bytes()), (table, b'saves' * 1000))
+
     def test_update_writes_the_esp_files_and_keeps_boot_a_and_the_system(self):
         t, _ = self.install('android-macos')
         boot = self.boot_a(t)
