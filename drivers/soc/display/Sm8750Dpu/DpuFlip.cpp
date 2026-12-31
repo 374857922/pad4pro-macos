@@ -910,10 +910,7 @@ static IOReturn vsyncRequest(Engine &engine, KernelHw &hw, Serving serving, Sm87
       case kSm8750DpuVsyncActivity: {
         const uint32_t frames = r->idleFrames ? r->idleFrames : kSm8750DpuVsyncOffFrames;
         engine.vblankKeepFrames = frames;
-        if (live && engine.vblank.activity(frames)) {
-          storeVsync<Output>(engine, true);
-          engine.still(false);
-        }
+        if (live && engine.expect(frames)) storeVsync<Output>(engine, true);
         break;
       }
       case kSm8750DpuVsyncDisable: quiet(); break;

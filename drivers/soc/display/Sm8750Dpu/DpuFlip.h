@@ -457,6 +457,7 @@ class Flipper {
         irqEnable(intrEn);
         hw.barrier();
       }
+      still(false);
     });
   }
   void vsyncOff()
@@ -481,9 +482,9 @@ class Flipper {
   }
   // Something is about to change the picture, input for one: the long frame under way is the last. Under the interrupt's lock. True: the
   // interrupt is to go on.
-  bool expect()
+  bool expect(uint32_t frames = kSm8750DpuVsyncOffFrames)
   {
-    const bool turnOn = vblank.activity(kSm8750DpuVsyncOffFrames);
+    const bool turnOn = vblank.activity(frames);
     still(false);
     return turnOn;
   }
@@ -500,7 +501,6 @@ class Flipper {
   {
     if constexpr (Out::kPanel && !Out::kCommand) {
       vsyncOn();
-      hw.withIntrLock([&] { still(false); });
       for (uint32_t ms = 0; __atomic_load_n(&stretched, __ATOMIC_ACQUIRE) && ms < cfg.latchMs; ++ms) hw.sleepMs(1);
     }
   }
@@ -546,7 +546,6 @@ class Flipper {
   void afterFlush()
   {
     if constexpr (Out::kCommand) link.commit(!programmed.surface);
-    hw.withIntrLock([&] { still(false); });
   }
   // The latch of mask; a frame that never started is sent the automatic way.
   Latch waitFlushed(uint64_t beforeSeq, uint32_t mask)

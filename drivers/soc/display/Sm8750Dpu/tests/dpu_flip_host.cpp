@@ -1191,6 +1191,24 @@ static void testVblankOffDelay()
   }
   CHECK(flushed && flushed < ended);
 
+  // A vsync IRQ arriving between vsyncOn() and CTL_FLUSH still ends the stretched frame instead of starting a second 33 ms one.
+  r.hw.advance(6 * 8333);
+  CHECK(!r.f.vblank.enabled && r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
+  r.f.vsyncOn();
+  CHECK(r.f.leaving && r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
+  CHECK(!r.f.frameStarted() && !r.dpu.regs[avr1] && !r.dpu.regs[avr2] && !r.f.stretched);
+  r.f.vsyncOff();
+
+  // Activity arriving while vsync is already enabled still sets leaving so the next frame start clears AVR.
+  r.hw.advance(6 * 8333);
+  CHECK(!r.f.vblank.enabled && r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
+  r.f.vblank.enabled = true;
+  r.f.leaving = false;
+  CHECK(!r.f.expect(5) && r.f.leaving && r.f.vblank.idleLeft == 5 && r.dpu.regs[avr1] == 1 && r.dpu.regs[avr2] == 1);
+  CHECK(!r.f.frameStarted() && !r.dpu.regs[avr1] && !r.dpu.regs[avr2] && !r.f.stretched);
+  r.f.vblank.disable();
+  r.f.still(true);
+
   // Input ends the still picture before any flip, at the next frame's start and not before.
   r.hw.advance(6 * 8333);
   CHECK(!r.f.vblank.enabled && r.dpu.regs[avr1] == 1);
