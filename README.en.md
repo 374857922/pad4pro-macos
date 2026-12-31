@@ -29,6 +29,8 @@ Supported models:
 
 Versions with 8 GB, 12 GB or 16 GB of RAM and 256 GB or 512 GB of storage can be installed. All three models use the same `installer.img`, and the installer recognises the model by itself; see the [installation guide](docs/INSTALL.en.md#tablet).
 
+For the OnePlus 13 phone, see [oneplus13-macos](https://github.com/yzddmr6/oneplus13-macos).
+
 ## Highlights
 
 - **Native execution**: the XNU kernel drives the hardware directly, with no virtualization layer; all eight CPU cores are enabled, with performance on par with Linux on the same device.

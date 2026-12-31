@@ -29,6 +29,8 @@
 
 8 GB、12 GB 与 16 GB 内存，256 GB 与 512 GB 存储均可安装。三个型号使用同一个 `installer.img`，安装器自动识别，详见[安装文档](docs/INSTALL.md#平板)。
 
+一加 13 手机见 [oneplus13-macos](https://github.com/yzddmr6/oneplus13-macos)。
+
 ## 亮点
 
 - **原生运行**：XNU 内核直接驱动硬件，不经过虚拟化层；八核 CPU 全部启用，性能与同机 Linux 相当。
