@@ -1625,7 +1625,7 @@ class Protocol(unittest.TestCase):
         'wifi': {'networks': list, 'connecting': (str, type(None)), 'error': (str, type(None)),
                  'download_mib': int, 'can_back': bool},
         'confirm': {'mode': str, 'erase': list, 'keep': list, 'sizes': list, 'minutes': int, 'reserved': list,
-                    'change': (dict, type(None)), 'target_version': (str, type(None))},
+                    'change': (dict, type(None)), 'relays': list, 'target_version': (str, type(None))},
         'progress': {'mode': str, 'percent': int, 'eta_s': (int, type(None)), 'steps': list,
                      'battery': (int, type(None)), 'charging': bool},
         'done': {'mode': str, 'reboot_in': int, 'reserved': list, 'note': (str, type(None))},
@@ -2297,10 +2297,9 @@ class Release:
 
     def __init__(self, version, sha256=None):
         self.image = b'installer-v' + version.encode()
-        self.files = {'https://release.example/sums': f'{sha256 or host.sha(self.image)}  installer.img\n'.encode(),
-                      'https://release.example/image': self.image}
-        self.target = dict(version=version, tag='v' + version, sums_url='https://release.example/sums',
-                           image_url='https://release.example/image')
+        self.files = {'https://release.example/image': self.image}
+        self.target = dict(version=version, tag='v' + version, image_url='https://release.example/image',
+                           sha256=sha256 or host.sha(self.image))
 
     def download(self, url, destination, progress, check):
         Path(destination).write_bytes(self.files[url])
@@ -2455,17 +2454,17 @@ class SelfUpdate(unittest.TestCase):
     def test_another_build_of_the_same_version_has_a_directory_of_its_own(self):
         self.assertNotEqual(*(tablet.env_directory('0.17.0', f'a erhai.initrd_sha256={digit * 64} b') for digit in '12'))
 
-    def test_the_newest_published_release_with_both_files_is_the_latest(self):
-        def release(tag, *assets, draft=False):
+    def test_the_newest_published_release_with_the_image_and_its_digest_is_the_latest(self):
+        def release(tag, name='installer.img', digest='sha256:' + 'a' * 64, draft=False):
             return dict(tag_name=tag, draft=draft, prerelease=True,
-                        assets=[dict(name=name, browser_download_url=f'https://x/{tag}/{name}') for name in assets])
-        both = ('PREBUILT-SHA256SUMS', 'installer.img')
-        releases = [release('v0.18.0', *both, draft=True), release('v0.17.11', both[0]), release('v0.17.9', *both),
-                    release('v0.17.10', *both), release('nightly', *both)]
+                        assets=[dict(name=name, browser_download_url=f'https://x/{tag}/{name}', digest=digest)])
+        releases = [release('v0.18.0', draft=True), release('v0.17.12', digest=None), release('v0.17.11', 'other.img'),
+                    release('v0.17.9'), release('v0.17.10'), release('nightly')]
         for entries, want in ((releases, '0.17.10'), ([], None)):
             with mock.patch.object(tablet.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(entries).encode())):
                 got = tablet.latest_release()
             self.assertEqual(got and got['version'], want)
+            self.assertEqual(got and got['sha256'], want and 'a' * 64)
         self.assertIsNone(tablet.parse_version('nightly'))
 
     # The interface.
@@ -2586,6 +2585,34 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.press(server, action='back')['screen'], 'welcome')
         self.press(server, action='mode', value='restore-android')
         self.assertIsNone(self.sent[-1]['target_version'])
+
+    def test_third_party_sources_are_asked_only_with_leave(self):
+        relays = list(ASSEMBLY['RELAYS'])
+        for source, allowed, want in (('auto', False, {}), ('github', True, {}), ('auto', True, dict(first_relay=None)),
+                                      ('gh-proxy.org', True, dict(first_relay='https://gh-proxy.org/'))):
+            server, made = self.server(lambda: Release('0.17.0').target), []
+            shown = self.press(server, action='check_update')
+
+            def make(mode, **options):
+                made.append(options)
+                raise OSError('far enough')
+            server.make = make
+            self.assertEqual(shown['relays'], ['gh-proxy.com', 'ghproxy.net', 'gh-proxy.org'])
+            server.handle(dict(action='confirm', source=source, relays=allowed))
+            server.worker.join(20)
+            with self.subTest(source=source, allowed=allowed):
+                self.assertEqual({k: made[-1].get(k) for k in ('relays', 'first_relay') if k in made[-1]},
+                                 want and dict(want, relays=tuple(relays)))
+
+    def test_files_from_github_go_through_the_measured_sources(self):
+        t, asked = self.tablet(), []
+        shell, url = FakeShell(t), 'https://github.com/o/r/releases/download/v1/x'
+        installer = tablet.TabletInstaller('update', shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']),
+                                           work=self.dir / 'routes', relays=('https://a/',),
+                                           assembly=dict(ASSEMBLY, routes=lambda *a: asked.append(a) or ['https://a/', '']))
+        self.assertEqual([installer.routed(url) for _ in range(2)], [['https://a/' + url, url]] * 2)
+        self.assertEqual(installer.routed('http://192.168.1.2/x'), 'http://192.168.1.2/x')
+        self.assertEqual(len(asked), 1)
 
     def test_an_update_shows_what_it_downloads(self):
         # The kernel collection's member and the prebuilt archives; the environment where the ESP has another.

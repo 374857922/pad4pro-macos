@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 
 import tablet
@@ -179,6 +180,7 @@ class Server(tablet.Events):
         self.target_release = None
         self.region = 'zh_CN'
         self.account = {}
+        self.source, self.allow_relays = 'auto', False   # where GitHub's files come from, as the confirmation has it
         self.lang = 'zh'
         self.worker = None
         self.network_change = threading.Event()   # the user wants the download ended to choose another network
@@ -458,8 +460,14 @@ class Server(tablet.Events):
         progress = self.new_progress()
         seconds = sum(progress.total[n] / nominal_rate(n) for n in progress.steps)
         return dict(screen='confirm', mode=self.mode, erase=erase, keep=keep, sizes=sizes, minutes=max(1, round(seconds / 60)),
-                    reserved=self.reserved(layout), change=self.shown_change(),
+                    reserved=self.reserved(layout), change=self.shown_change(), relays=list(self.relays()),
                     target_version=self.target_release['version'] if self.target_release else None)
+
+    def relays(self):
+        """The relays of GitHub's files to offer, by the name shown."""
+        if self.mode in ('restore-android', 'resize'):
+            return {}
+        return {urllib.parse.urlsplit(relay).netloc: relay for relay in self.probe.assembly()['RELAYS']}
 
     def shown_change(self):
         return self.change and {key: self.change[key] for key in ('from', 'to', 'gib')}
@@ -535,6 +543,8 @@ class Server(tablet.Events):
                     options['account'] = self.account
                 if self.target_release:
                     options['target_release'] = self.target_release
+                if self.allow_relays and self.source != 'github' and (relays := self.relays()):
+                    options.update(relays=tuple(relays.values()), first_relay=relays.get(self.source))
                 self.installer = self.make(self.mode, **options)
                 self.installer.run()
         except InterruptedError:   # the download ended for change_network, and the disk is read-only again
@@ -661,6 +671,7 @@ class Server(tablet.Events):
         elif kind == 'wifi_connect' and screen == 'wifi':
             self.connect(action['ssid'], action.get('psk', ''), action.get('proxy', ''))
         elif kind == 'confirm' and screen == 'confirm':
+            self.source, self.allow_relays = action.get('source', 'auto'), action.get('relays') is True
             self.network_change.clear()
             self.worker = threading.Thread(target=self.run, daemon=True)
             self.worker.start()

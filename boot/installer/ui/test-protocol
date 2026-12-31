@@ -94,7 +94,9 @@ def main():
         wifi, {'tap': '返回'}, dict(wifi, error='dhcp'),
         dict(wifi, error='timeout'), dict(wifi, error='dns'), dict(wifi, error='proxy'), dict(wifi, networks=[]),
         *reserved, first['confirm'], {'tap': '返回'}, {'press': '按住 2 秒开始'}, {'wait': 1000}, {'release': 1},
-        {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
+        # A mirror does not start without the user's leave.
+        {'tap': 'ghproxy.net'}, {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
+        {'tap': '允许第三方镜像加速'}, {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
         progress, {'tap': '电量 74%'},
         dict(progress, percent=43, eta_s=30, battery=75, charging=True), {'tap': '电量 75% · 已接电源'},
         dict(progress, battery=None, charging=True), {'tap': '电量 — · 已接电源'},
@@ -104,7 +106,7 @@ def main():
                                                'rate_bps': 3}, {'id': 'boot', 'state': 'pending'}]},
         {'screen': 'progress', 'percent': 10, 'eta_s': None, 'steps': [
             {'id': 'download', 'state': 'active', 'done_bytes': 1, 'total_bytes': 2, 'rate_bps': None}]},
-        {'tap': '更换网络或代理'},
+        {'tap': '更换网络或下载来源'},
         {'screen': 'done', 'reboot_in': 2}, {'tap': '重启进入 macOS'}, {'tap': '正在重启…'}, {'wait': 2500},
         {'screen': 'done', 'reboot_in': 2}, {'wait': 1500}, {'tap': '1 秒后自动重启'}, {'wait': 1000}, {'tap': '正在重启…'},
         *(step for m, versions in zip(changes, ['27.3 (26C62) → 27.3.1 (26C91)', '27.3.1 (26C91)'])
@@ -137,7 +139,8 @@ def main():
         {'action': 'layout', 'id': 'android-macos', 'region': 'zh_CN'}, {'action': 'layout', 'id': 'macos', 'region': 'zh_CN'},
         {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'}, {'action': 'default_account'},
         {'action': 'back'}, {'action': 'wifi_scan'}, *[{'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'aS', 'proxy': '1:2'}] * 2,
-        {'action': 'back'}, {'action': 'back'}, {'action': 'confirm'}, {'action': 'change_network'},
+        {'action': 'back'}, {'action': 'back'}, {'action': 'confirm', 'source': 'ghproxy.net', 'relays': True},
+        {'action': 'change_network'},
         {'action': 'reboot'}, {'action': 'reboot'}, {'action': 'mode', 'value': 'update'}, {'action': 'reboot'},
         {'action': 'reboot'}, {'action': 'reboot'},
         {'action': 'back'}, {'action': 'poweroff'},

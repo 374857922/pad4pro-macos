@@ -48,12 +48,13 @@ Only the computer route (preset files, building from source) needs x86_64 Linux;
 
 ## What if the tablet cannot reach GitHub or downloads slowly
 
-The tablet installer downloads by itself: this release's prebuilt archives and `installer.img` from GitHub Releases (about 110 MiB), and the system files from Apple's servers (about 13 GiB). The project provides no mirror; reaching these addresses is up to your network:
+The tablet installer downloads by itself: this release's prebuilt archives and `installer.img` from GitHub Releases (about 110 MiB), and the system files from Apple's servers (about 13 GiB). When GitHub is slow or out of reach, try in this order:
 
+- on the confirmation screen, leave "Get GitHub's files from" at "Automatic" and tick "Allow third-party mirrors". The installer measures GitHub and a few built-in public mirrors once and uses the fastest; when one fails, the next goes on from what has arrived. You can also pick one yourself; another takes over if it does not answer. Others run the mirrors, which may be a security risk, so without the tick only GitHub is used; a file from any of them is checked against the SHA-256 from GitHub or from the installation environment, and dropped when it differs. Apple's files always come from Apple;
 - use a network that reaches GitHub, for example one with a proxy configured on the router, or a hotspot shared by a computer or phone that runs a proxy;
 - or run a proxy app on a computer or phone with LAN connections allowed, and enter its address and port (for example `192.168.1.10:7890`) under "HTTP proxy (optional)" on the installer's Wi‑Fi screen; every download of the session goes through it. Only HTTP proxies are supported; the HTTP or mixed port of most proxy apps works.
 
-When a check for updates fails, "Change network or proxy" under the message goes back to the Wi‑Fi screen, and the check runs again once a network is joined. Both can also be changed during the download: "Change network or proxy" on the progress screen goes back to the Wi‑Fi screen.
+When a check for updates fails, "Change network or proxy" under the message goes back to the Wi‑Fi screen, and the check runs again once a network is joined. Both can also be changed during the download: "Change network or source" on the progress screen goes back to the Wi‑Fi screen, and the confirmation after it has the sources.
 
 When the network provides no DNS server, the Wi‑Fi screen says so. An HTTP proxy entered by IP address resolves names itself, and the tablet needs no DNS then.
 

@@ -100,7 +100,7 @@ def parse_version(text):
 
 def latest_release(releases_url=RELEASES_API):
     """Newest non-draft release from the GitHub Releases list (/releases/latest skips the pre-releases before 1.0.0)
-    that publishes both PREBUILT-SHA256SUMS and installer.img, or None."""
+    that publishes installer.img with its digest, or None."""
     request = urllib.request.Request(
         releases_url,
         headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'onepluspad-2pro-macos'},
@@ -116,14 +116,15 @@ def latest_release(releases_url=RELEASES_API):
         if not parsed:
             continue
         by_name = {a.get('name'): a for a in entry.get('assets') or () if isinstance(a, dict)}
-        sums, img = by_name.get('PREBUILT-SHA256SUMS'), by_name.get('installer.img')
-        if not (sums and img and sums.get('browser_download_url') and img.get('browser_download_url')):
+        img = by_name.get('installer.img') or {}
+        algorithm, _, sha256 = (img.get('digest') or '').partition(':')
+        if not (algorithm == 'sha256' and sha256 and img.get('browser_download_url')):
             continue
         candidate = (parsed, dict(
             version='.'.join(str(n) for n in parsed),
             tag=tag,
-            sums_url=sums['browser_download_url'],
             image_url=img['browser_download_url'],
+            sha256=sha256,
         ))
         if best is None or candidate[0] > best[0]:
             best = candidate
@@ -156,8 +157,9 @@ class Events:
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
                  assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None,
-                 target_release=None, sizes=None):
-        """SIZES: the GiB of Android and Linux an installation makes, where they are not the default."""
+                 target_release=None, sizes=None, relays=(), first_relay=None):
+        """SIZES: the GiB of Android and Linux an installation makes, where they are not the default. RELAYS: those the user
+        allows for GitHub's files; FIRST_RELAY, the one to ask first."""
         need(mode in MODES, f'Unknown mode {mode}')
         shell = shell or LocalSerial()
         fastboot = fastboot or LocalFastboot(shell, CFG['disk'])
@@ -165,6 +167,7 @@ class TabletInstaller(main.Installer):
         self.region = region
         self.account = account or {}
         self.target_release = target_release
+        self.relays, self.first_relay, self.routes = relays, first_relay, None
         self.events = events or Events()
         self.assembly_module = assembly
         self.outputs = {}
@@ -501,6 +504,19 @@ class TabletInstaller(main.Installer):
         own = json.loads(self.path('/etc/erhai-installer.json').read_text())
         return own, env_directory(own['version'], self.path('/proc/cmdline').read_text())
 
+    def routed(self, url):
+        """The sources of URL, a file of a release, in the order to ask them, which is measured once."""
+        if not self.relays or not url.startswith('https://github.com/'):
+            return url
+        if self.routes is None:
+            image = (self.target_release or {}).get('image_url') or self.own_env()[0]['url']
+            self.routes = self.assembly()['routes'](image, self.relays, self.first_relay)
+        return [prefix + url for prefix in self.routes]
+
+    def release_assets(self):
+        """Where the assembly gets this release's archives."""
+        return self.routed(assets() or self.own_env()[0]['url'].rpartition('/')[0])
+
     def fetch_env(self, table):
         """This release's installer environment on the ESP, started by the boot menu. It is fetched before the assembly, so that
         nothing after 13 GiB of downloads needs the network, and not when the ESP holds it."""
@@ -527,7 +543,7 @@ class TabletInstaller(main.Installer):
         size = int(self.fb.variable('partition-size:boot_a'), 16)   # installer.img is sealed to it
         part = image.with_name(image.name + '.part')
         self.need_room(root, [size - part.stat().st_size if part.is_file() else size])
-        module['download'](url, image, module['Progress'](arrived, 'download', size), check)
+        module['download'](self.routed(url), image, module['Progress'](arrived, 'download', size), check)
         image.unlink()
         self.start_env(root, env_directory(version, (staged / 'cmdline').read_text()), staged)
 
@@ -574,12 +590,9 @@ class TabletInstaller(main.Installer):
         self.events.step('check')
         self.check_power()
         self.events.step('download')
-        module, release, sums = self.assembly(), self.target_release, self.work / 'PREBUILT-SHA256SUMS'
-        module['download'](release['sums_url'], sums, module['Progress'](None, 'download', 0), lambda part: None)
-        sha256 = module['parse_sha256sums'](sums.read_text()).get('installer.img')
-        need(sha256, 'PREBUILT-SHA256SUMS lists no installer.img')
+        release = self.target_release
         with self.esp(write=True) as root:
-            self.download_env(root, release['version'], release['image_url'], sha256)
+            self.download_env(root, release['version'], release['image_url'], release['sha256'])
         self.channel.run('installer-device set-next-boot menu')
         print(f'Installer environment updated to {release["version"]}.', flush=True)
 
@@ -766,7 +779,7 @@ class TabletInstaller(main.Installer):
             self.assembled = self.assembly()['assemble'](
                 device=CFG['disk'] + str(table.part(MACOS_NAME).number), layout=self.args.layout, recipe=recipe_path,
                 downloads=self.downloads(), progress=self.transferred, out=self.work / 'out',
-                model=self.model['name'], product=self.product or self.model['product'], prebuilt_source=assets())
+                model=self.model['name'], product=self.product or self.model['product'], prebuilt_source=self.release_assets())
         finally:
             recipe_path.unlink(missing_ok=True)
         print('Assembly: ' + json.dumps(self.assembled.get('stats')), flush=True)
@@ -918,7 +931,7 @@ class TabletInstaller(main.Installer):
         with self.esp() as root:
             return self.assembly()['update'](
                 esp=root, layout=self.args.layout, downloads=cache, progress=self.transferred,
-                out=self.work / 'out', model=self.model['name'], product=self.product_from(root), prebuilt_source=assets())['files']
+                out=self.work / 'out', model=self.model['name'], product=self.product_from(root), prebuilt_source=self.release_assets())['files']
 
     def assemble_beside(self, place):
         """This version's macOS assembled in PLACE, for the region the installation has, and the files that go with it."""
@@ -932,7 +945,7 @@ class TabletInstaller(main.Installer):
         result = assembly['assemble_beside'](
             device=self.macos_device(), place=place, layout=self.args.layout, recipe=region if region.is_file() else None,
             downloads=self.downloads(), progress=self.transferred, out=self.work / 'out',
-            model=self.model['name'], product=product, prebuilt_source=assets())
+            model=self.model['name'], product=product, prebuilt_source=self.release_assets())
         print('Assembly: ' + json.dumps(result['stats']), flush=True)
         self.beside = result['layout'], place['disk']
         return dict(result['files'], **{role: result['esp'] / rel for role, rel, _ in main.ESP_FILES
