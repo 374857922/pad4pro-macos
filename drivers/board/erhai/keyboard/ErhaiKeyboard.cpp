@@ -885,16 +885,7 @@ void frame(const uint8_t *f) {
 }
 void drain() {
     uint8_t scratch[256];unsigned n;
-    auto noteRxDrops=[&]{
-        const unsigned drops=erhaiuart::rxDrops();
-        if(drops!=session.seenRxDrops){
-            session.seenRxDrops=drops;
-            session.parser.reset();
-            if(devices[1])devices[1]->pad.onRxError();
-        }
-    };
     while((n=erhaiuart::read(scratch,sizeof(scratch)))!=0){
-        noteRxDrops();
         session.rxBytes+=n;
         for(unsigned i=0;i<n;++i) {
             const unsigned errBefore = session.parser.crcErrors + session.parser.badTail + session.parser.junk;
@@ -904,7 +895,12 @@ void drain() {
                 devices[1]->pad.onRxError();
         }
     }
-    noteRxDrops();
+    // read() returns nothing for a dropped block, which ends the loop.
+    if(const unsigned drops=erhaiuart::rxDrops(); drops!=session.seenRxDrops){
+        session.seenRxDrops=drops;
+        session.parser.reset();
+        if(devices[1])devices[1]->pad.onRxError();
+    }
 }
 enum class Result { okay, tx, echo, reply, unavailable };
 // A system sleep cuts every transfer short but its own (atSleep).
