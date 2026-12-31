@@ -339,6 +339,29 @@ paths = ["userland/camera/", "userland/camera-extension/", "drivers/board/erhai/
 run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Idrivers/soc/camera -Idrivers/soc/camera/tests -Idrivers/board/erhai/camera -Iuserland/camera userland/camera-extension/tests/isp_host.c -lm -o $OUT/t && $OUT/t"
 
 [[test]]
+name = "camera-entitlement"
+paths = ["userland/camera/build.py"]
+run = '''
+python3 - "$OUT" <<'PY'
+# The driver opens the camera to a program of ours that carries the entitlement. A command that carried it would take
+# pictures for any program that starts it.
+import os, plistlib, runpy, sys
+from pathlib import Path
+from unittest import mock
+os.environ.update(SDK='sdk', CC='cc', LD='ld', SIGNER='signer')
+signed = {}
+def run(command, **_):
+    if command[:2] == ['signer', 'sign']:
+        option = '--entitlements-xml-file'
+        rights = plistlib.loads(Path(command[command.index(option) + 1]).read_bytes()) if option in command else {}
+        signed[Path(command[-1]).name] = 'org.erhai.camera.client' in rights
+with mock.patch('subprocess.run', run):
+    runpy.run_path('userland/camera/build.py')['build'](Path(sys.argv[1]))
+assert signed == {'erhai-camera': False, 'ErhaiCamera': True}, signed
+PY
+'''
+
+[[test]]
 name = "camera-focus"
 paths = ["userland/camera-extension/tests/focus_host.c", "drivers/soc/camera/ErhaiCameraFocus.h", "drivers/soc/camera/CameraIsp.h", "drivers/soc/camera/Sm8750CameraABI.h"]
 run = "cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/camera userland/camera-extension/tests/focus_host.c -lm -o $OUT/t && $OUT/t"
