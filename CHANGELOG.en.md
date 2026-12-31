@@ -50,7 +50,7 @@ This release runs Docker and Linux virtual machines on the tablet itself. Extern
 
 **Installation and updates**
 
-- **A reinstallation** keeps the backup of Android's boot images and the boot menu throughout, and the tablet starts again even after a power cut in the middle.
+- **A reinstallation** keeps the backup of Android's boot images and the boot menu, and the tablet starts again even after a power cut in the middle. The exception is a tablet with Ubuntu whose partitions move: do not cut its power during the installation.
 - **The boot menu** takes keys as soon as it appears, by @shaklow, and keeps the tablet's product name, by @cyq1017.
 - The installer takes a tap only on the page it was made on, in part by @matytan.
 
