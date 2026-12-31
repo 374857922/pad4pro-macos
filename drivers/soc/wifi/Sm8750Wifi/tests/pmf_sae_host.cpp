@@ -473,7 +473,6 @@ static void testStaProtectedTeardown()
   std::memcpy(s.bssid, kAp, 6);
   s.options.vdevId = 0;
   s.options.stepMs = 1000;
-  s.options.paceMs = 0;
   s.rsn = true;
   s.akm = kRsnAkmPskSha256;
   s.vdevUp = true;
@@ -842,7 +841,6 @@ static void testStaSaeJoinAndEdgeCases()
     s.options.vdevId = 0;
     s.options.frameWaitMs = 500;
     s.options.frameTries = 3;
-    s.options.paceMs = 0;
     std::memcpy(s.ssid, "wpa3", 4);
     s.ssidLength = 4;
     s.profileSet = true;
