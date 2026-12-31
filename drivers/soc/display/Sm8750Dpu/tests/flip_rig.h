@@ -323,6 +323,8 @@ struct HostHw {
       vsyncAbs += frameUs * 24;
     }
   }
+  bool vsyncExpected = false;
+  void vsyncDue(bool on) { vsyncExpected = on; }
   template <class Fn>
   void withTlbLock(Fn &&fn) { fn(); }
   uint64_t nowUs() { return now; }

@@ -50,6 +50,8 @@ uint32_t ioSurfaceCacheMode(const IOSurface *) __asm("__ZNK9IOSurface12getCacheM
 
 extern "C" boolean_t pmap_valid_address(uint64_t);
 extern "C" int arm_aperture_contains_pa(unsigned long long);
+extern "C" int sm8750_cpuidle_latency_hold_on(uint32_t cpus, uint32_t max_exit_us);
+extern "C" void sm8750_cpuidle_latency_release(int handle);
 
 namespace sm8750dpu {
 namespace smmu {
@@ -157,6 +159,7 @@ bool listPages(IOMemoryDescriptor *md, uint64_t *pages, unsigned max, unsigned *
 
 // ------------------------------------------------------------------------------------------------------------- the Hw
 IOSimpleLock *volatile gIntrLock = nullptr;
+int gVsyncHold = -1;   // under gIntrLock
 IOLock *gTlbLock;   // the bank's TLB maintenance, one output at a time (Linux arm_smmu_device's cb_lock)
 
 IOSimpleLock *ensureIntrLock()
@@ -260,6 +263,14 @@ class KernelHw {
     const IOInterruptState state = IOSimpleLockLockDisableInterrupt(lock);
     fn();
     IOSimpleLockUnlockEnableInterrupt(lock, state);
+  }
+  // The idle loop sees timers, not a vsync, and would turn the cluster that takes the interrupt off in front of it.
+  void vsyncDue(bool on)
+  {
+    constexpr uint32_t kIrqCpu = 1u << 0, kExitUs = 300;   // Sm8750Irq.h; qcom,sde-qos-cpu-irq-latency in the vendor device tree
+    if (on == (gVsyncHold >= 0)) return;
+    if (!on) sm8750_cpuidle_latency_release(gVsyncHold);
+    gVsyncHold = on ? sm8750_cpuidle_latency_hold_on(kIrqCpu, kExitUs) : -1;
   }
   uint64_t lastVsyncAbs() const { return __atomic_load_n(&vsync.timeAbs, __ATOMIC_ACQUIRE); }
   uint64_t lastVsyncSeq() const { return __atomic_load_n(&vsync.seq, __ATOMIC_ACQUIRE); }
@@ -511,8 +522,7 @@ void storeVsync(Engine &engine, bool on)
   } else {
     engine.intrEn &= ~Output::kVsync;
   }
-  gShared.enabled[Output::kIndex] = engine.intrEn;
-  flip::intrEnable(storeRaw, gShared.enabled[0] | gShared.enabled[1]);
+  flip::enableIrqs(engine.hw, gShared, Output::kIndex, engine.intrEn, storeRaw);
   dsb();
 }
 
