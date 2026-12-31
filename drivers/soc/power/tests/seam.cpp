@@ -1103,7 +1103,7 @@ int main(int argc, char **argv) {
     }
     if (want("confirmed-far-end-swap")) {
         // Cable far end swapped from a confirmed BrickID brick to a silent computer within the 3 s hold:
-        // retries 4 windows (~16.3 s), then declines, clears evidence, and never reclaims D+/D-.
+        // three sessions of 4 windows (~16.3 s), 30 and 60 s apart, then the evidence is gone and D+/D- stay with the computer.
         World w; w.adapterType = w.realType = 9; w.usbMaxUA = 2000000; w.ccFromVbus = true;
         const bool first = w.delivering();
         w.run(1000);
@@ -1114,15 +1114,17 @@ int main(int argc, char **argv) {
         const unsigned routesAtArm = w.routedToPump;
         const bool released = claimed && w.until([&] { return !w.routed; }, 17000);
         const uint64_t held = w.now - armAt;
+        const bool kept = released && w.m.supply.pump.evidence;
+        const bool gone = kept && w.until([&] { return !w.m.supply.pump.evidence; }, 150000);
         const unsigned routesAfter = w.routedToPump;
         w.run(120000);
         if (verbose) w.dump();
-        report("confirmed-far-end-swap", first && claimed && released && held >= 16000 && held <= 16500 &&
-               routesAfter == routesAtArm + 3 && w.routedToPump == routesAfter && !w.m.supply.pump.evidence &&
+        report("confirmed-far-end-swap", first && claimed && gone && held >= 16000 && held <= 16500 &&
+               routesAfter == routesAtArm + 11 && w.routedToPump == routesAfter && !w.m.supply.pump.evidence &&
                !w.st.responded && w.m.computerPort(w.facts()) && !w.m.pumpWant.session,
-               "4 bounded identify windows after 3 s hold, then evidence cleared and 120 s with no reclaims",
-               "first %d, claimed %d, released %d after %llu ms, retries %u, extra %u, evidence %d, responded %d, comp %d",
-               first, claimed, released, (unsigned long long)held, routesAfter - routesAtArm,
+               "three sessions of 4 identify windows after the 3 s hold, then evidence cleared and 120 s with no reclaims",
+               "first %d, claimed %d, gone %d, the first released after %llu ms, retries %u, extra %u, evidence %d, responded %d, comp %d",
+               first, claimed, gone, (unsigned long long)held, routesAfter - routesAtArm,
                w.routedToPump - routesAfter, w.m.supply.pump.evidence, w.st.responded, w.m.computerPort(w.facts()));
     }
     if (want("sleep-replug-mac")) {

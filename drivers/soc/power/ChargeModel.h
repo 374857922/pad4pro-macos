@@ -48,7 +48,6 @@ struct ChargeModel {
     uint64_t holdSince = 0;           // a pump source's VBUS reset, 0 none
     uint64_t voocOnlineKeepUntil = 0; // 3 s vooc_online_keep deadline across SUPERVOOC VBUS dips, 0 none
     bool detaching = false;           // the source went away: the attachment ends once the session closed
-    bool voocKeepReturned = false;    // VBUS returned within voocOnlineKeepUntil while detaching waited for close
     bool attachmentEnded = false;     // the attachment counter moved during this offline period
     unsigned pumpCloseTimeouts = 0;   // withdrawn sessions taken as closed without a report (telemetry)
     unsigned ppsRevertRefusals = 0;   // PPS reverts with a refused step (telemetry)
@@ -175,8 +174,8 @@ struct ChargeModel {
         // session closes, nothing is written.
         const bool hold = edges(f, s, now);
         if (detaching && f.usb.known && !supply.pump.open && !supply.pump.closing) {
-            if (!keepTail()) endAttachment(f, now);
-            else if (!holdSince) { detaching = false; voocKeepReturned = false; }    // back, with its tail
+            if (!keepTail()) endAttachment(now);
+            else if (!holdSince) detaching = false;    // back, with its tail
         }
         ppsCaps(f, s);
         if (hold) { bypassActive = false; publish(now); return {}; }
@@ -378,7 +377,8 @@ private:
                     bypassWarm = true;
             }
             // The far end of the cable can move to another port within the hold: one that stays silent is not the brick.
-            if (svooc && st.end == PumpStatus::Declined && !st.responded) r.evidence = false;
+            if (svooc && st.end == PumpStatus::Declined && !st.responded && r.failures >= PumpRoute::silentSessions)
+                r.evidence = false;
         }
         if (r.open) {
             if (inOpen && st.end != PumpStatus::Running) withdraw(now);
@@ -430,7 +430,8 @@ private:
     // source without power may come back as another one, hours later.
     bool keepTail() const { return supply.pump.tail && supply.pump.tailKind == PumpWant::Svooc; }
     void noteSvoocEvidence(const Facts &f) {
-        if (!online) return;
+        // With VBUS back, a session still closing reports about the source before the reset.
+        if (!online || (detaching && !holdSince)) return;
         PumpRoute &r = supply.pump;
         const PumpStatus &st = f.pump;
         const bool fresh = st.seen == pumpWant.sequence || (r.open && st.seen == r.openSeq);
@@ -443,20 +444,19 @@ private:
     // Kept until removal: a protection lock, failures with their backoff, and
     // SUPERVOOC evidence across a 3 s vooc_online_keep VBUS dip while the
     // plug stays in (c4a700495bb7).
-    void endAttachment(const Facts &f, uint64_t now) {
+    void endAttachment(uint64_t now) {
         const PumpRoute old = supply.pump;
         PumpRoute &r = supply.pump;
         r = {};
         r.blocked = old.blocked;
         r.backoff = old.backoff; r.failures = old.failures; r.retryAt = old.retryAt;
         r.detected = old.detected; r.detectedAt = old.detectedAt;
-        r.evidence = old.evidence && (voocKeepActive(f, now) || voocKeepReturned);
+        r.evidence = old.evidence;
         // ... and its retry, also from 9 V where only a reason brings the pump back.
         r.once = old.backoff;
         nextAttachment(now);
         attachmentEnded = holdSince != 0;
         detaching = false;
-        voocKeepReturned = false;
     }
 
     // The cell side lets the pump start or keep running (can_probe).
@@ -805,12 +805,13 @@ private:
             fcc = {}; correctAt[1] = now + Levers::retryMs;
         }
         const bool out = unplugged(f);
-        if (out) { voocOnlineKeepUntil = 0; voocKeepReturned = false; }
+        if (out) voocOnlineKeepUntil = 0;
+        // After the hold it may be another source that comes back.
+        if (holdSince && !voocKeepActive(f, now)) supply.pump.evidence = false;
         if (!f.usb.known) return holdSince != 0;
         if (s.online == online) {
             // VBUS is back after a pump source's reset; the firmware saw a removal.
             if (holdSince) {
-                voocKeepReturned = detaching && voocKeepActive(f, now);
                 holdSince = 0;
                 voocOnlineKeepUntil = 0;
                 levers.forget();
@@ -831,7 +832,6 @@ private:
         if (online && !holdSince && (svoocHold || r.open || r.closing)) {
             holdSince = now;
             if (svoocHold) voocOnlineKeepUntil = now + PumpRoute::voocOnlineKeepMs;
-            voocKeepReturned = false;
             levers.forget();
             detaching = true;
             withdraw(now);
@@ -839,7 +839,6 @@ private:
         if (online && holdSince && (voocKeepActive(f, now) || r.closing)) return true;
         holdSince = 0;
         voocOnlineKeepUntil = 0;
-        voocKeepReturned = false;
         levers.forget();
         stallOff = false;
         online = s.online;

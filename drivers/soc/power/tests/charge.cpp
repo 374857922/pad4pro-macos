@@ -628,14 +628,17 @@ int main() {
         assert(o.m.online && o.m.supply.pump.evidence);
         o.f.port.connected = o.f.port.provider = true; o.f.port.sink = false; o.run(200, 200);
         assert(!o.m.online && !o.m.supply.pump.evidence);
-        // The cable's far end moved to a computer within the hold: one silent session, then its evidence is gone.
+        // The cable's far end moved to a computer within the hold: three silent sessions, then its evidence is gone.
         Sim f; f.brick(); f.f.usb.cidKnown = true; f.f.usb.cid = 1; f.tick(1000);
         f.f.pump.responded = true; f.f.pump.end = PumpStatus::Failed; f.f.pump.sourceLost = true;
         f.f.usb.online = false; f.f.usb.vbusUV = 0; f.run(1600, 400);
         f.f.usb.online = true; f.f.usb.vbusUV = 5000000; f.f.usb.adapterType = 1; f.f.pump.sourceLost = false; f.tick(1000);
         assert(f.m.pumpWant.session && f.m.supply.pump.evidence && !f.m.levers.same(Icl, 2000000));
-        f.f.pump.end = PumpStatus::Declined; f.run(4000, 1000);
-        assert(!f.m.supply.pump.evidence && f.m.computerPort(f.f) && !f.m.pumpWant.session);
+        for (unsigned silent = 1; silent <= 3; ++silent) {
+            f.f.pump.end = PumpStatus::Declined; f.run(4000, 1000);
+            assert(f.m.supply.pump.evidence == (silent < 3) && f.m.computerPort(f.f) == (silent == 3) && !f.m.pumpWant.session);
+            for (unsigned s = 0; silent < 3 && !f.m.pumpWant.session; ++s) { assert(s < 120); f.tick(1000); }
+        }
         f.run(600000); assert(!f.m.pumpWant.session && f.m.supply.path == Supply::Base);
 
         // VBUS returning within 3 s on the same tick r.closing finishes, or while r.closing still waits out its
@@ -683,6 +686,18 @@ int main() {
             late.f.usb.online = true; late.f.usb.vbusUV = 5000000; late.f.usb.adapterType = 1;
             late.stuck = false; late.run(2000, 1000);
             assert(late.m.online && !late.m.supply.pump.evidence && !late.m.pumpWant.session);
+        }
+        // A PPS session may take 7 s to close: its report after VBUS came back late says nothing about what came back.
+        {
+            Sim g; g.pps(5000); g.f.usb.cidKnown = true; g.f.usb.cid = 1; g.tick(1000);
+            assert(g.m.pumpWant.session && g.m.pumpWant.kind == PumpWant::Pps);
+            g.f.pump.ready = g.f.pump.responded = g.m.supply.pump.evidence = true; g.m.supply.pump.fail(g.now);
+            g.stuck = true;
+            g.f.usb.online = false; g.f.usb.vbusUV = 0; g.run(4000, 1000);
+            g.f.usb.online = true; g.f.usb.vbusUV = 5000000; g.run(1000, 1000);
+            assert(g.m.supply.pump.closing && !g.m.supply.pump.evidence);
+            g.stuck = false; g.run(2000, 1000);
+            assert(g.m.online && !g.m.supply.pump.closing && !g.m.supply.pump.evidence);
         }
     }
     { // Unknown or Type-C current without PD: one try once BC1.2 detection is over, none after no answer.
