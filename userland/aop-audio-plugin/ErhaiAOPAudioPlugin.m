@@ -1,28 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The "AOP Audio-1" device of a Mac's always-on processor, as an AudioServerPlugIn in Apple's driver service: it reads the Mic
 // through Sm8750AudioDevice's read-only tap, runs the wake word model that corespeechd sets, and plays back what came before a hit.
-#include "AopRingBuffer.h"
-
-enum {
-    // AppleAOPAudioPlugin.driver's 'dmpd', the longest past it plays back: 48000 frames, 3 s.
-    kMaxPastDataFrames = ERHAI_AOP_SAMPLE_RATE * 3,
-    // A client that starts later than that after a hit gets the live sound.
-    kPastDataValidityNs = (uint64_t)kMaxPastDataFrames * 1000000000ULL / ERHAI_AOP_SAMPLE_RATE,
-    // Outside a hit (voice training), so that the first read finds sound.
-    kLiveLookbackFrames = ERHAI_AOP_SAMPLE_RATE / 50,
-};
-
-static uint64_t erhai_aop_read_anchor(uint64_t wp, bool pastDataEnabled, uint64_t triggerHost,
-                                      uint64_t triggerStart, uint64_t nowNs, uint64_t trigNs) {
-    // Pre-roll can clamp to frame zero. The host timestamp marks a hit.
-    if (pastDataEnabled && triggerHost && nowNs > trigNs && nowNs - trigNs < kPastDataValidityNs &&
-        wp > triggerStart) {
-        return triggerStart;
-    }
-    return (wp > kLiveLookbackFrames) ? (wp - kLiveLookbackFrames) : 0;
-}
-
-#ifdef __OBJC__
 #import <CoreAudio/AudioServerPlugIn.h>
 #import <CoreAudio/CoreAudio.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -38,6 +16,7 @@ static uint64_t erhai_aop_read_anchor(uint64_t wp, bool pastDataEnabled, uint64_
 #import <stdint.h>
 #import <string.h>
 #import <time.h>
+#import "AopRingBuffer.h"
 #import "PlatformClient.h"
 
 enum {
@@ -1015,4 +994,3 @@ void *ErhaiAOPAudioPluginFactory(CFAllocatorRef inAllocator, CFUUIDRef inRequest
     }
     return NULL;
 }
-#endif // __OBJC__

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "ErhaiAOPAudioPlugin.m"
+#include "AopRingBuffer.h"
 #include "AudioTiming.h"
 #include <math.h>
 #include <stdio.h>
