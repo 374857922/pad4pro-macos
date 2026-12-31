@@ -131,13 +131,13 @@ void palmsAndDisconnect() {
     feed(finger);
     assert(pad.delivered.slots[0].down() && !pad.delivered.slots[0].palm() && sent == 1);
     feed(palm);
-    assert(d.state.slots[0].palm() && pad.delivered.slots[0].palm() && pad.palmMidStroke == 1 && sent == 2);
+    assert(d.state.slots[0].palm() && pad.delivered.slots[0].palm() && sent == 2);
     feed(finger);
-    assert(pad.delivered.slots[0].down() && !pad.delivered.slots[0].palm() && pad.palmRecovered == 1 && sent == 3);
+    assert(pad.delivered.slots[0].down() && !pad.delivered.slots[0].palm() && sent == 3);
     feed(empty);
     assert(!pad.delivered.occupied() && sent == 4);
     feed(palm);
-    assert(!pad.delivered.occupied() && pad.palmRestingDropped == 1 && sent == 4);
+    assert(!pad.delivered.occupied() && sent == 4);
     feed(finger);
     assert(pad.delivered.occupied() && sent == 5);
     pad.release(send);

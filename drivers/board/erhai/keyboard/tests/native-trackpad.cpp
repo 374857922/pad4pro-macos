@@ -471,7 +471,7 @@ static void clockAndHeartbeat() {
 }
 
 static void palmRejection() {
-    // 1. Resting palm on an empty pad emits no HID report and suppresses palm-only clicks.
+    // 1. Resting palm on an empty pad emits no HID report, but the switch under it still clicks.
     {
         Trackpad pad{};
         unsigned sends = 0;
@@ -479,10 +479,12 @@ static void palmRejection() {
         Contacts palmOnly{};
         palmOnly.slots[0] = {500, 500, 2};
         pad.publish(palmOnly, send);
+        assert(sends == 0 && !pad.delivered.occupied());
         palmOnly.buttons = 1;
         pad.publish(palmOnly, send);
+        assert(sends == 1 && pad.delivered.buttons == 1 && !pad.delivered.slots[0].down());
         pad.publish(palmOnly.released(), send);
-        assert(sends == 0 && !pad.delivered.occupied() && pad.palmRestingDropped == 2);
+        assert(sends == 2 && !pad.delivered.occupied());
     }
     // 2. Resting palm beside a dragging finger is stripped without affecting the finger.
     {
@@ -501,7 +503,6 @@ static void palmRejection() {
         assert(reports.size() == 1 && pad.delivered.slots[0].down() && !pad.delivered.slots[1].down());
         auto d0 = decode(reports.back(), 1, 0, false);
         assert(d0[0].id == 1 && d0[0].identity == fingerIdentity[0]);
-        assert(pad.palmRestingDropped == 1 && pad.palmMidStroke == 0);
         f.slots[0] = {350, 420, 3};
         pad.publish(f, send);
         assert(reports.size() == 2 && pad.delivered.slots[0].x == 350 && !pad.delivered.slots[1].down());
@@ -528,14 +529,13 @@ static void palmRejection() {
         pad.publish(two, send);
         assert(reports.size() == 2 && pad.delivered.slots[0].down() && !pad.delivered.slots[0].palm());
         assert(pad.delivered.slots[1].down() && pad.delivered.slots[1].palm());
-        assert(pad.palmMidStroke == 1 && pad.palmMidStrokeMulti == 1 && pad.palmRecovered == 0);
         auto d1 = decode(reports.back(), 2, 1, false);
         assert(d1[0].identity == fingerIdentity[0] && d1[0].state == 4);
         assert(d1[1].identity == palmIdentity && d1[1].state == 4);
         // Slot 0 keeps tracking while slot 1 stays marked as palm (not double-counted).
         two.slots[0].x = 320;
         pad.publish(two, send);
-        assert(reports.size() == 3 && pad.delivered.slots[0].x == 320 && pad.palmMidStroke == 1);
+        assert(reports.size() == 3 && pad.delivered.slots[0].x == 320);
         auto d2 = decode(reports.back(), 2, 2, false);
         assert(d2[0].x == 320 - midX && d2[0].identity == fingerIdentity[0]);
         assert(d2[1].identity == palmIdentity && d2[1].state == 4);
@@ -548,7 +548,7 @@ static void palmRejection() {
         pad.publish(Contacts{}, send);
         assert(!pad.delivered.occupied());
     }
-    // 4. Single-slot 3 -> 2 -> 3 glitch recovers seamlessly without lifting; palm-only clicks are gated.
+    // 4. Single-slot 3 -> 2 -> 3 glitch recovers seamlessly without lifting, and a click survives it.
     {
         Trackpad pad{};
         std::vector<InputReport> reports;
@@ -562,18 +562,17 @@ static void palmRejection() {
         c.slots[0] = {400, 400, 3};
         pad.publish(c, send);
         assert(decode(reports.back(), 1, 0, false)[0].identity == fingerIdentity[0]);
-        // Turn palm + press mechanical switch: new click is suppressed while palm-only.
+        // A flat thumb can be marked as a palm while it presses the switch.
         c.slots[0].flags = 2;
         c.buttons = 1;
         pad.publish(c, send);
-        assert(pad.palmMidStroke == 1 && pad.palmMidStrokeMulti == 0 && !pad.delivered.buttons);
-        auto dp = decode(reports.back(), 1, 1, false);
+        assert(pad.delivered.buttons == 1);
+        auto dp = decode(reports.back(), 1, 1, true);
         assert(dp[0].state == 4 && dp[0].identity == palmIdentity);
         // Confidence returns without lifting: identity returns to fingerIdentity[0].
         c.slots[0].flags = 3;
         c.buttons = 0;
         pad.publish(c, send);
-        assert(pad.palmRecovered == 1);
         auto dr = decode(reports.back(), 1, 2, false);
         assert(dr[0].state == 4 && dr[0].identity == fingerIdentity[0]);
         // A click already held before turning palm is preserved.

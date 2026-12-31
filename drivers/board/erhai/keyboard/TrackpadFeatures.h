@@ -146,10 +146,6 @@ struct Trackpad {
     erhaiwire::Contacts raw, delivered;
     bool resync;
     bool rxErr;
-    uint64_t palmRestingDropped = 0;
-    uint64_t palmMidStroke = 0;
-    uint64_t palmMidStrokeMulti = 0;
-    uint64_t palmRecovered = 0;
 
     // A palm can outlive its HID contacts, and a failed lift can leave only the HID contacts down.
     bool occupied() const { return raw.occupied() || delivered.occupied(); }
@@ -186,44 +182,11 @@ struct Trackpad {
     template<class Send>
     void publish(const erhaiwire::Contacts &next, Send send) {
         if (resync && delivered.occupied() && !deliver(delivered.released(), send)) return;
-        // Resting palms that were never followed are stripped before HID delivery (zero traffic,
-        // avoiding HSTouchHIDService motion-filter resets and resting-thumb suppression).
-        // A followed finger that turns palm stays in its own slot and is encoded with MT2
-        // finger identity 6 (Palm), so macOS cancels only that path and recovers seamlessly
-        // if hardware confidence returns without locking out other slots or requiring a lift.
+        // A palm that was never a finger is left out. A finger that turns palm keeps its slot, and
+        // encode() marks it, so macOS drops that one and takes it back when the cover does.
         erhaiwire::Contacts filtered = next;
-        bool hasFinger = false, hasMidPalm = false, strippedResting = false;
-        for (unsigned i = 0; i < erhaiwire::Contacts::slotCount; ++i) {
-            auto &s = filtered.slots[i];
-            if (!s.down()) continue;
-            if (s.palm()) {
-                if (!delivered.slots[i].down()) {
-                    s.flags = 0;
-                    strippedResting = true;
-                } else {
-                    hasMidPalm = true;
-                }
-            } else {
-                hasFinger = true;
-            }
-        }
-        if (strippedResting) ++palmRestingDropped;
-        if (hasMidPalm) {
-            for (unsigned i = 0; i < erhaiwire::Contacts::slotCount; ++i) {
-                if (filtered.slots[i].palm() && delivered.slots[i].down() && !delivered.slots[i].palm()) {
-                    ++palmMidStroke;
-                    if (hasFinger) ++palmMidStrokeMulti;
-                }
-            }
-        }
-        for (unsigned i = 0; i < erhaiwire::Contacts::slotCount; ++i) {
-            if (filtered.slots[i].down() && !filtered.slots[i].palm() && delivered.slots[i].palm())
-                ++palmRecovered;
-        }
-        // HSTContactFrame::isTouching checks stage only, not identity; suppress a new
-        // mechanical switch press when only palm contacts are on the pad.
-        if (!hasFinger && (hasMidPalm || strippedResting) && !(delivered.buttons & 3))
-            filtered.buttons = 0;
+        for (unsigned i = 0; i < erhaiwire::Contacts::slotCount; ++i)
+            if (filtered.slots[i].palm() && !delivered.slots[i].down()) filtered.slots[i].flags = 0;
         if (!filtered.occupied() && !delivered.occupied()) return;
         deliver(filtered, send);
     }
