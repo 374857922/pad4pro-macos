@@ -3,6 +3,57 @@
 
 [中文](CHANGELOG.md)
 
+## 1.2.0
+
+2026-12-31
+
+This release runs Docker and Linux virtual machines on the tablet itself. External displays offer more desktop sizes, HiDPI ones included, one program can use more memory, and sleep, charging and the on-screen keyboard are more reliable.
+
+**Docker and Linux virtual machines**
+
+- **Virtual machines** use the chip's own virtualization hardware. `krunkit` comes with the system and runs Docker and Linux virtual machines; see [how to use it](userland/virt/README.en.md). In part by @luckyyyyy (#500).
+
+**Display and graphics**
+
+- **External displays** offer desktops of other sizes than their own resolution: a 2K display has 2560x1440 in HiDPI, and a 4K display six HiDPI sizes, up to 3200x1800. In part by @Jack4A.
+- **A change of the display mode** keeps the picture intact, in part by @stmtc233; full-screen programs are shown in every color format.
+- **The panel's colors** follow its measured gamut, and video in Safari is no longer oversaturated, by @jaychoutzj.
+- **Matrix products and large pictures** are faster. The graphics driver is TurnipMetal 1.2.0; see its [changelog](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
+
+**Sleep and power**
+
+- **With nothing plugged in**, the tablet no longer wakes by itself after it went to sleep (#1117); a keyboard cover that charges during sleep no longer wakes the tablet with each report of its level.
+- **A tablet that is off with a charger connected** shows a charging screen instead of starting. This is for tablets without Android.
+- **On a weak source** such as a computer or a dock, a charge is no longer taken for an interrupted one and started again and again.
+- **Waking** has one way less to hang.
+
+**On-screen keyboard and keyboard cover**
+
+- **The lock screen and the login window** always bring up the on-screen keyboard for a finger, also with another keyboard connected nearby (#1138). Programs that remap keys no longer keep it away, by @a1140314368.
+- **The on-screen keyboard** comes only when a text field is tapped (#1129), and also in sandboxed programs such as Notes and Safari, by @jaychoutzj.
+- **The keyboard cover** shows that it charges and no longer reads 0% (#1132); physical buttons are debounced one by one, by @cyq1017.
+
+**Memory and system**
+
+- **Large programs**: the limit of compressed memory is about twice what it was, and a program of 14 GB runs.
+- **Accounts without a password**: Music, desktop widgets and Siri work.
+- **"Hey Siri"**: the system can load its plug-in now.
+
+**Wireless**
+
+- **AirDrop** makes its link anew after a change of channel (#1136) and receives packets that come joined together whole. Wi-Fi scans and joins are more accurate, in part by @cyq1017, @jaychoutzj and @Diagebulandu.
+- **Bluetooth** uses a random address once the controller has taken it, in part by @cyq1017.
+
+**Camera and video**
+
+- Automatic exposure of the rear camera is more accurate, by @cyq1017; noise reduction is faster, by @stmtc233; video encoding honors shorter key frame intervals, by @cyq1017.
+
+**Installation and updates**
+
+- **A reinstallation** keeps the backup of Android's boot images and the boot menu throughout, and the tablet starts again even after a power cut in the middle.
+- **The boot menu** takes keys as soon as it appears, by @shaklow, and keeps the tablet's product name, by @cyq1017.
+- The installer takes a tap only on the page it was made on, in part by @matytan.
+
 ## 1.1.0
 
 2026-12-30
