@@ -19,7 +19,7 @@
 //     so powering off never enters fastboot on the next cold boot.
 //   - "clear-attempts" = true (root or the console user, for the
 //     LoginWindow/Aqua LaunchAgent): clears the boot guard counters once
-//     macOS reaches the login window or desktop, and publishes "on-previous".
+//     macOS has been at the login window or on the desktop for 30 s, and publishes "on-previous".
 //
 // Read-only IORegistry properties:
 //   - "have-android" (boolean): STAGE0_ID_ANDROID bit from installed-os.

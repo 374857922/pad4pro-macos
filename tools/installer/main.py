@@ -77,7 +77,7 @@ INSTALLER_MARK = b'erhai.installer=1'
 GUARD_RECORD_BYTES = 64
 # XNU 0056 timed warm reset (machine_routines.c). Measured OPD2413 fresh-install first boots (flattening
 # 26,879 Data seed pages): WindowServer exec at 41 s, loginwindow at 51-53 s, full desktop at 96-99 s
-# (resumed boots reach desktop in 31-39 s). 180 s leaves ~80 s idle desktop headroom after boot-healthy.
+# (resumed boots reach desktop in 31-39 s). boot-healthy waits 30 s, which leaves ~50 s.
 TRIAL_RESET_SECONDS = 180
 TRIAL_BOOT_ARGS = f'erhai-reset-after={TRIAL_RESET_SECONDS}'
 # Derived from TRIAL_RESET_SECONDS plus the 120 s RAM-session reconnect ceiling: measured pre-XNU boot
