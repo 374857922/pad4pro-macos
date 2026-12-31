@@ -386,10 +386,10 @@ class FakeSerial:
             return self.files[command.removeprefix('cat ')].decode()
         if command.startswith('sgdisk --backup='):
             self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
-        elif command.startswith('sgdisk --set-alignment='):
+        elif command.startswith('installer-device write-table '):
             parts = {p.number: p for p in self.table.parts}
             new = {}
-            for arg in shlex.split(command)[2:-1]:
+            for arg in shlex.split(command)[3:]:
                 option, value = arg.split('=', 1)
                 fields = value.split(':')
                 n = int(fields[0])
@@ -1067,7 +1067,7 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual((final.parts[19].first, final.parts[19].last, final.parts[19].name),
                                  (table.parts[19].first, table.last, MACOS_NAME))
                 self.assertEqual(len(final.parts), 20)
-                gpt = [c for c in app.channel.commands if c.startswith('sgdisk --set-alignment=')]
+                gpt = [c for c in app.channel.commands if c.startswith('installer-device write-table ')]
                 self.assertEqual(gpt, [])
                 self.assertFalse([c for c in app.fb.commands if 'erase' in c])
                 self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c],
@@ -1451,7 +1451,7 @@ class Acceptance(unittest.TestCase):
                 def wrap_run(command, **kwargs):
                     nonlocal active
                     result = orig_run(command, **kwargs)
-                    if str(command).startswith('sgdisk --set-alignment='):
+                    if str(command).startswith('installer-device write-table '):
                         active = True
                         bump('after-gpt')
                     return result
@@ -1585,7 +1585,7 @@ class Acceptance(unittest.TestCase):
         run = first.channel.run
 
         def disconnect(command, **kw):
-            if command.startswith('blockdev --setrw'):
+            if command.startswith('installer-device write-table '):
                 raise TimeoutError('Serial response timed out')
             return run(command, **kw)
 

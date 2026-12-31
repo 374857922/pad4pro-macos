@@ -7,7 +7,7 @@
 # set by a host that has it, and elsewhere the test is skipped with a NOTE.
 # Every C, C++ or Objective-C source with a main() in a tests directory is named in a run or in a script it starts.
 # C and C++ tests build with -Wall -Wextra -Werror and AddressSanitizer/UndefinedBehaviorSanitizer unless noted.
-# Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
+# Host tools beyond a C/C++ and Python toolchain (Ubuntu packages): gdisk mtools libssl-dev libfdt-dev gcc-aarch64-linux-gnu
 # g++-aarch64-linux-gnu llvm qemu-user.
 
 [[test]]
@@ -1937,6 +1937,11 @@ run = "python3 tests/installer/test_erhai_net.py"
 name = "installer-boot-slot"
 paths = ["tests/installer/test_boot_slot.py", "tools/installer/"]
 run = "python3 tests/installer/test_boot_slot.py"
+
+[[test]]
+name = "installer-gpt-write"
+paths = ["tests/installer/test_gpt_write.py", "tools/installer/gpt_write.py"]
+run = "python3 tests/installer/test_gpt_write.py"
 
 [[test]]
 name = "installer-slots"

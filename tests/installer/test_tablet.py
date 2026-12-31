@@ -212,6 +212,16 @@ class FakeShell(LocalSerial):
         if words[0] == 'installer-device' and words[1] == 'set-next-boot':
             t.events.append(('next-boot', words[2]))
             return ''
+        if words[:2] == ['installer-device', 'write-table']:
+            fake = host.FakeSerial(t.table, b'')
+            fake.run(command)
+            before, t.table = t.table, fake.table
+            for p in before.parts:
+                if p.name == 'macos_esp' and not any((p.first, p.last) == (q.first, q.last) for q in t.table.parts):
+                    shutil.rmtree(self.root / f'espfs/sda{p.number}')
+            t.sysfs()
+            t.events.append(('table', 'gpt'))
+            return ''
         if words[:2] == ['python3', main.boot_slot.TOOL]:
             t.events.append(('mark-boot', t.name(words[2])))
             return t.mark_report
@@ -266,15 +276,6 @@ class FakeShell(LocalSerial):
                 self.path(words[1].split('=', 1)[1]).write_bytes(host.captured(t.table).encode())
             elif words[1] == '--verify':
                 return 'No problems found. 1230 free sectors available.'
-            elif words[1].startswith('--set-alignment'):
-                fake = host.FakeSerial(t.table, b'')
-                fake.run(command)
-                before, t.table = t.table, fake.table
-                for p in before.parts:
-                    if p.name == 'macos_esp' and not any((p.first, p.last) == (q.first, q.last) for q in t.table.parts):
-                        shutil.rmtree(self.root / f'espfs/sda{p.number}')
-                t.sysfs()
-                t.events.append(('table', 'gpt'))
             return ''
         if words[0] == 'cat':
             return self.read(words[1]).decode()
@@ -571,7 +572,7 @@ class TabletFlows(unittest.TestCase):
             channel_run, fb_run = app.channel.run, app.fb.run
 
             def on_channel(command, **kwargs):
-                if command.startswith('sgdisk --set-alignment'):
+                if command.startswith('installer-device write-table '):
                     timeline.append('gpt')
                 elif 'mount -t vfat -w' in command:
                     timeline.append('macos_esp')

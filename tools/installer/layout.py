@@ -269,21 +269,21 @@ def keep_partitions(old, new):
 
 
 def commands(old, new):
-    """Use the distribution GPT writer; rewrite the entries from the first one after the protected fourteen that
-    changes, with the identity and flags NEW gives them. None when the table stays as it is."""
+    """The command that writes NEW, with sgdisk's options: it rewrites the entries from the first one after the protected fourteen
+    that changes, with the identity and flags NEW gives them. None when the table stays as it is."""
     same = 14
     while same < min(len(old.parts), len(new.parts)) and old.parts[same] == new.parts[same]:
         same += 1
     if same == len(old.parts) == len(new.parts):
         return None
-    cmd = ['sgdisk', '--set-alignment=1']
+    cmd = ['installer-device', 'write-table', '--set-alignment=1']
     cmd += [f'--delete={p.number}' for p in old.parts[same:]]
     for p in new.parts[same:]:
         cmd += [f'--new={p.number}:{p.first}:{p.last}', f'--typecode={p.number}:{p.kind}',
                 f'--change-name={p.number}:{p.name}', f'--attributes={p.number}:=:0x{p.flags}']
         if p.guid:
             cmd += [f'--partition-guid={p.number}:{p.guid}']
-    return cmd + [CFG['disk']]
+    return cmd
 
 
 def show(table):

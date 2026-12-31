@@ -61,6 +61,11 @@ inspect)
     echo MOUNTS
     cat /proc/mounts
     ;;
+write-table)
+    shift
+    blockdev --setrw "$DISK"
+    python3 /opt/erhai/src/tools/installer/gpt_write.py "$DISK" "$@"
+    ;;
 boot-info)
     # The table of some model may lack one of the bootloader's.
     for name in $BOOT $BOOTLOADER; do
