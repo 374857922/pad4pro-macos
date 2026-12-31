@@ -309,4 +309,4 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 ## 名字
 
-一加平板 2 Pro 的代号是 `erhai`。SM8750 / Adreno 830 芯片通用的代码用 `Sm8750` / `sm8750-`（或 `Adreno830`）前缀，这台平板专属的模块和工具用 `Erhai` / `erhai-` 前缀，完整规则见[分层命名规范](../CONTRIBUTING.md#分层命名规范)。
+一加平板 2 Pro 的代号是 `erhai`。SM8750 / Adreno 830 芯片通用的代码用 `Sm8750` / `sm8750-`（或 `Adreno830`）前缀，这台平板专属的模块和工具用 `Erhai` / `erhai-` 前缀，新增的一律照此命名。macOS 原版组件按名字匹配或查询的类名、服务名（如 `AppleSmartBattery`）按它的期待保持；本项目自己的类名、服务名和启动参数在预览期不承诺稳定，改名在发布说明中写明。
