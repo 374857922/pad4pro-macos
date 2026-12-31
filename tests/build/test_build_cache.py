@@ -21,6 +21,9 @@ import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tests'))
+import reuse
+reuse.scripts_and_toml()
 sys.path.insert(0, str(REPO / 'tools/installer'))
 sys.path.insert(0, str(REPO / 'tools/build-support'))
 sys.path.insert(0, str(REPO / 'image'))
@@ -736,8 +739,8 @@ class ScopedKeysAndInputVerificationTest(unittest.TestCase):
         def keys():
             build = runpy.run_path(str(repo / 'tools/build'))
             prebuilt = runpy.run_path(str(repo / 'tools/build-support/prebuilt.py'))
-            return {**prebuilt['expected_components'](build),
-                    'collection': build['collection_link_version'](False, '0' * 64, build['driver_versions']())}
+            components = prebuilt['expected_components'](build)
+            return components | {'collection': build['collection_link_version'](False, '0' * 64, components['drivers'])}
 
         before = keys()
         # What git tracks for people and for the host tests is in no build.

@@ -26,6 +26,9 @@ from unittest.mock import patch
 import zlib
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tests'))
+import reuse  # noqa: E402
+reuse.scripts_and_toml()
 sys.path.insert(0, str(REPO / 'tools/installer'))
 sys.path.insert(0, str(REPO / 'boot/menu'))
 import config as menu_config  # noqa: E402
@@ -80,6 +83,42 @@ HOOK = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
 AVBTOOL = REPO / 'tools/build-support/avbtool.py'
 BOOT_BYTES = 4 * 1024 * 1024
 AUX_BYTES = 5 * 4096
+
+
+# The hundreds of installations below seal the same few images and make the same few sensor packs: each is made once. And
+# nothing waits for the disk: the tests watch what is written and in which order, not a loss of power.
+os.fsync = lambda fd: None
+
+
+def seal_once(run, sealed={}):
+    def seal(cmd, **options):
+        if str(AVBTOOL) not in cmd or cmd[-2] != '--image':
+            return run(cmd, **options)
+        image = Path(cmd[-1])
+        key = tuple(cmd[:-1]), image.read_bytes()
+        if key not in sealed:
+            sealed[key] = run(cmd, **options), image.read_bytes()
+        done, data = sealed[key]
+        image.write_bytes(data)
+        return done
+    return seal
+
+
+subprocess.run = seal_once(subprocess.run)
+
+
+def pack_once(build, packs={}):
+    def run(text, stage):
+        key = text, (stage / 'persist.tar').read_bytes()
+        if key not in packs:
+            packs[key] = build(text, stage).read_bytes()
+        pack = stage / 'erhai-sensors.pack'
+        pack.write_bytes(packs[key])
+        return pack
+    return run
+
+
+sensors.build = pack_once(sensors.build)
 
 
 def mark_boot(app):
@@ -690,8 +729,11 @@ class Acceptance(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._class_tmp = tempfile.TemporaryDirectory()
-        cls_dir = Path(cls._class_tmp.name)
+        if hasattr(cls, 'esp_digest'):      # the tests on the tablet use them too, in several classes
+            return
+        directory = tempfile.TemporaryDirectory()
+        unittest.addModuleCleanup(directory.cleanup)
+        cls_dir = Path(directory.name)
         base_board = (REPO / 'boards/erhai/board.toml').read_text(encoding='utf-8')
         cls.board_toml = cls_dir / 'board.toml'
         cls.board_toml.write_text(
@@ -746,10 +788,6 @@ class Acceptance(unittest.TestCase):
             stream.write(boot)
             stream.truncate(GIB)
         cls.esp_digest = (esp_stat(cls.esp_image), main.digest(cls.esp_image))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._class_tmp.cleanup()
 
     def setUp(self):
         # Outside the checkout: the sensor pack generator refuses private output inside it.

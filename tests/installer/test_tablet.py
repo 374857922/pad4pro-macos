@@ -494,10 +494,6 @@ class TabletFlows(unittest.TestCase):
         # The stock boot_a carries the boot version ABL checks, which the written boot_a keeps.
         cls.android_boot = host.sealed_android(cls.fx.android_kernel, VERSION_PROPS)
 
-    @classmethod
-    def tearDownClass(cls):
-        host.Acceptance.tearDownClass()
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -1674,7 +1670,6 @@ class Protocol(unittest.TestCase):
     def test_a_fresh_installation_message_by_message(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t = flows.tablet()
@@ -1758,7 +1753,6 @@ class Protocol(unittest.TestCase):
     def test_more_space_for_macos_asks_for_sizes_only(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         for layout, system, least, erased in (('android-linux-macos', 'linux', 61, []), ('android-macos', 'android', 16, ['android_data'])):
@@ -1884,7 +1878,6 @@ class Protocol(unittest.TestCase):
     def confirm_install(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t = flows.tablet()
@@ -2048,7 +2041,6 @@ class Protocol(unittest.TestCase):
     def test_work_cleanup_and_update_download_cache_reuse(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t, _ = flows.install('macos')
@@ -2104,7 +2096,6 @@ class Protocol(unittest.TestCase):
     def test_server_with_owned_work_flushes_log_and_cleans_probe(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t = flows.tablet()
@@ -2147,7 +2138,6 @@ class Protocol(unittest.TestCase):
     def test_resume_after_assemble_completed_when_esp_files_fail(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t, _ = flows.install('macos')

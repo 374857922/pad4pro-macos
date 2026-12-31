@@ -3,6 +3,7 @@
 """Build native macOS components in an external output directory on x86_64 Linux."""
 import argparse
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 PIN = tomllib.loads((REPO / 'pins/kernel-build.lock.toml').read_text())
 
 
+@functools.cache
 def product_cache_tools():
     return runpy.run_path(str(REPO / 'tools/build-support/product_cache.py'))
 
@@ -327,6 +329,7 @@ def adsp_version():
     return driver_key('adsp', board()['adsp'], REPO / 'drivers/soc/adsp', REPO / 'drivers/soc/power/Sm8750Power')
 
 
+@functools.cache
 def audio_tools():
     return runpy.run_path(str(REPO / 'tools/build-support/audio.py'))
 
