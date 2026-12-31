@@ -48,6 +48,9 @@ extern "C" {
 /* Kernel argument of the installer environment's charging screen (boot/installer/init). */
 #define BOOT_CHARGING_ARG            "erhai.charging"
 
+/* ... and of its start by a STAGE0_ID_UPDATE request: it updates without asking (tools/installer/setup_server.py). */
+#define BOOT_UPDATE_ARG              "erhai.update"
+
 /* Launcher (UniXNULaunchDxe) execution plan from prior `launcher_attempts`. */
 enum boot_launcher_timeout {
     BOOT_LAUNCHER_COLD_RESET = 0, /* first failure waits 30 s then cold-resets */
@@ -167,7 +170,7 @@ struct boot_menu_decision {
     unsigned    default_index;
     int         menu_countdown_sec; /* <0 waits in the menu, 0 boots at once, >0 counts down */
     const char *notice;             /* NULL if none */
-    int         charging;           /* default_index starts for its charging screen */
+    const char *arg;                /* kernel argument default_index gets, NULL if none */
 };
 
 static inline int bh_str_eq(const char *a, const char *b)
@@ -249,6 +252,8 @@ static inline const char *boot_target_id(stage0_u32 target)
         return "linux";
     case STAGE0_ID_ANDROID:
         return "android";
+    case STAGE0_ID_UPDATE:
+        return BOOT_INSTALLER_ENTRY;
     default:
         return (const char *)0;
     }
@@ -314,6 +319,9 @@ static inline void boot_apply_request(
             if (found < entry_count) {
                 d->default_index      = found;
                 d->menu_countdown_sec = force_menu ? -1 : 0;
+                if (handoff->target == STAGE0_ID_UPDATE && !force_menu) {
+                    d->arg = BOOT_UPDATE_ARG;
+                }
             } else {
                 d->menu_countdown_sec = -1;
                 d->notice             = "Requested system is not installed";
@@ -345,14 +353,14 @@ static inline struct boot_menu_decision boot_apply_handoff_policy_ex(
     d.default_index      = (entry_count > 0U && current_default < entry_count) ? current_default : 0U;
     d.menu_countdown_sec = current_countdown_sec;
     d.notice             = (const char *)0;
-    d.charging           = 0;
+    d.arg                = (const char *)0;
 
     if (boot_handoff_charging(handoff)) {
         unsigned installer = boot_entry_index(entry_ids, entry_count, BOOT_INSTALLER_ENTRY);
         if (installer < entry_count) {
             d.default_index      = installer;
             d.menu_countdown_sec = 0;
-            d.charging           = 1;
+            d.arg                = BOOT_CHARGING_ARG;
             return d;
         }
     }

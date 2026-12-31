@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
  * Boot switcher and boot-guard helper:
- *   Linux: list, default <macos|linux|android>, debug <on|off|status>, next <macos|linux|android|menu|fastboot>,
+ *   Linux: list, default <macos|linux|android>, debug <on|off|status>, next <macos|linux|android|menu|fastboot|update>,
  *          clear-attempts, dump, boot-stage
- *   macOS: next <macos|linux|android|menu|fastboot>, clear-attempts (debug only says where it is set)
+ *   macOS: next <macos|linux|android|menu|fastboot|update>, clear-attempts (debug only says where it is set)
  *
  * The one-shot request uses `boot/stage0/handoff.h` and the boot guard counters
  * `boot/guard/boot_guard.h`: on Linux through the PMIC SDAM2 nvmem sysfs and the
@@ -54,7 +54,7 @@ struct cli_opts {
 static void usage(FILE *out)
 {
 #ifdef __APPLE__
-    fprintf(out, "usage:\n  boot-switch next <macos|linux|android|menu|fastboot> [--no-reboot]\n"
+    fprintf(out, "usage:\n  boot-switch next <macos|linux|android|menu|fastboot|update> [--no-reboot]\n"
                  "  boot-switch clear-attempts\n"
                  "The USB debug channel is set in the boot menu on the ESP: from Ubuntu (boot-switch debug) or at installation.\n");
 #else
@@ -62,7 +62,7 @@ static void usage(FILE *out)
                  "  boot-switch default <macos|linux|android> [--config FILE]\n"
                  "  boot-switch debug <on|off|status> [--config FILE]\n"
                  "      macOS's USB debug channel from its next start: an unauthenticated root shell and input injection\n"
-                 "  boot-switch next <macos|linux|android|menu|fastboot> [--no-reboot] [--mailbox-file FILE] [--nvram-file FILE]\n"
+                 "  boot-switch next <macos|linux|android|menu|fastboot|update> [--no-reboot] [--mailbox-file FILE] [--nvram-file FILE]\n"
                  "  boot-switch clear-attempts [--nvram-file FILE]\n"
                  "  boot-switch dump [--mailbox-file FILE] [--nvram-file FILE]\n"
                  "  boot-switch boot-stage [--mailbox-file FILE]\n");
@@ -79,6 +79,7 @@ static int parse_target(const char *s, const char **canonical, unsigned *id_out)
     }
     if (strcasecmp(s, "menu") == 0)     { *canonical = "menu";     *id_out = STAGE0_ID_MENU;     return 0; }
     if (strcasecmp(s, "fastboot") == 0) { *canonical = "fastboot"; *id_out = STAGE0_ID_FASTBOOT; return 0; }
+    if (strcasecmp(s, "update") == 0)   { *canonical = "update";   *id_out = STAGE0_ID_UPDATE;   return 0; }
     return -1;
 }
 
@@ -713,7 +714,7 @@ int main(int argc, char **argv)
         const char *canonical = NULL;
         unsigned target_id = STAGE0_ID_NONE;
         if (parse_target(opts.target, &canonical, &target_id) != 0) {
-            fprintf(stderr, "boot-switch: unknown boot target '%s' (expected macos, linux, android, menu or fastboot)\n", opts.target);
+            fprintf(stderr, "boot-switch: unknown boot target '%s' (expected macos, linux, android, menu, fastboot or update)\n", opts.target);
             return 2;
         }
 #ifdef __linux__

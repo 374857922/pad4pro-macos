@@ -164,22 +164,38 @@ static void test_handoff_menu_policy(void)
         memset(&h, 0, sizeof(h));
         h.boot_mode = STAGE0_MODE_CHARGER;
         d = boot_apply_handoff_policy_ex(ids, 4, 0, 5, &h, &failed, 0);
-        assert(d.charging && d.default_index == 2 && d.menu_countdown_sec == 0 && d.notice == NULL);
+        assert(d.arg && !strcmp(d.arg, BOOT_CHARGING_ARG) && d.default_index == 2 && d.menu_countdown_sec == 0 && d.notice == NULL);
         d = boot_apply_handoff_policy(ids, 2, 0, 5, &h);
-        assert(!d.charging && d.default_index == 0 && d.menu_countdown_sec == 5);
+        assert(!d.arg && d.default_index == 0 && d.menu_countdown_sec == 5);
         h.keys = STAGE0_KEY_VOL_UP;
         d = boot_apply_handoff_policy(ids, 4, 0, 5, &h);
-        assert(!d.charging && d.default_index == 0 && d.menu_countdown_sec == -1);
+        assert(!d.arg && d.default_index == 0 && d.menu_countdown_sec == -1);
         h.keys = 0;
         h.target = STAGE0_ID_LINUX;
         d = boot_apply_handoff_policy(ids, 4, 0, 5, &h);
-        assert(!d.charging && d.default_index == 1 && d.menu_countdown_sec == 0);
+        assert(!d.arg && d.default_index == 1 && d.menu_countdown_sec == 0);
         h.target = STAGE0_ID_NONE;
         h.flags = STAGE0_HF_HAVE_ANDROID;
-        assert(!boot_apply_handoff_policy(ids, 4, 0, 5, &h).charging);
+        assert(!boot_apply_handoff_policy(ids, 4, 0, 5, &h).arg);
         h.flags = 0;
         h.boot_mode = STAGE0_MODE_NORMAL;
-        assert(!boot_apply_handoff_policy(ids, 4, 0, 5, &h).charging && !boot_apply_handoff_policy(ids, 4, 0, 5, NULL).charging);
+        assert(!boot_apply_handoff_policy(ids, 4, 0, 5, &h).arg && !boot_apply_handoff_policy(ids, 4, 0, 5, NULL).arg);
+
+        /* An update the user confirmed: the installer at once, told so, whatever failed before. With a volume key held,
+         * or without the installer, the menu waits, and a start from there is not told so. */
+        memset(&h, 0, sizeof(h));
+        h.target = STAGE0_ID_UPDATE;
+        d = boot_apply_handoff_policy_ex(ids, 4, 0, 5, &h, &failed, 0);
+        assert(d.arg && !strcmp(d.arg, BOOT_UPDATE_ARG) && d.default_index == 2 && d.menu_countdown_sec == 0 && !d.notice);
+        d = boot_apply_handoff_policy(ids, 2, 0, 5, &h);
+        assert(!d.arg && d.default_index == 0 && d.menu_countdown_sec == -1 && d.notice);
+        h.keys = STAGE0_KEY_VOL_UP;
+        d = boot_apply_handoff_policy(ids, 4, 0, 5, &h);
+        assert(!d.arg && d.default_index == 2 && d.menu_countdown_sec == -1);
+        h.keys = 0;
+        h.flags = STAGE0_HF_REQ_CLEAR_ERR;
+        d = boot_apply_handoff_policy(ids, 4, 0, 5, &h);
+        assert(!d.arg && d.default_index == 0 && d.menu_countdown_sec == -1);
     }
 
     /* A request that stage 0 could not clear pauses at the menu with an explanation

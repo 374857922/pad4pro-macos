@@ -10,7 +10,7 @@
 //     by UEFI DarwinLoader once per boot.
 //
 // Actions via IORegistryEntrySetCFProperties:
-//   - "request-next" = "macos" | "linux" | "android" | "menu" | "fastboot" | "none"
+//   - "request-next" = "macos" | "linux" | "android" | "menu" | "fastboot" | "update" | "none"
 //     (root or the console user, CallerPrivilege.h): rejects OS targets not
 //     present in installed-os, writes the Stage 0 one-shot request to PMIC
 //     SDAM2 via serialized kernel SPMI helpers and clears the guard's counts
@@ -25,7 +25,7 @@
 //   - "have-android" (boolean): STAGE0_ID_ANDROID bit from installed-os.
 //   - "have-linux" (boolean): STAGE0_ID_LINUX bit from installed-os.
 //   - "pending-next" (string, present only while a valid SDAM2 request exists):
-//     "macos" | "linux" | "android" | "menu" | "fastboot".
+//     "macos" | "linux" | "android" | "menu" | "fastboot" | "update".
 //   - "on-previous" (boolean): macOS runs from BOOT.PREV.BIN, as BOOT.BIN failed to start.
 
 #include <IOKit/IODeviceTreeSupport.h>
@@ -62,6 +62,7 @@ unsigned parseTargetName(const char *s)
     if (strcasecmp(s, "linux") == 0 || strcasecmp(s, "ubuntu") == 0) return STAGE0_ID_LINUX;
     if (strcasecmp(s, "menu") == 0) return STAGE0_ID_MENU;
     if (strcasecmp(s, "fastboot") == 0) return STAGE0_ID_FASTBOOT;
+    if (strcasecmp(s, "update") == 0) return STAGE0_ID_UPDATE;
     return STAGE0_ID_NONE;
 }
 
@@ -85,6 +86,7 @@ const char *targetName(unsigned id)
     case STAGE0_ID_LINUX:    return "linux";
     case STAGE0_ID_MENU:     return "menu";
     case STAGE0_ID_FASTBOOT: return "fastboot";
+    case STAGE0_ID_UPDATE:   return "update";
     default:                 return nullptr;
     }
 }

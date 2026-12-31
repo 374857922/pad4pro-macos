@@ -51,7 +51,7 @@ UniXNU 是触控和按键都能用的中英双语启动菜单。触控芯片没�
 - Ubuntu：用 `Ext4Dxe.efi` 从 `linux_rootfs` 读 `/boot/erhai/` 里的内核、initrd、设备树和命令行，把 ABL 实时设备树里的校准数据和内存信息移植过去，按 EFI stub 启动；这四个文件读不全时，菜单不列出 Ubuntu，自动启动也不选它；
 - Android：写一次性请求后复位，由 Stage 0 进原厂内核。
 
-系统里的 `boot-switch next` 也是写这个一次性请求，所以日常切换不写 `boot_a`。
+系统里的 `boot-switch next` 也是写这个一次性请求，所以日常切换不写 `boot_a`。请求里还有一个“更新”：用户在系统里确认过更新，菜单不等待，直接启动[安装环境](#安装环境)，并在内核参数里加上 `erhai.update`，安装环境据此接着做完。
 
 ### DarwinLoader
 

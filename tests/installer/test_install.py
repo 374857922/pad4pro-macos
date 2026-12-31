@@ -697,7 +697,7 @@ class MailboxReport(unittest.TestCase):
             seeded[0x70:0x72] = b'\xb1\xb4'
             nvmem_file.write_bytes(seeded)
 
-            for target, expected_pair in (('android', b'\x01\xfe'), ('macos', b'\x02\xfd'), ('menu', b'\x04\xfb'),
+            for target, expected_pair in (('android', b'\x01\xfe'), ('macos', b'\x02\xfd'), ('menu', b'\x04\xfb'), ('update', b'\x06\xf9'),
                                           ('linux', b'\x03\xfc')):
                 res = run('set-next-boot', target)
                 self.assertEqual(res.returncode, 0, res.stderr)

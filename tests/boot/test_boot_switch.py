@@ -213,7 +213,7 @@ class BootSwitchTests(unittest.TestCase):
             "req=0:0 guard=1/1/2/3",
         )
 
-        for name, expected_id in (("android", 1), ("ubuntu", 3), ("macos", 2), ("menu", 4), ("fastboot", 5)):
+        for name, expected_id in (("android", 1), ("ubuntu", 3), ("macos", 2), ("menu", 4), ("update", 6), ("fastboot", 5)):
             self.run_switch("next", name, "--no-reboot", "--mailbox-file", str(mb))
             self.assertEqual(
                 subprocess.check_output([str(self.helper), "read", str(mb), str(self.nv)], text=True).strip(),

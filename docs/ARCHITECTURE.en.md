@@ -51,7 +51,7 @@ UniXNU is a bilingual (Chinese/English) boot menu that works by touch and with t
 - Ubuntu: reads the kernel, initrd, device tree and command line in `/boot/erhai/` on `linux_rootfs` through `Ext4Dxe.efi`, carries the calibration data and memory information over from ABL's live device tree, and starts the kernel through its EFI stub; when any of the four files cannot be read, the menu does not list Ubuntu and the automatic boot does not pick it;
 - Android: records a one-time request and resets, and Stage 0 enters the stock kernel.
 
-`boot-switch next` in a running system records the same one-time request, so everyday switching never writes `boot_a`.
+`boot-switch next` in a running system records the same one-time request, so everyday switching never writes `boot_a`. One of the requests is "update": the user confirmed an update in a running system, and the menu starts the [installation environment](#installation-environment) without waiting, with `erhai.update` among its kernel arguments, by which that environment knows to finish it.
 
 ### DarwinLoader
 
