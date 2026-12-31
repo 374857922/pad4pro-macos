@@ -531,9 +531,10 @@ void deliver(Engine &engine, KernelHw &hw, uint32_t bits, uint64_t at)
   if (bits & Output::kVsync) {
     IOSimpleLock *lock = __atomic_load_n(&gIntrLock, __ATOMIC_ACQUIRE);
     if (lock) IOSimpleLockLock(lock);
-    const uint64_t seq = hw.vsync.seq + 1;
-    hw.vsync.seq = seq;
-    hw.vsync.timeAbs = at;
+    // gIntrLock serialises paired (timeAbs, seq) reads; release-storing seq after timeAbs pairs with lockless beforeSeq acquire loads.
+    const uint64_t seq = __atomic_load_n(&hw.vsync.seq, __ATOMIC_RELAXED) + 1;
+    __atomic_store_n(&hw.vsync.timeAbs, at, __ATOMIC_RELAXED);
+    __atomic_store_n(&hw.vsync.seq, seq, __ATOMIC_RELEASE);
     if (engine.frameStarted()) storeVsync<Output>(engine, false);
     Sm8750DpuVsyncCallback cb = hw.vsync.callback;
     if (cb) cb(hw.vsync.context, at, seq);

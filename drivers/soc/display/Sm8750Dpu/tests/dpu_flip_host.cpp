@@ -1485,6 +1485,36 @@ static void testCursorOnlyMoves()
   CHECK(r.hw.liveCookies == 0 && d0.refs == 0 && d1.refs == 0 && c0.refs == 0);
 }
 
+// waitLatch() must sample (lastVsyncSeq, lastVsyncAbs) as one snapshot under withIntrLock so a concurrent vsync IRQ cannot tear them.
+static void testVsyncTimestampAtomic()
+{
+  Rig r;
+  CHECK(r.ready());
+  FakeSurface a(0x8d0000000ull, 2400ull * 13568), b(0x8e0000000ull, 2400ull * 13568);
+  Sm8750DpuFlipRequest q = req(&a);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1 && q.latchSeq != 0 && q.latchTimeAbs != 0);
+
+  uint64_t latchedSeq = 0, latchedAbs = 0;
+  r.hw.onVsyncIrq = [&] {
+    latchedSeq = r.hw.vsyncSeq;
+    latchedAbs = r.hw.vsyncAbs;
+    r.hw.injectVsyncRace = true;
+    return false;
+  };
+  q = req(&b);
+  CHECK(r.f.request(q) == kSm8750DpuFlipShown && q.latched == 1);
+  CHECK(latchedSeq != 0 && latchedAbs != 0);
+  CHECK(q.latchSeq == latchedSeq && q.latchTimeAbs == latchedAbs);
+  // The concurrent vsync IRQ ran immediately after withIntrLock released, advancing the pair together.
+  CHECK(!r.hw.injectVsyncRace && !r.hw.deferredVsyncRace);
+  CHECK(r.hw.vsyncSeq == latchedSeq + 1 && r.hw.vsyncAbs == latchedAbs + r.hw.frameUs * 24);
+  CHECK(r.hw.intrLockDepth == 0);
+
+  r.hw.onVsyncIrq = {};
+  r.letGo();
+  CHECK(r.hw.liveCookies == 0 && a.refs == 0 && b.refs == 0);
+}
+
 int main(int argc, char **argv)
 {
   if (argc > 1) {   // dpu_flip_host N: step N against the model, its log lines as the kernel prints them (docs/drivers/dpu.md §8)
@@ -1528,6 +1558,7 @@ int main(int argc, char **argv)
   testVblankOffDelay();
   testCursorPlane();
   testCursorOnlyMoves();
+  testVsyncTimestampAtomic();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

@@ -638,8 +638,12 @@ class Flipper {
       l.us = uint32_t(dt);
       if (!(l.flush & mask)) {
         l.ok = true;
-        const uint64_t seqNow = hw.lastVsyncSeq();
-        const uint64_t tsNow = hw.lastVsyncAbs();
+        uint64_t seqNow = 0, tsNow = 0;
+        // Sample (seq, timeAbs) under gIntrLock so both fields belong to the same vsync IRQ.
+        hw.withIntrLock([&] {
+          seqNow = hw.lastVsyncSeq();
+          tsNow = hw.lastVsyncAbs();
+        });
         if (tsNow && ((!Out::kCommand && l.irqs > 0) || seqNow != beforeSeq)) {
           l.latchTimeAbs = tsNow;
           l.latchSeq = seqNow;
