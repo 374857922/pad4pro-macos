@@ -660,7 +660,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `This bundle is for a N-byte macos partition; the plan gives M` | 安装包是按别的容量或分区大小构建的 | 按这台平板重新构建：加提示里的 `--disk-sectors`，用过 `--android-gib`、`--linux-gib` 的传同样的值 |
 | `android-gib must be at least 16 GiB`、`linux-gib must be more than the 60 GiB of linux_rootfs`、`The macos partition needs at least 64 GiB`、`No room for …`、`The system disk store needs …` | 分区大小不合规 | 调整 `--android-gib`、`--linux-gib`，并用同样的值重新构建 |
 | `boot_a holds the Android kernel, and layout … would drop it`、`boot_a has no Android kernel, and layout … would add it` | 只重装 macOS 时布局和已装的不一致 | 用已装的布局；要增删 Android 就全新安装 |
-| `The ESP has no EFI/DARWIN/IDENTITY.BIN`、`The ESP holds an unreadable …` | 上一次只重装 macOS 在写回身份前停下了 | 用那次的安装包和 `--work` 运行 `resume … --execute` |
+| `The ESP has no EFI/DARWIN/IDENTITY.BIN`、`The ESP holds an unreadable …` | 上一次安装在写入身份前停下了 | 用那次的安装包和 `--work` 运行 `resume`；在平板上装的，启动 `installer.img` 接着装 |
 | `Keeping Android and Linux needs partition N …` | 按这个安装包，只重装 macOS 会移动分区 | 传当初安装的 `--android-gib`、`--linux-gib`，并用同样的值重新构建；不要改成全新安装，除非你接受清空全部数据 |
 
 ### 写盘过程中

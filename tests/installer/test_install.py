@@ -126,6 +126,13 @@ def mark_boot(app):
     return f'python3 {main.boot_slot.TOOL} {CFG["disk"]}{app.channel.table.part("macos_esp").number}'
 
 
+def complete(app):
+    """The commands every installation and update ends with."""
+    return [mark_boot(app), 'installer-device clear-guard', 'blockdev --setrw ' + CFG['disk'],
+            f'mkdir -p /run/esp; mount -t vfat {main.ESP_WRITE} {CFG["disk"]}{app.channel.table.part("macos_esp").number} /run/esp',
+            'rm -f /run/esp/' + main.STATE, 'if grep -q " /run/esp " /proc/mounts; then umount /run/esp; fi']
+
+
 # The command that adds the volumes the iBoot system container lacks.
 COMPLETE_ISC = f'python3 {main.isc_volumes.TOOL}'
 
@@ -1114,8 +1121,8 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(app.fb.trial_boots, int(rehook))
                 if not rehook:
                     self.assertEqual(app.channel.live['boot_a'], boot)
-                self.assertEqual(app.channel.commands[-3:],
-                                 [mark_boot(app), 'installer-device set-next-boot linux', 'reboot-bootloader'])
+                self.assertEqual(app.channel.commands[-8:],
+                                 [*complete(app), 'installer-device set-next-boot linux', 'reboot-bootloader'])
                 self.assertEqual(app.channel.commands.count(mark_boot(app)), 1)
                 self.assertNotIn('NEXT Stage', self.log.getvalue())
                 self.assertEqual(app.fb.commands[-1], ('reboot',))
@@ -1878,6 +1885,9 @@ class Acceptance(unittest.TestCase):
     @both_formats
     def test_update_keeps_data_and_root_rotates_prev_and_preserves_toml(self):
         app = self.app(action='update', apply=True, layout='android-linux-macos')
+        # An installation on the tablet stopped part way, and the starts of its macOS failed.
+        app.channel.files['/run/esp/' + main.STATE] = b'{"mode": "reinstall-macos"}'
+        app.channel.guard = guard_record(1, boot_bin=2, macos=2) + bytes(64)
         live_boot_before = app.channel.live['boot_a']
         app.channel.files['/run/esp/EFI/UniXNU/Ext4Dxe.efi'] = b'old ext4 dxe'
         self.run_app(app)
@@ -1888,6 +1898,8 @@ class Acceptance(unittest.TestCase):
         # update never flashes or erases boot_a or any partition via fastboot.
         self.assertFalse(any('flash' in c or 'erase' in c for c in app.fb.commands))
         self.assertEqual(app.channel.live['boot_a'], live_boot_before)
+        self.assertNotIn('/run/esp/' + main.STATE, app.channel.files)
+        self.assertEqual(app.channel.guard, bytes(128))
         # Old BOOT.BIN and UniXNU.efi are rotated to .PREV; new payloads and Ext4Dxe.efi are written; unixnu.toml kept.
         self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.PREV.BIN'], b'old payload')
         self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
@@ -1982,11 +1994,13 @@ class Acceptance(unittest.TestCase):
         app_trial_fail = self.app(action='update', apply=True, layout='macos', bundle=bundle)
         app_trial_fail.args.work = app_trial_fail.work = self.root / 'trial-fail'
         live_before = app_trial_fail.channel.live['boot_a']
+        app_trial_fail.channel.files['/run/esp/' + main.STATE] = b'{"mode": "reinstall-macos"}'
         app_trial_fail.channel.trial_boot_mode = 'xnu_hang'
         with self.assertRaisesRegex(ValueError, 'original boot_a and ESP updates were rolled back'):
             self.run_app(app_trial_fail)
         self.assertEqual(app_trial_fail.channel.live['boot_a'], live_before)
         self.assertEqual(app_trial_fail.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], b'old payload')
+        self.assertIn('/run/esp/' + main.STATE, app_trial_fail.channel.files)
         self.assertEqual([c[-2] for c in app_trial_fail.fb.commands if 'flash' in c], ['boot_a', 'boot_a'])
 
         # boot_a readback mismatch restores backup boot_a and ESP files, then raises ValueError.
@@ -2267,7 +2281,7 @@ class Acceptance(unittest.TestCase):
                 else:
                     self.assertEqual(app.channel.files['/run/esp/' + sensors.PACK],
                                      (app.work / 'sensors/erhai-sensors.pack').read_bytes())
-                self.assertEqual(app.channel.commands[-2:], [mark_boot(app), 'reboot-bootloader'])
+                self.assertEqual(app.channel.commands[-7:], [*complete(app), 'reboot-bootloader'])
                 self.assertEqual(app.fb.commands[-1], ('reboot',))
 
     def test_each_installation_generates_its_identity(self):
@@ -2318,20 +2332,21 @@ class Acceptance(unittest.TestCase):
 
     @both_formats
     def test_update_leaves_the_identity(self):
-        # Every installation writes the identity; update neither reads nor rewrites what the ESP holds.
-        for case, installed in (('v2', INSTALLED_IDENTITY), ('version-1', VERSION_1_IDENTITY), ('missing', None)):
+        # Every installation writes the identity; update does not rewrite it, and refuses a tablet that has none yet.
+        app = self.app(action='update', apply=True, layout='linux-macos')
+        del app.channel.files['/run/esp/' + identity.FILE]
+        with self.assertRaisesRegex(ValueError, 'IDENTITY.BIN: an installation stopped part way.*nothing was written'):
+            self.run_app(app)
+        self.assertFalse(self.writes(app))
+        for case, installed in (('v2', INSTALLED_IDENTITY), ('version-1', VERSION_1_IDENTITY)):
             with self.subTest(case=case):
                 self.log = io.StringIO()
                 app = self.app(action='update', apply=True, layout='linux-macos')
                 app.args.work = app.work = self.root / f'update-identity-{case}'
-                if installed is None:
-                    del app.channel.files['/run/esp/' + identity.FILE]
-                else:
-                    app.channel.files['/run/esp/' + identity.FILE] = installed
+                app.channel.files['/run/esp/' + identity.FILE] = installed
                 self.run_app(app)
                 self.assertEqual(app.channel.files['/run/esp/EFI/DARWIN/BOOT.BIN'], app.file('payload').read_bytes())
-                self.assertEqual(app.channel.files.get('/run/esp/' + identity.FILE), installed)
-                self.assertFalse(any(identity.FILE in c for c in app.channel.commands))
+                self.assertEqual(app.channel.files['/run/esp/' + identity.FILE], installed)
                 self.assertFalse(any('IDENTITY' in c for c in app.channel.commands if c.startswith(('UPLOAD', 'cp '))))
                 self.assertNotIn('identity added', self.log.getvalue())
                 self.assertNotIn('identity upgraded', self.log.getvalue())
@@ -2342,7 +2357,7 @@ class Acceptance(unittest.TestCase):
         self.log = io.StringIO()
         app = self.app(action='update', layout='linux-macos')
         self.run_app(app)
-        self.assertNotIn('IDENTITY', self.log.getvalue())
+        self.assertFalse([line for line in self.log.getvalue().splitlines() if line.startswith('PLAN') and 'IDENTITY' in line])
         self.assertFalse(self.writes(app))
 
     def test_identity_file_layout(self):

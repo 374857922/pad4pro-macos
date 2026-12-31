@@ -660,7 +660,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `This bundle is for a N-byte macos partition; the plan gives M` | The bundle was built for another capacity or other partition sizes | Build again for this tablet: add the `--disk-sectors` the message names, and pass the same `--android-gib` and `--linux-gib` as the installation |
 | `android-gib must be at least 16 GiB`, `linux-gib must be more than the 60 GiB of linux_rootfs`, `The macos partition needs at least 64 GiB`, `No room for …`, `The system disk store needs …` | Partition sizes out of range | Adjust `--android-gib` and `--linux-gib`, and build again with the same values |
 | `boot_a holds the Android kernel, and layout … would drop it`, `boot_a has no Android kernel, and layout … would add it` | When reinstalling macOS only, the layout differs from the installed one | Use the installed layout; to add or remove Android, install afresh |
-| `The ESP has no EFI/DARWIN/IDENTITY.BIN`, `The ESP holds an unreadable …` | An earlier macOS-only reinstallation stopped before it wrote the identity back | Run `resume … --execute` with that bundle and `--work` |
+| `The ESP has no EFI/DARWIN/IDENTITY.BIN`, `The ESP holds an unreadable …` | An earlier installation stopped before it wrote the identity | Run `resume` with that bundle and `--work`; for an installation on the tablet, start `installer.img` and go on there |
 | `Keeping Android and Linux needs partition N …` | With this bundle, reinstalling macOS only would move a partition | Pass the `--android-gib` and `--linux-gib` of the installation and build with the same values; switch to a fresh installation only if erasing all data is acceptable |
 
 ### While writing

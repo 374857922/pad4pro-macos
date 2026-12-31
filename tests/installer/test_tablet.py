@@ -83,6 +83,7 @@ class Tablet:
         self.table = table
         self.events = []
         self.mark_report = 'boot_a marked'
+        self.failed_starts = 0   # what the boot guard counts
         self.slots = host.slots_line(aux[1])
         self.free = [48]       # the free runs of the macOS container, GiB
         self.at_commit = None  # the ESP as another macOS is committed
@@ -212,6 +213,9 @@ class FakeShell(LocalSerial):
         if words[0] == 'installer-device' and words[1] == 'set-next-boot':
             t.events.append(('next-boot', words[2]))
             return ''
+        if command == 'installer-device clear-guard':
+            t.failed_starts = 0
+            return ''
         if words[:2] == ['installer-device', 'write-table']:
             fake = host.FakeSerial(t.table, b'')
             fake.run(command)
@@ -333,6 +337,8 @@ class FakeSystem:
 
     def __init__(self, read, pages, record=None, disk=None, held=()):
         self.tablet, self.disk = read.__self__.channel.tablet, disk
+        if not any(read([0])[0]):   # as Store: assemble() clears the header first and writes it last
+            raise ValueError('the macos partition holds no installed system disk')
         self.installed = {0: read([self.COMMIT])[self.COMMIT].rstrip(b'\0').decode() or SYSTEM, 2: PREBOOT}
         self.new = record and tablet.system_disk.system_volumes(record)
 
@@ -543,6 +549,7 @@ class TabletFlows(unittest.TestCase):
                     tablet.BACKUP + '/android/boot_a.img', *(f'{OWN_DIR}/{name}' for name in tablet.ENV)):
             self.assertIn(rel, files)
         self.assertNotIn(tablet.STATE, files)
+        self.assertEqual(t.failed_starts, 0)
         main.identity.unpack(files[main.identity.FILE])
         menu = files[main.MENU].decode()
         self.assertEqual(main.menu_config.parse_unixnu_toml(menu)['title'], MENU_TITLE)
@@ -672,6 +679,7 @@ class TabletFlows(unittest.TestCase):
         app.run_actions = stopping
         with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
             app.run()
+        app.channel.tablet.failed_starts = 2   # of the macOS it left
 
     def test_a_stop_after_every_write_resumes(self):
         layout = 'android-linux-macos'
@@ -820,7 +828,7 @@ class TabletFlows(unittest.TestCase):
                                       installer=lambda m, **k: self.installer(t, m, run=2, **k))
                 server.start()
                 self.assertEqual(sent[-1]['screen'], 'welcome')
-                # An update or a restore starts from a finished installation and leaves no state of its own.
+                # An update and a restore leave no state of their own.
                 self.assertEqual({k: sent[-1]['installed'][k] for k in ('layout', 'finished')},
                                  dict(layout=layout, finished=mode in ('update', 'restore-android')))
                 self.assertEqual(sent[-1]['device']['systems'], list(LAYOUT_SYSTEMS[layout]))
@@ -1123,6 +1131,33 @@ class TabletFlows(unittest.TestCase):
         self.assertEqual([e for e in t.events if e[0] in ('flash', 'erase', 'assemble', 'format', 'table')], [])
         self.assertIn(('mark-boot', 'macos_esp'), t.events)
 
+    def test_an_update_ends_a_reinstallation_that_stopped_before_it_changed_macos(self):
+        for whole in (True, False):
+            with self.subTest(whole=whole):
+                t, _ = self.install('android-macos', self.tablet(name=f'stopped-{whole}'))
+                app = self.installer(t, 'reinstall-macos', run=1)
+                if whole:
+                    self.stop_after(app, 'flash:macos_nvram')
+                else:
+                    def cut(**kwargs):
+                        with t.macos().open('r+b') as disk:
+                            disk.write(bytes(BLOCK))
+                        raise Stop
+                    with mock.patch.object(t.assembly, 'assemble', cut):
+                        self.stop_after(app, 'files:macos_esp')
+
+                def installed():
+                    sent = []
+                    setup.Server(lambda line: sent.append(json.loads(line)), mark=lambda: None,
+                                 installer=lambda m, **k: self.installer(t, m, run=2, **k)).start()
+                    return sent[-1]['installed']['finished'], sent[-1]['modes'][0]
+                stopped = (False, 'reinstall-macos')
+                self.assertEqual(installed(), stopped)
+                with contextlib.nullcontext() if whole else self.assertRaisesRegex(ValueError, 'no installed system disk'):
+                    self.run_installer(self.installer(t, 'update', run=3))
+                self.assertEqual(installed(), (True, 'update') if whole else stopped)
+                self.assertEqual(t.failed_starts, 0 if whole else 2)
+
     def test_the_fat_is_repaired_once_before_the_first_write(self):
         t, _ = self.install('android-macos')
         lost = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}' / 'FSCK0000.REC'
@@ -1272,7 +1307,7 @@ class TabletFlows(unittest.TestCase):
     def test_a_stop_before_the_mark_resumes_with_it(self):
         t = self.tablet()
         app = self.installer(t, 'install', 'macos')
-        app.mark_boot = mock.Mock(side_effect=Stop)
+        app.complete = mock.Mock(side_effect=Stop)
         with self.assertRaises(Stop), contextlib.redirect_stdout(self.log):
             app.run()
         t.events.clear()

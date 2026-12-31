@@ -41,7 +41,7 @@ from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, cmdline_words, qu
 
 REPO = main.REPO
 DIR = 'EFI/erhai-installer'
-STATE = DIR + '/state.json'
+STATE = main.STATE
 BACKUP = DIR + '/backup'
 RECORD = 'backup.json'
 SAVED = DIR + '/work'
@@ -834,10 +834,7 @@ class TabletInstaller(main.Installer):
             self.channel.run('installer-device set-next-boot ' + self.args.next_boot)
 
     def finish(self):
-        # Before the state goes: a stop in between resumes here.
-        self.mark_boot()
-        with self.esp(write=True) as root:
-            (root / STATE).unlink(missing_ok=True)
+        self.complete()
         print('Installation written; boot_a written last and read back.', flush=True)
         self.fb.run('reboot')
 
