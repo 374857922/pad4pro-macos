@@ -149,6 +149,11 @@ hz = 90
 horizontal_per_link = [210, 80, 160]
 vertical = [26, 2, 52]
 
+[[display.panel.modes]]
+hz = 60
+horizontal_per_link = [50, 32, 64]
+vertical = [2684, 2, 230]
+
 # Linux sm8750-erhai.dts panel@0 and panel-novatek-nt36536.c csot_xn242_power_on/_power_off/_reset/_on/_off: vddio is L12B (RPMh
 # "ldob12", panel and touch only), the LCD bias OUTP/OUTN of the master KTZ8868 is switched by gpio111 / gpio14 (its bias follows
 # the pins; HWEN and the bias voltages stay as the backlight left them), reset gpio98 is active low and shared with the touch die.
