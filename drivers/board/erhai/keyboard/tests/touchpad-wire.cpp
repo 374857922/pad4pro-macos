@@ -73,5 +73,20 @@ int main() {
     assert(!erhaiwire::touchScanTime(badLen3,sizeof(badLen3),scan));
     assert(!erhaiwire::touchScanTime(badLen5,sizeof(badLen5),scan));
     assert(!erhaiwire::touchScanTime(badCount,sizeof(badCount),scan));
+    // Damaged start byte increments junk without touching crcErrors or badTail.
+    {
+        erhaiwire::Parser damaged{};
+        auto badStart=first;badStart[8]=0x71;
+        for(auto b:badStart)assert(!damaged.push(b));
+        assert(damaged.junk>0 && damaged.crcErrors==0 && damaged.badTail==0);
+        // After a truncated frame with an inflated length byte (simulating a dropped DMA completion),
+        // reset() resynchronizes cleanly on the next valid touchpad frame.
+        const uint8_t truncated[]={0x55,0x55,0x55,0x55,0xf1,0xa1,0xa2,3,40,0,0};
+        for(auto b:truncated)assert(!damaged.push(b));
+        damaged.reset();
+        unsigned parsed=0;
+        for(auto b:moved)if(damaged.push(b))++parsed;
+        assert(parsed==1 && damaged.frame[3]==3);
+    }
     puts("touchpad wire, absolute slots, button and CRC/trailer diagnostics PASS");
 }

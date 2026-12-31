@@ -54,14 +54,14 @@ struct Session {
     IOService *owner;
     erhaiwire::Parser parser;
     erhaiwire::KeyState keys;
-    bool hallClosed, touchRxErr;
+    bool hallClosed;
     uint64_t touchEpoch, lastTouchRx;
     erhaimt::FrameClock touchClock;
     unsigned featureGets, featureSets, featureFailures;
     Pending pending;
     bool synced,heartbeat,restarted,online,capsSeen,inUse;
     unsigned frames,syncs,heartbeats,keyPackets,touchPackets,reports,echoes,replies,attachments;
-    unsigned rxBytes,failedReports,ledEchoes,ledFailures,powerCycles;
+    unsigned rxBytes,seenRxDrops,failedReports,ledEchoes,ledFailures,powerCycles;
     unsigned touchOffline,touchRejected,touchDelivered,touchFailures;
     unsigned touchPauses,touchPausesBusy,earlyKeys;
     uint64_t waited;   // how long the worker last slept, in ms
@@ -580,7 +580,6 @@ bool deliverTouch(const erhaiwire::Contacts &last, const erhaiwire::Contacts &no
 void releaseTouch() {
     bleDecoder={};
     session.touchClock.clearScan();
-    session.touchRxErr = false;
     if (devices[1]) {
         session.touchClock.sampled(erhaiuart::milliseconds() - session.touchEpoch, 0);
         devices[1]->pad.release(deliverTouch);
@@ -675,7 +674,6 @@ bool publishHid(unsigned i, IOHIDDevice *peer, uint64_t generation) {
         session.touchEpoch = erhaiuart::milliseconds();
         session.touchClock.reset();
         session.lastTouchRx = 0;
-        session.touchRxErr = false;
     }
     // The removable trackpad follows 613's TrackpadEmbedded=false and
     // DefaultMultitouchProperties["MT Built-In"]=false.
@@ -826,7 +824,7 @@ void frame(const uint8_t *f) {
                     session.changed=r;session.awaitChange=false;
                 }
             }
-            if (devices[1] && devices[1]->pad.shouldReleaseOnHeartbeat(session.touchRxErr, session.lastTouchRx, session.lastRx))
+            if (devices[1] && devices[1]->pad.shouldReleaseOnHeartbeat(session.lastTouchRx, session.lastRx))
                 releaseTouch();
         }
         return;
@@ -870,26 +868,37 @@ void frame(const uint8_t *f) {
         if (devices[1]->pad.raw.update(d, n, publish)) {
             ++session.touchPackets;
             session.lastTouchRx = session.lastRx;
-            session.touchRxErr = false;
+            devices[1]->pad.onTouchPacket();
         }
         else {
             ++session.touchRejected;session.rejectedTouchLength=n;
             memcpy(session.rejectedTouch,d,n);
+            devices[1]->pad.onRxError();
         }
     }
 }
 void drain() {
     uint8_t scratch[256];unsigned n;
+    auto noteRxDrops=[&]{
+        const unsigned drops=erhaiuart::rxDrops();
+        if(drops!=session.seenRxDrops){
+            session.seenRxDrops=drops;
+            session.parser.reset();
+            if(devices[1])devices[1]->pad.onRxError();
+        }
+    };
     while((n=erhaiuart::read(scratch,sizeof(scratch)))!=0){
+        noteRxDrops();
         session.rxBytes+=n;
         for(unsigned i=0;i<n;++i) {
-            const unsigned errBefore = session.parser.crcErrors + session.parser.badTail;
+            const unsigned errBefore = session.parser.crcErrors + session.parser.badTail + session.parser.junk;
             if(session.parser.push(scratch[i]))frame(session.parser.frame);
-            else if(session.parser.crcErrors + session.parser.badTail != errBefore &&
-                    devices[1] && devices[1]->pad.occupied())
-                session.touchRxErr = true;
+            else if(session.parser.crcErrors + session.parser.badTail + session.parser.junk != errBefore &&
+                    devices[1])
+                devices[1]->pad.onRxError();
         }
     }
+    noteRxDrops();
 }
 enum class Result { okay, tx, echo, reply, unavailable };
 // A system sleep cuts every transfer short but its own (atSleep).
@@ -1083,7 +1092,7 @@ void worker(void *,wait_result_t) {
     auto receiving=[&](){
         session.parser.reset();session.restarted=false;
         session.pending={};session.lastRx=poweredAt=erhaiuart::milliseconds();rxBefore=session.rxBytes;
-        session.lastTouchRx=0;session.touchRxErr=false;session.touchClock.clearScan();
+        session.lastTouchRx=0;session.seenRxDrops=erhaiuart::rxDrops();session.touchClock.clearScan();
         handshakeAttempted=false;powered=true;
     };
     phase("waiting for unpowered attach sense");
