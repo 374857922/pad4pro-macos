@@ -61,6 +61,13 @@ inspect)
     echo MOUNTS
     cat /proc/mounts
     ;;
+shrink-ext4)
+    e2fsck -f -p "$2" || [ $? -eq 1 ]
+    # It can take longer than init lets a session go without a mark.
+    resize2fs "$2" "$3" &
+    while kill -0 $! 2>/dev/null; do installer-mark; sleep 1; done
+    wait $!
+    ;;
 write-table)
     shift
     blockdev --setrw "$DISK"

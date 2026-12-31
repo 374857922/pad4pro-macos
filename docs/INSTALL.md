@@ -102,7 +102,7 @@ fastboot -s SERIAL boot installer.img
 
 macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `macos_nvram`。含 Ubuntu 的布局只留出 Ubuntu 的分区，见[含 Linux 的布局：Ubuntu](#含-linux-的布局ubuntu)。
 
-表里是默认值，全新安装时可以改。在平板上点“调整大小”，拖动条上的分隔条，或选一个系统再输入数字，其余归 macOS。Android 至少 16 GiB，Ubuntu 至少 61 GiB，macOS 至少 64 GiB；以后要在平板上[换 macOS 版本](#换-macos-版本)，建议留 100 GiB 以上。再次全新安装时，布局不变就从现有的大小开始。更新和“重装 macOS”不改分区。电脑路线用 `--android-gib` 和 `--linux-gib`，见[构建](BUILD.md#容量与分区)。
+表里是默认值，全新安装时可以改。在平板上点“调整大小”，拖动条上的分隔条，或选一个系统再输入数字，其余归 macOS。Android 至少 16 GiB，Ubuntu 至少 61 GiB，macOS 至少 64 GiB；以后要在平板上[换 macOS 版本](#换-macos-版本)，建议留 100 GiB 以上。再次全新安装时，布局不变就从现有的大小开始。更新和“重装 macOS”不改分区；装好以后要把空间让给 macOS，见[给 macOS 更多空间](#给-macos-更多空间)。电脑路线用 `--android-gib` 和 `--linux-gib`，见[构建](BUILD.md#容量与分区)。
 
 ### 会写哪些分区
 
@@ -143,6 +143,7 @@ macOS 一栏是系统盘的大小；另有 1 GiB 的 `macos_esp` 和 8 MiB 的 `
 | --- | --- |
 | 更新到 N | 数据全部保留，只换启动文件和内核。见[升级](#升级) |
 | 重装 macOS | 清空 macOS，Android 和 Ubuntu 不动。见[只重装 macOS](#只重装-macos) |
+| 给 macOS 更多空间 | macOS 的数据保留，空间从 Ubuntu 或 Android 划出。见[给 macOS 更多空间](#给-macos-更多空间) |
 | 全新安装 | 重新选择布局，清空 Android、Ubuntu 和 macOS 的全部数据 |
 | 恢复 Android | 移除 macOS，回到原厂 Android 布局。见[恢复 Android](#恢复-android) |
 
@@ -190,6 +191,16 @@ macOS 的系统和数据不动，已有的账户、密码和文件都保持原�
 ### 只重装 macOS
 
 “重装 macOS”保留 Android 和 Ubuntu 连同数据，按已装的布局重写 macOS 的系统盘、ESP 上的启动文件和 NVRAM，**macOS 上的文件和设置都会清空**。分区表不改；ESP 上的本机身份、菜单配置和 `EFI/erhai-installer/` 保留。布局屏只给出已装的布局，可以重新选语言与地区。
+
+### 给 macOS 更多空间
+
+已装的布局里 Ubuntu 或 Android 还有空间可让时，欢迎屏有“给 macOS 更多空间”。它把 macOS 连同数据搬到分区的前面，再扩到磁盘末尾，不用重装，也不需要 Wi‑Fi。拖动分隔条或输入数字，按住开始；要抄写和读回 macOS 用到的全部内容，用了 80 GiB 时约 10 分钟。
+
+- **从 Ubuntu 划出**：Ubuntu 的数据保留。安装器先把 `/home` 的文件系统缩小到剩下的大小；里面的文件装不下时，说明需要多少后停下，什么也不写。缩小的过程不能断电，重要的文件先备份。
+- **从 Android 划出**：只有 Android + macOS 的布局可以。**Android 的应用和数据会清空**，Android 系统保留。
+- **要多少**：新的一份先完整写进让出来的空间，所以让出的空间要装得下 macOS 现在用到的范围，不够时安装器写明各是多少，什么也不写。这时可以在 macOS 里删掉一些文件，或者全新安装。
+- **中途停下**：新的一份写完、读回核对、检查通过以后，最后改一次分区表才切换过去。在那之前断电，平板照常启动原来的 macOS，再选一次即可；在那之后，启动的就是新的。
+- 只能给 macOS 增加空间。要给 Ubuntu 或 Android 增加，用全新安装。
 
 ### 换 macOS 版本
 

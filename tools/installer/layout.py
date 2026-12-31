@@ -242,6 +242,32 @@ def plan(table, layout, disk_bytes, *, android_gib=None, linux_gib=None):
     return Table(table.sectors, table.last, table.guid, parts)
 
 
+def give_to_macos(table, *, android_gib=None, linux_gib=None):
+    """TABLE with the macOS partitions moved up behind a shorter Linux, LINUX_GIB in all, or without a Linux behind an Android of
+    ANDROID_GIB, and macos to the end of the disk. The others begin where they did and all keep their identity."""
+    need(validate(table).endswith('macos'), 'macOS is not installed here')
+    parts, linux = table.parts[:15], [p for p in table.parts if p.name in PARTITIONS['linux']]
+
+    def shorter(part, last):
+        need(part.first + GIB // SECTOR - 1 <= last <= part.last, f'{part.name} can only become smaller, and not below 1 GiB')
+        return replace(part, last=last)
+    if linux:
+        need(android_gib is None, 'Android can only give space where no Linux follows it')
+        root, data = linux
+        parts += [root, shorter(data, root.first + linux_gib * GIB // SECTOR - 1)]
+    else:
+        need(android_gib >= CFG['android_gib'], f'android-gib must be at least {CFG["android_gib"]} GiB')
+        parts[14] = shorter(parts[14], parts[14].first + android_gib * GIB // SECTOR - 1)
+    first = align(parts[-1].last + 1)
+    need(first < table.part(ESP_NAME).first, 'There is no space before macOS to give it')
+    for name in (ESP_NAME, NVRAM_NAME, MACOS_NAME):
+        part = table.part(name)
+        last = table.last if name == MACOS_NAME else first + part.last - part.first
+        parts.append(replace(part, number=len(parts) + 1, first=first, last=last))
+        first = last + 1
+    return replace(table, parts=parts)
+
+
 def shares(table, layout):
     """The whole GiB each system of LAYOUT has in TABLE, in the order of their partitions."""
     return {system: sum(table.part(name).size for name in names) // GIB

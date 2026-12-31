@@ -102,7 +102,7 @@ By default the installer shrinks Android's `userdata` to 16 GiB; layouts with Li
 
 The macOS column is the size of the system disk; there is also a 1 GiB `macos_esp` and an 8 MiB `macos_nvram`. The layouts with Ubuntu only reserve its partitions, see [Layouts with Linux: Ubuntu](#layouts-with-linux-ubuntu).
 
-These are the defaults, and a clean installation can change them. On the tablet, tap "Adjust sizes" and drag the dividers of the bar, or choose a system and enter its number; macOS takes the rest. Android gets at least 16 GiB, Ubuntu at least 61 GiB and macOS at least 64 GiB; 100 GiB or more is advised if the tablet is to [change the macOS version](#changing-the-macos-version) later. Installing the same layout again starts from the sizes the tablet has. Updating and "Reinstall macOS" leave the partitions alone. The computer route has `--android-gib` and `--linux-gib`, see [Building](BUILD.en.md#capacity-and-partitions).
+These are the defaults, and a clean installation can change them. On the tablet, tap "Adjust sizes" and drag the dividers of the bar, or choose a system and enter its number; macOS takes the rest. Android gets at least 16 GiB, Ubuntu at least 61 GiB and macOS at least 64 GiB; 100 GiB or more is advised if the tablet is to [change the macOS version](#changing-the-macos-version) later. Installing the same layout again starts from the sizes the tablet has. Updating and "Reinstall macOS" leave the partitions alone; to give space to macOS later, see [More space for macOS](#more-space-for-macos). The computer route has `--android-gib` and `--linux-gib`, see [Building](BUILD.en.md#capacity-and-partitions).
 
 ### Partitions written
 
@@ -143,6 +143,7 @@ If the welcome screen does not offer the stopped operation (it stopped right aft
 | --- | --- |
 | Update to N | Keeps all data; replaces the boot files and kernel. See [Upgrade](#upgrade) |
 | Reinstall macOS | Erases macOS; Android and Ubuntu stay. See [Reinstalling macOS only](#reinstalling-macos-only) |
+| More space for macOS | Keeps macOS and its data; the space comes from Ubuntu or Android. See [More space for macOS](#more-space-for-macos) |
 | Clean install | Choose a layout again; erases all data of Android, Ubuntu and macOS |
 | Restore Android | Removes macOS and returns to the stock Android layout. See [Restoring Android](#restoring-android) |
 
@@ -190,6 +191,16 @@ The new boot payload is made from the scan of the system on the ESP (`EFI/DARWIN
 ### Reinstalling macOS only
 
 "Reinstall macOS" keeps Android and Ubuntu with their data and rewrites, for the installed layout, the macOS system disk, the boot files on the ESP and the NVRAM: **the files and settings on macOS are erased**. The partition table is not changed; the device identity, the menu configuration and `EFI/erhai-installer/` on the ESP are kept. The layout screen offers only the installed layout; the language and region can be chosen again.
+
+### More space for macOS
+
+When Ubuntu or Android in the installed layout has space to give, the welcome screen offers "More space for macOS". It moves macOS with its data to the front of the space given and extends it to the end of the disk, without reinstalling and without Wi‑Fi. Drag the divider or enter a number, then hold to start. Everything macOS uses is copied and read back, which takes about 10 minutes for 80 GiB.
+
+- **From Ubuntu**: Ubuntu's data is kept. The installer first shrinks the file system of `/home` to the size that is left; when the files there do not fit, it says how much they need and stops before it writes anything. Shrinking must not lose power, so back up important files first.
+- **From Android**: only in the Android + macOS layout. **The apps and data on Android are erased**; the Android system stays.
+- **How much**: the new copy is first written whole into the space given, so that space has to hold the part of the disk macOS uses now. When it does not, the installer says how large both are and writes nothing. Delete files in macOS, or do a clean install.
+- **Stopped midway**: once the new copy is written, read back and checked, one change of the partition table switches to it. If the power goes before that, the tablet starts macOS as it was, and you can choose the entry again; after it, the new one starts.
+- Space can only be added to macOS. To add some to Ubuntu or Android, do a clean install.
 
 ### Changing the macOS version
 

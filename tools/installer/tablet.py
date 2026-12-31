@@ -32,8 +32,10 @@ import uuid
 import isc_volumes
 import main
 import macos_release
+import store_move
 import system_disk
-from layout import CFG, ESP_WRITE, LAYOUT_SYSTEMS, MACOS_NAME, TYPES, Partition, Table, commands, mkfs_esp, need, plan, shares
+from layout import CFG, ESP_NAME, ESP_WRITE, LAYOUT_SYSTEMS, MACOS_NAME, NVRAM_NAME, TYPES, Partition, Table, commands, \
+    LEAST_GIB, give_to_macos, mkfs_esp, need, plan, shares
 from sparse import zero_image
 from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, cmdline_words, quote
 
@@ -53,7 +55,7 @@ ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 PACK = 'sensors/erhai-sensors.pack'
 SAVED_FILES = ('identity/IDENTITY.BIN', PACK, 'kept/unixnu.toml')
 MIN_BATTERY = 30
-MODES = ('update', 'reinstall-macos', 'install', 'restore-android', 'update-installer')
+MODES = ('update', 'reinstall-macos', 'install', 'restore-android', 'update-installer', 'resize')
 RELEASES_API = 'https://api.github.com/repos/yzddmr6/onepluspad-2pro-macos/releases'
 # Linux sends a SYN at 0, 1, 3 and 7 s (initial RTO 1 s, RFC 6298 2.1, doubled each time): four tries.
 RELEASE_TIMEOUT = 15
@@ -380,6 +382,16 @@ class TabletInstaller(main.Installer):
             android = 'android' in (LAYOUT_SYSTEMS.get(state.get('layout')) or esp.get('systems', ()))
         return ('android-' if android else '') + ('linux-' if self.existing == 'linux-macos' else '') + 'macos'
 
+    def can_give(self, layout):
+        """The system of LAYOUT before macOS that can give it space, (name, GiB, the least it keeps), or None."""
+        name, gib = list(shares(self.table, layout).items())[-2:][0]
+        return (name, gib, LEAST_GIB[name]) if name != 'macos' and gib > LEAST_GIB[name] else None
+
+    def store_bytes(self):
+        """What the store on the macos partition holds, in bytes."""
+        with self.path(self.fb.device(MACOS_NAME)).open('rb') as device:
+            return system_disk.present_pages(device.read(system_disk.PAGE)) * system_disk.PAGE
+
     def modes(self, esp=None):
         esp = self.read_esp() if esp is None else esp
         installed = self.installed_layout()
@@ -388,6 +400,8 @@ class TabletInstaller(main.Installer):
             found.append('update')
         if installed and esp.get('identity'):
             found.append('reinstall-macos')
+        if installed and esp.get('version') and esp.get('identity') and self.can_give(installed):
+            found.append('resize')
         found.append('install')
         if esp.get('android'):
             found.append('restore-android')
@@ -973,6 +987,81 @@ class TabletInstaller(main.Installer):
                 self.install_files(backed_up, esp_device)
             self.fb.flash('boot_a', backup / 'boot_a.img')
             raise
+
+    def resize(self):
+        """Give macOS, its data kept, the space the sizes chosen take from Linux or Android (store_move.py): everything is written
+        beside what is in use and checked there, and the partition table comes last."""
+        self.events.step('check')
+        self.check_power()
+        esp = self.read_esp()
+        need(self.installed_layout() and esp.get('version') and esp.get('identity'), 'macOS is not installed here')
+        need(not esp.get('state'), 'An installation stopped part way: finish it first')
+        self.name_staged(self.installed_system(), self.esp_device())
+        old, new = self.table, give_to_macos(self.table, android_gib=self.args.android_gib, linux_gib=self.args.linux_gib)
+        shrink = self.linux_shrinks(new)
+        run = lambda table, name: (table.part(name).first, table.part(name).last - table.part(name).first + 1)
+        others = (ESP_NAME, NVRAM_NAME)
+        # The table can only be written while no partition is in use: known now, not after the copy.
+        for option in ('--setrw', '--rereadpt'):
+            self.channel.run(f'blockdev {option} {CFG["disk"]}')
+        with self.path(CFG['disk']).open('r+b', buffering=0) as disk:
+            move = store_move.StoreMove(disk, run(old, MACOS_NAME), run(new, MACOS_NAME), [run(old, name) for name in others],
+                                        [run(new, name) for name in others])
+            self.events.step('partition')
+            if self.args.android_gib is not None:   # what stays of it starts as new, also after a stop from here on
+                self.fb.run('erase', 'userdata')
+                self.fb.run('erase', 'metadata')
+            if shrink:
+                self.channel.run(shrink, timeout=None)
+            for name in others:
+                store_move.copy_blocks(disk.fileno(), run(old, name), run(new, name)[0])
+            self.resize_esp(new, move)
+            done = 0
+
+            def wrote(pages):
+                nonlocal done
+                done += pages * system_disk.PAGE
+                self.transferred('partition', done, 2 * move.used)
+            move.copy(wrote)
+            move.finish()
+        self.write_table(old, new, commands(old, new))
+        self.table = new
+        before, now = (pages * system_disk.PAGE / main.GIB for pages in (move.store.pages, move.pages))
+        print(f'macOS now has {now:.1f} GiB, before {before:.1f}', flush=True)
+        self.fb.run('reboot')
+
+    def linux_shrinks(self, new):
+        """The command that makes the file system on linux_data fit the partition NEW gives it, None where it does; refused when what
+        it holds does not fit."""
+        if not any(p.name == 'linux_data' for p in new.parts):
+            return None
+        part, device = new.part('linux_data'), self.fb.device('linux_data')
+        with self.path(device).open('rb') as start:
+            blocks, block = store_move.ext4_size(start.read(128 << 10))
+        if blocks * block <= part.size:
+            return None
+        least = int(self.channel.run(f'resize2fs -P {device} 2>/dev/null').split()[-1]) * block
+        need(least <= part.size, f'What is in /home of Ubuntu needs {least / main.GIB:.1f} GiB and would have '
+             f'{part.size / main.GIB:.1f}: give macOS less, or delete something there. Nothing was written')
+        return f'installer-device shrink-ext4 {device} {part.size >> 10}K'
+
+    def resize_esp(self, new, move):
+        """The copy of the ESP at its new place: its first sector in the file system, and the disk's size in the files that hold it."""
+        assembly, first = self.assembly(), new.part(ESP_NAME).first
+        sizes = [pages * system_disk.PAGE for pages in (move.store.pages, move.pages)]
+        store_move.set_hidden_sectors(move.fd, first)
+        device = assembly['loop'](self.path(CFG['disk']), first * system_disk.PAGE, new.part(ESP_NAME).size)
+        try:
+            print(self.channel.run(f'fsck.fat -a {device} || [ $? -eq 1 ]'), flush=True)
+            self.channel.run(f'mkdir -p {ESP_MOUNT}; mount -t vfat {ESP_WRITE} {device} {ESP_MOUNT}')
+            root = self.path(ESP_MOUNT)
+            try:
+                self.need_writable(root)
+                store_move.resize_files(root, *sizes)
+            finally:
+                self.channel.run(f'sync; umount {ESP_MOUNT}')
+        finally:
+            assembly['detach'](device)
 
     def restore_android(self):
         self.events.step('check')
