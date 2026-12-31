@@ -1470,6 +1470,16 @@ class TabletFlows(unittest.TestCase):
             frame = shown.sent[-1]
             self.assertEqual((frame['battery'], frame['charging']), (capacity, online))
 
+    def test_a_pen_s_battery_is_not_the_tablet_s(self):
+        # As the kernel's HID battery publishes itself (hid-input.c, hidinput_setup_battery); it comes after "battery".
+        t = self.tablet()
+        t.power(74, False)
+        pen = t.root / 'sys/class/power_supply/hid-0018:22D9:0001.0001-battery'
+        pen.mkdir()
+        for name, value in (('type', 'Battery'), ('scope', 'Device'), ('capacity', 5), ('status', 'Charging'), ('online', 1)):
+            (pen / name).write_text(f'{value}\n')
+        self.assertEqual(self.installer(t, 'install', 'macos').power(), (74, False))
+
     def test_unreadable_battery_attributes_leave_the_charge_unknown(self):
         t = self.tablet()
         battery = t.root / 'sys/class/power_supply/battery'
