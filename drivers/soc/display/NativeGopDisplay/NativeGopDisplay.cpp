@@ -2141,13 +2141,18 @@ void NativeGopDisplay::noteLayers(const gopcompose::SwapLayers &swap, uint32_t s
     }
 }
 
+// The pen's tip is on the panel: it covers the place it writes at, and the pointer beside it would only trail the ink.
+static bool gPenTouches;
+
+extern "C" void sm8750_display_pen(bool touches) { __atomic_store_n(&gPenTouches, touches, __ATOMIC_RELAXED); }
+
 // Layer 1 for a job (the copy thread): its glyph rectangle (IOSurface's origin and extents; the whole surface when the words
-// are not consistent) where WindowServer puts it, at the size it gives it. Nothing on the panel: no cursor, not 'BGRA'.
+// are not consistent) where WindowServer puts it, at the size it gives it. Nothing on the panel: no cursor, not 'BGRA', the pen writes.
 NativeGopDisplay::Pointer NativeGopDisplay::pointerOf(const Job &job)
 {
     Pointer p;
     IOSurface *surface = static_cast<IOSurface *>(const_cast<void *>(job.overlay));
-    if (!surface)
+    if (!surface || __atomic_load_n(&gPenTouches, __ATOMIC_RELAXED))
         return p;
     const uint64_t width = ioSurfaceWidth(surface), height = ioSurfaceHeight(surface);
     if (ioSurfacePixelFormat(surface) != gopcompose::kFormatBGRA || !width || !height || width > 16384 || height > 16384)

@@ -51,6 +51,7 @@ using namespace sm8750touch;
 extern "C" void sm8750_cpu_input_boost(void);
 extern "C" void sm8750_gpu_input_boost(void);
 extern "C" void sm8750_display_input(void);   // the panel leaves the 30 Hz of a still picture (Sm8750Dpu)
+extern "C" void sm8750_display_pen(bool touches);   // no pointer under the tip (NativeGopDisplay)
 
 static_assert(erhai::height == sm8750touchboard::panel_width && erhai::width == sm8750touchboard::panel_height,
               "NT36536 sensor axes must match board.toml panel active size");
@@ -214,6 +215,7 @@ void ErhaiPenService::post(const erhaitouch::stylus::PenEvent &pen) {
     IOHIDEvent *event = IOHIDEvent::vendorDefinedEvent(now, kPageAppleVendor, kUsageNXEvent, 0,
                                                        reinterpret_cast<UInt8 *>(&out), sizeof(out));
     if (!event) return;
+    sm8750_display_pen(axes.flags & kTip);
     dispatchEvent(event);
     event->release();
 }
