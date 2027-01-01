@@ -7,7 +7,7 @@
 
 2027-01-02
 
-This release reworks when the on-screen keyboard comes up and how the tablet is updated: a tap where one can type raises the keyboard, and a new version is installed with one click on the desktop. Pinching on the trackpad responds sooner, AirPods work as a microphone, and system calls and starting programs are faster.
+This release reworks when the on-screen keyboard comes up and how the tablet is updated: a tap where one can type raises the keyboard, and a new version is installed with one click on the desktop. The menu bar shows the temperatures, the tablet can run from the charger alone while it stays plugged in, and the graphics driver reports Apple 7 and Metal 3. Pinching on the trackpad responds sooner, AirPods work as a microphone, and system calls and starting programs are faster.
 
 **On-screen keyboard**
 
@@ -35,6 +35,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 
 **Menu bar**
 
+- **The panel** stays open until you tap elsewhere or on its icon. With an application that takes the front back, such as Steam, it used to close at once.
 - **Temperatures** of the CPU, the GPU, the body and the battery are on one card, in sight without expanding the panel. The Customize page can turn it off.
 - **The release notes window** is larger, shows tables, pictures and links as GitHub does and only the part in the system's language, and no longer hides when you switch to another application.
 - **Boot menu**: the panel can restart into the boot menu.
@@ -47,7 +48,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 - **Video decoding**: three cases in which an application waited for seconds for a picture are fixed: the decoder gave it back empty, its message arrived while its interrupt was being cleared, or an earlier answer had come too late.
 - **External displays**: a 4K display with DSC behind a two-lane dock starts at 4K 60 Hz. Until now it started at 1440p and had to be changed in System Settings. 4K at 120 Hz is now offered by some displays of high refresh rates that lacked it, such as the 27M1 Max (#1063).
 - **Mirroring** the screen with AirPlay, or a virtual display of BetterDisplay onto a display, no longer ends the desktop session (#983), in part by @percyHu1997.
-- **The graphics driver** is TurnipMetal 1.3.0. It reports the capabilities of the families Apple 4 to Apple 6, and more of the system uses the code written for Apple's GPUs. See its [changelog](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
+- **The graphics driver** is TurnipMetal 1.3.0. It reports the capabilities of the families Apple 4 to Apple 7 and Metal 3, MetalFX upscales over time, and more of the system uses the code written for Apple's GPUs. See its [changelog](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
 
 **System performance**
 
