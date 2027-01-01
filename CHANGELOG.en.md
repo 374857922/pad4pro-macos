@@ -7,86 +7,126 @@
 
 2027-01-02
 
-This release reworks when the on-screen keyboard comes up and how the tablet is updated: a tap where one can type raises the keyboard, and a new version is installed with one click on the desktop. The menu bar shows the temperatures, the tablet can run from the charger alone while it stays plugged in, and the graphics driver reports Apple 7 and Metal 3. Pinching on the trackpad responds sooner, AirPods work as a microphone, and system calls and starting programs are faster.
+This release upgrades the system right on the macOS desktop, rewrites the on-screen keyboard, and adds temperature monitoring, bypass power and more space for macOS without a new installation. The graphics driver moves to TurnipMetal 1.3.0 with the Apple 7 and Metal 3 feature sets. Trackpad response, Wi-Fi reconnection and basic system operations take clearly less time.
 
-**On-screen keyboard**
+### System upgrade
 
-- **When it comes up**: a tap where one can type raises it, a tap elsewhere does not. It now asks the application which field has the cursor, so System Settings, the address bar of Edge, renaming in the Finder and the empty part of an editor raise it too (#1142, #1258). Of 63 taps recorded in eight applications, 1.2.0 judged ten wrongly; all are right now.
-- **With a keyboard connected**: click the keyboard icon in the menu bar, and from then on a tap in a text field raises it, until you type on the real keyboard again. A Bluetooth keyboard nearby no longer affects it (#704).
-- **Auto Keyboard** is a new switch in the panel of the menu bar; with it off, only the icon opens the keyboard.
-- **It turns into a trackpad**: tap the pointer key left of the space bar, and small buttons are easy to hit without a mouse, in portrait and landscape. One finger moves the pointer and its tap is a click; two fingers scroll and their tap is a right click; hold the left button below and move a finger to drag; to move a window, drag its title bar with a finger. An idea by @Troyezeng (#825, #1125).
+- **Upgrade on the desktop**: the system can be upgraded right on the macOS desktop. Once confirmed in the menu bar, the download, restart and installation run automatically, in about 3 minutes on a good connection. User data and the other systems stay as they are.
+- **Automatic rollback**: when a new version fails to start twice in a row, the tablet returns to the previous version and the menu bar says so.
+- **Resumed downloads and mirrors**: interrupted downloads are resumed. Third-party mirrors are available (off by default), and the fastest source is chosen by a speed test. Every file is checked against the SHA-256 published on GitHub.
+- **Release notes window**: pictures, tables and links are supported, laid out as on GitHub.
 
-**Trackpad, keyboard cover and pen**
+The upgrade from 1.2.0 to this release still runs from the boot menu. Upgrading on the desktop and automatic rollback apply from the next upgrade on.
 
-- **Pinching to zoom** starts sooner (#980): after about 16 ms for a quick pinch, 100 ms in 1.2.0, and after about 57 ms for a slow one, 235 ms in 1.2.0.
-- **Four-finger gestures**: pinching with a thumb and three fingers opens Apps, and spreading them shows the desktop (#1071). With a thumb resting on the trackpad, the pointer and the click work as usual.
-- **The trackpad** reports 120 times a second, can be used right after typing, and leaves out only the palm that touches it, by @stmtc233. At the same setting the pointer is a little faster than before.
-- **With the keyboard cover folded behind the tablet**, the picture turns with the tablet (#1261).
-- **Pens**: tilt is accurate, by @John962-65; the OPPO Pencil 2 (Type-C) works (#1158); a first-generation OnePlus Pencil is noticed when it is attached, in part by @PomaLora and @ChromeTokyo (#1104); there is no pointer under the tip while writing (#625); connecting a OnePlus Pencil no longer opens the Keyboard Setup Assistant, by @cyq1017.
+![The release notes window](docs/images/releases/1.3.0/update.jpg)
 
-**Updates and downloads**
+### On-screen keyboard
 
-- **Updating on the desktop**: click Update in the panel of the menu bar. The download runs on the desktop, then the tablet restarts, installs and comes back to the desktop without another question. The update from 1.2.0 to this version still takes the earlier steps.
-- **Downloads** go on from where they broke off. Third-party mirrors of GitHub can be allowed, and the fastest is chosen; by default only GitHub is used. Every file is checked against the checksum from GitHub.
-- **Fresh installation**: on some tablets it stopped halfway and Android could only start its recovery, because of a wrong entry in the partition table they come with; fixed (#1283). On some tablets the installation environment had a dark screen; fixed (#1282). After Retry without a network, going back no longer shows the confirmation twice, found by @matyle (#987).
-- **Installing again**: when the power goes during an installation over Ubuntu, the original boot images are still on the tablet, and Android can be restored afterwards.
-- **Boot menu**: macOS, Ubuntu and Android have redrawn icons, each in its own colour, and the selected card is blue, by @percyHu1997 (#885).
-- **When a new version does not start**, the tablet stays on the previous one, and the menu bar says so, until the next update. A partition you added yourself no longer stops an update.
+- **New rules for when it appears**: text fields and the cursor are now identified through the accessibility interface, which fixes a keyboard that appeared by mistake or not at all. Accuracy in 63 tests across 8 applications rises from 84% to 100% (#1142, #1258).
+- **Trackpad mode**: the keyboard can switch to a trackpad with pointer movement, two-finger scrolling, left and right buttons and dragging, in both orientations. Designed by @Troyezeng (#825, #1125, #1134).
+- **With a physical keyboard**: the keyboard can be opened from the menu bar while a physical one is connected, and a Bluetooth keyboard nearby no longer affects it (#704). A new "Auto Keyboard" switch is available.
 
-**Menu bar**
+![The trackpad mode of the on-screen keyboard](docs/images/releases/1.3.0/keyboard.jpg)
 
-- **The panel** stays open until you tap elsewhere or on its icon. With an application that takes the front back, such as Steam, it used to close at once.
-- **Temperatures** of the CPU, the GPU, the body and the battery are on one card, in sight without expanding the panel. The Customize page can turn it off.
-- **The release notes window** is larger, shows tables, pictures and links as GitHub does and only the part in the system's language, and no longer hides when you switch to another application.
-- **Boot menu**: the panel can restart into the boot menu.
-- **Problem report**: Collect Problem Report in the More menu puts the version, readings, what the drivers logged in the last hour and the related crashes into a text file on the desktop, and strikes out the user's and the computer's name, the serial number and hardware addresses. Attach it when you open an issue; it is not sent by itself.
+### Menu bar
 
-**Display, graphics and touch**
+- **Temperature monitoring**: a new card shows the temperatures of the CPU, the GPU, the body and the battery together.
+- **Bypass power**: with the original SUPERVOOC charger connected, the charger can power the tablet directly while the battery stays at its current level, which avoids repeated charging and discharging when plugged in for long. It ends when the charger is unplugged. Thanks to @janezhcn for the proposal.
+- **Problem report**: a diagnostic report with the system versions, driver logs and crash records is exported in one step. User name, serial number and hardware addresses are removed, and the file stays on the tablet.
+- **Panel**: adds "Restart to Boot Menu" and the actual refresh rate of the screen. Hardware information lists the built-in and external displays separately, by @osyduck. Fixes the panel closing by itself while applications such as Steam are running.
 
-- **Steadier motion**: above 90 Hz, display syncs handled more than 0.8 ms late went from 4.65% to none, found by @stmtc233 (#1256); the picture no longer begins to move with a long frame, by @scmmm; while a window is dragged or resized, a moving pointer no longer delays the picture by a frame, by @stmtc233.
-- **60 Hz** is a new refresh rate (#968).
-- **New large windows** are ready sooner: a picture the size of the screen takes 5.2 ms from its creation to its first use by the GPU, down from 7.6 ms, by @stmtc233.
-- **Video decoding**: three cases in which an application waited for seconds for a picture are fixed: the decoder gave it back empty, its message arrived while its interrupt was being cleared, or an earlier answer had come too late.
-- **External displays**: a 4K display with DSC behind a two-lane dock starts at 4K 60 Hz. Until now it started at 1440p and had to be changed in System Settings. 4K at 120 Hz is now offered by some displays of high refresh rates that lacked it, such as the 27M1 Max (#1063).
-- **Mirroring** the screen with AirPlay, or a virtual display of BetterDisplay onto a display, no longer ends the desktop session (#983), in part by @percyHu1997.
-- **The graphics driver** is TurnipMetal 1.3.0. It reports the capabilities of the families Apple 4 to Apple 7 and Metal 3, MetalFX upscales over time, and more of the system uses the code written for Apple's GPUs. See its [changelog](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
+![The panel of the menu bar](docs/images/releases/1.3.0/panel.jpg)
 
-**System performance**
+### Performance
 
-Speculative loads and stores are on as they are on Apple's chips. On the same tablet, before and after:
+| Test | 1.2.0 | 1.3.0 | Change |
+| --- | ---: | ---: | ---: |
+| Trackpad zoom latency (quick pinch) | 100 ms | 16 ms | −84% |
+| Trackpad zoom latency (slow pinch) | 235 ms | 57 ms | −76% |
+| Wi-Fi reconnection after waking | 7.1 s | 2.7 s | −62% |
+| On-screen keyboard accuracy | 84% | 100% | +16 points |
+| Late vertical syncs (scrolling at a high refresh rate) | 4.65% | 0% | −4.65 points |
+| Full-screen window, graphics buffer ready | 7.6 ms | 5.2 ms | −32% |
+| Flutter application, GPU time per frame | 5.3 ms | 2.9 ms | −45% |
+| Parallel compilation of 64 render pipelines | 32.9 ms | 26.1 ms | −21% |
 
-| | Change |
+The kernel now uses the processor's speculative loads, and basic system operations take 6% to 13% less time:
+
+| Basic system operation | Change in time |
 | --- | ---: |
-| Touching a page of memory for the first time | 11.5% faster |
-| Starting and ending a process | 11% faster |
-| Opening, querying and closing a file | 8% faster |
-| Passing data through a pipe | 6% faster |
-| Walking directories with `find` | 13% faster |
+| Directory traversal (`find`) | −13% |
+| Page fault handling | −11.5% |
+| Process creation and exit | −11% |
+| File open, query and close | −8% |
+| Pipe communication | −6% |
 
-- Programs that split work by processor cluster are no longer ended by the system, and content written past the end of a mapped file no longer makes saving fail.
-- **Password dialogs** of Passwords, System Settings and other applications accept the right login password; after 15 wrong ones in a row, each takes five seconds.
+### Display and touch
 
-**Bluetooth and Wi-Fi**
+- **Smooth scrolling**: improves the processor's idle policy and removes late vertical syncs while scrolling at a high refresh rate, thanks to @stmtc233 for finding the cause (#1256, #1259). Fixes a long first frame of animations and areas that were not redrawn, by @scmmm (#1201, #1203, #1204), and dropped frames when the pointer moves while a window is dragged, by @stmtc233 (#1275).
+- **Window creation**: improves how graphics memory is allocated; the graphics buffer of a full-screen window is ready 32% sooner. Thanks to @stmtc233 for the approach (#1198, #1242).
+- **Touch overhead**: touch data is transferred by DMA, which lowers the CPU time of one reading from 1.3 ms to 0.13 ms. The GPU clock follows the actual load and is no longer raised by every touch. Thanks to @stmtc233 for the approach and the tests (#1130, #1172, #1257, #1260).
+- **60 Hz mode**: the built-in display adds a 60 Hz option (#968).
 
-- **AirPods** work as a microphone (#710).
-- **After waking**, Wi-Fi is connected again in about 2 seconds, 7 in 1.2.0.
-- **AirDrop** uses the right rates with devices that only have earlier ones and connects reliably when files go back and forth; a network that refuses the tablet is reported at once. By @lester2pastm. Wi-Fi networks whose name ends in a space can be joined, by @cyq1017.
-- **After a rekey** the management frames of the access point are no longer dropped: networks with protected management frames change their keys from time to time, and those frames were then taken for replays; by @jimmytheshoebill.
-- While AirDrop is on and has found no device nearby yet, the Wi-Fi driver wakes for the next sync frame and no longer every 2 ms, by @zhang09140438-star.
+### Graphics and applications
 
-**Charging, cameras and sensors**
+- **Metal feature sets**: supports Apple 4 to Apple 7, Metal 3 and Mac Catalyst, so that system components and applications can use their optimisations for Apple GPUs, and llama.cpp multiplies matrices on the GPU. Fixes some Metal 4 and Mac Catalyst applications that could not run (#985). Apple 7, Metal 3 and Mac Catalyst are by @wuyi-levard (TurnipMetal [#54](https://github.com/yzddmr6/TurnipMetal/pull/54), [#55](https://github.com/yzddmr6/TurnipMetal/pull/55), [#91](https://github.com/yzddmr6/TurnipMetal/pull/91)).
+- **MetalFX**: supports temporal upscaling, in part by @wuyi-levard. Frame interpolation is not available yet; please leave it off in games. For Cyberpunk 2077, AMD FSR is recommended and gives a higher frame rate.
+- **Flutter applications**: fixes the high GPU load while scrolling in 1.2.0; GPU time per frame is 45% lower. Thanks to @IMosanI for the tests (#1289).
+- **Shader compilation**: improves the compilation of large shaders. One with 800 branches, tested on a computer, compiles in 3.4 seconds instead of 11.3 and uses 210 MB of memory instead of 2.1 GB.
+- **Driver features and stability**: extends tile functions, imageblocks and shared events, by @wuyi-levard; fixes problems in the compiler, texture copies and command queues, by @cyq1017; improves the SIMD shuffle instruction, by @chentairan; completes indirect command buffers, tile memory and sparse textures, in part by @scmmm, @stmtc233 and @ydog0654. See the [changelog of TurnipMetal](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
 
-- **Bypass Power**: for long use with a charger connected, one click in the panel of the menu bar leaves the battery at its level and the charger powers the tablet. Unplugging turns it off, and the charge limit stays as it was set. Suggested by @janezhcn.
-- **SUPERVOOC chargers** start fast charging again after they reset themselves, in part by @wuyi-levard.
-- **Cameras**: the rear camera of some tablets could not focus; it does now (#1193). A camera opens again after it was closed instead of being reported as in use, traced by @flashermaster (#1279), and the camera bus recovers after it got stuck, by @cyq1017. The command line tool `erhai-camera` now needs `sudo`; for applications macOS asks for permission as before.
-- **Microphones**: what “Hey Siri” hears no longer changes with the input volume (#1252), and loud sound is recorded without distortion once the input volume is turned down.
-- “Hey Siri” no longer misses a call right after it starts to listen, and the count of video buffers is right, by @cyq1017; a temperature that cannot be read is no longer shown with its old value, by @lester2pastm; the memory for automatic brightness and rotation comes from the system, by @snwct.
+### External displays
 
-**Updating from an earlier version**
+- **4K output**: a 4K display with DSC behind a dock now starts at 4K 60 Hz. 4K 120 Hz is supported on more displays, for example the 27M1 Max, thanks to @123-wqy for the data and the analysis (#1063).
+- **Screen mirroring**: fixes a return to the login screen when mirroring over AirPlay or to a virtual display, in part by @percyHu1997 (#983, #1276).
 
-- From 1.2.0, update to this version with "Install and update" in the boot menu once more; later versions can be installed from the desktop.
-- Staying on the previous version when a new one does not start begins with the next update after this one.
-- With Ubuntu on the same tablet, run `sudo tools/boot-switch/linux/install` in Ubuntu once after the update: the old one clears the count of failed starts whenever Ubuntu starts, and the tablet would not go back to the previous version.
+### Trackpad, keyboard cover and stylus
+
+- **Trackpad gestures**: recognises the thumb, which lowers the latency of two-finger zooming (#980), and supports the four-finger gestures for Apps and the desktop (#1071).
+- **Trackpad handling**: improves palm rejection, pointer acceleration and recovery from errors, and works right after typing, by @stmtc233 (#1185, #1211, #1212, #1247, #1248, #1250). At the same speed setting the pointer moves slightly faster than in 1.2.0.
+- **Keyboard cover**: the picture rotates with the cover folded behind the tablet (#1261).
+- **Stylus support**: supports the OPPO Pencil 2 (Type-C), thanks to @superuct and @ChromeTokyo (#1158). The pointer is hidden while writing (#625).
+- **Stylus fixes**: fixes a first-generation OnePlus Pencil that was not recognised or charged when attached, in part by @PomaLora and @ChromeTokyo (#1104); corrects the tilt angle, by @John962-65 (#1171); stops Keyboard Setup Assistant from opening when a pencil connects, by @cyq1017 (#1177).
+
+### Wireless
+
+- **AirPods microphone**: AirPods can be used for recording and calls. Sound switches to call quality while recording and returns afterwards. Thanks to @nadelacruz-00 for finding the cause and @bu170 for testing (#710, #1285).
+- **Wi-Fi**: reconnection after waking takes 2.7 seconds instead of 7.1. Fixes management frames that were dropped after a key update on WPA3 and similar networks, by @jimmytheshoebill (#1286); improves the handling of failed connections, by @lester2pastm (#1153); supports network names that end with a space, by @cyq1017 (#1237).
+- **AirDrop**: improves the transfer rate with older devices and the stability of repeated transfers, by @lester2pastm (#1149, #1168); wakes less often when idle, by @zhang09140438-star (#1213).
+
+### Charging, cameras, audio and video
+
+- **Charging**: fast charging resumes after a SUPERVOOC charger resets, in part by @wuyi-levard (#1220).
+- **Cameras**: fixes rear cameras that could not focus on some tablets, thanks to @xinfeng-M, @ChromeTokyo and @nuanyang-git (#1193), and a camera reported as in use when opened again, thanks to @flashermaster (#1279). Recovers from errors on the camera bus, by @cyq1017 (#1274).
+- **"Hey Siri" and recording**: fixes voice wake-up that depended on the input volume, thanks to @kingjx8484 (#1252), and wake words missed right after listening starts, by @cyq1017 (#1239). Fixes recordings that stayed distorted after the input volume was lowered.
+- **Video playback**: fixes decoding errors that could stop playback for several seconds, in part by @cyq1017 (#1232).
+
+### System and security
+
+- **Password verification**: fixes password dialogs of applications that rejected the right password of some accounts. Further attempts are slowed down after 15 wrong ones in a row.
+- **Access control**: tightens access to the cameras; applications need the system's permission to read the picture, and the command line tool `erhai-camera` needs `sudo`. Removes 15 unprotected test switches from the kernel and isolates the memory access of peripherals more strictly.
+- **Stability**: fixes some multithreaded programs that the system terminated and memory-mapped files that failed to sync. The sensors use memory allocated by the system, by @snwct (#1192). Fixes old values shown when a temperature is not available, by @lester2pastm (#1181).
+
+### Installation and start
+
+- **More space without a new installation**: space of Ubuntu or Android can be given to macOS, whose system and data are kept in full (#1196). Ubuntu keeps its data; do not interrupt the power meanwhile, and make a backup first. Taking space from Android erases its data.
+- **Installation compatibility**: fixes installations that stopped halfway and a dark screen in the installer on some tablets, thanks to @Jeik17095 for finding the causes (#1283, #1282). Tablets with custom partitions can be upgraded (#1154).
+- **Installation process**: fixes the notice of an unfinished installation after a completed upgrade, thanks to @GitZhaoo and @cyq1017 (#1249, #1271), a repeated confirmation page after retrying offline, thanks to @matyle (#987), and a power cut while reinstalling a tablet with Ubuntu that could prevent restoring Android.
+- **Boot menu**: redesigned system icons, by @percyHu1997 (#885).
+- **Build and diagnostic tools**: more reliable builds from source, by @John962-65 and @cyq1017 (#770, #1205, #1219, #1272, #1273); corrected GPU measuring tools and clock readings, by @Enter-tainer, @cyq1017 and @stmtc233, thanks to @GitZhaoo (#1280, #1240, #1069).
+
+Questions on installation and use are answered in the [FAQ](docs/FAQ.en.md).
+
+### Upgrade
+
+No new installation is needed; data, accounts, applications and settings are kept in full. From 0.17.0 and later, about 145 MiB are downloaded:
+
+1. Choose Install and update in the boot menu, then Check for update, to update the installation environment. On a tablet with macOS alone, hold a volume key while it starts to open the boot menu.
+2. After the restart choose Install and update again, then Update to 1.3.0.
+
+In these cases run `fastboot boot installer.img` once from a computer and choose Update to 1.3.0, not a reinstallation: the boot menu has no Install and update; it says that the last installation did not finish; the installer's screen stays dark; the tablet has custom partitions. Versions before 0.16.0 update macOS as well, about 13 GiB. See [Upgrade](docs/INSTALL.en.md#upgrade).
+
+On a tablet with Ubuntu as well, update the sources in Ubuntu after the upgrade and run `sudo tools/boot-switch/linux/install`; otherwise automatic rollback may not take effect.
 
 ## 1.2.0
 
