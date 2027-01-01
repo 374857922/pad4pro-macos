@@ -59,7 +59,7 @@ fastboot -s SERIAL getvar unlocked 2>&1
 
 If `fastboot devices` prints nothing, or the tablet is in fastboot but the computer cannot reach it, try a USB 2.0 cable, another port or another computer.
 
-**Stop if the fastboot screen flashes briefly and the tablet returns to Android.** An `OKAY` response only confirms that the tablet accepted the reboot request. Continue only after all three checks pass in bootloader fastboot. Never flash `installer.img` to any partition from fastbootd.
+**Stop if the fastboot screen flashes briefly and the tablet returns to Android**; what to do is in the [FAQ](FAQ.en.md#fastboot-does-not-open-or-flashes-up-and-returns-to-android). An `OKAY` response only confirms that the tablet accepted the reboot request. Continue only after all three checks pass in bootloader fastboot. Never flash `installer.img` to a partition; if it is already in `boot`, see the [FAQ](FAQ.en.md#i-flashed-installerimg-to-boot-and-the-tablet-keeps-returning-to-the-installer).
 
 ## Installation
 
@@ -149,7 +149,7 @@ If the welcome screen does not offer the stopped operation (it stopped right aft
 
 The environment `fastboot boot installer.img` starts offers the same options.
 
-The "Check for update" button below them looks for a newer version, see [Upgrade](#upgrade). It is not shown while the last installation is unfinished: finish that one first with the first option.
+The "Check for update" button below them looks for a newer version, see [Upgrade](#upgrade). It is not shown while the last installation is unfinished: finish that one first with the first option. If macOS works all the same, do not choose it, and see the [FAQ](FAQ.en.md#an-update-on-the-tablet-fails-or-there-is-no-check-for-update).
 
 ## Upgrade
 
@@ -164,7 +164,7 @@ The files and settings on macOS stay. How to update depends on the version the t
 | From 1.3.0 or later | Click Update once on the macOS desktop; from the boot menu when macOS does not start |
 | The new version changes the macOS version | The same, but it downloads about 13 GiB and needs free space, see [Changing the macOS version](#changing-the-macos-version) |
 
-A tablet whose boot menu has no "Install and update" (installed from a computer and not yet updated on the tablet) also needs the computer once; after that the tablet is enough.
+A tablet whose boot menu has no "Install and update" (installed from a computer and not yet updated on the tablet) also needs the computer once; after that the tablet is enough. If an update stops at "Check the tablet", see the [FAQ](FAQ.en.md#an-update-on-the-tablet-fails-or-there-is-no-check-for-update).
 
 On the macOS desktop:
 
