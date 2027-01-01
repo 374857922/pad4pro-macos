@@ -209,6 +209,27 @@ void testCta4k120()
   }
 }
 
+// A display that reports 4K at 120 Hz with a long blanking only, 1360.8 MHz, gets the picture with CTA-861's.
+void testLongBlanking()
+{
+  Block block{0x70, 0x12, 23, 3, 0, 3, 1, 20, 0x8f, 0x13, 2, 0, 0xff, 0x0e, 0x93, 2, 0x2f, 0, 0x1f, 0, 0x6f, 8, 0x67, 1, 2, 0, 4, 0};
+  checksum(block, 1, 28);
+  for (const bool dsc : {false, true}) {
+    Rig r;
+    r.m.edid = makeEdid(kUhd60Rb, {kCta, block});
+    if (dsc) r.m.dsc = kDsc12;
+    r.port(true, false, 3);
+    CHECK(r.run() == kUp && r.m.scanned.width == 3840 && (r.m.shown.modes[0].refresh + 0x8000) >> 16 == 60 && !r.m.scannedDsc.slices);
+    auto *const end = r.m.shown.modes + r.m.shown.count;
+    auto *const fast = std::find_if(r.m.shown.modes, end, [](const auto &m) { return m.refresh == 120u << 16; });
+    CHECK((fast != end) == dsc);
+    if (!dsc) continue;
+    r.d.mode = fast->timing;
+    r.run();
+    CHECK(r.m.scanned.pixelKhz == 1188000 && r.m.scannedDsc.slices == 4 && r.m.fecReady && r.m.dscOn);
+  }
+}
+
 void testCompressed()
 {
   Rig r;
@@ -945,6 +966,7 @@ int main()
   testWide();
   testUncompressedStays();
   testCta4k120();
+  testLongBlanking();
   testCompressed();
   testSidesAndLanes();
   testModes();
