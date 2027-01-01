@@ -14,6 +14,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 - **When it comes up**: a tap where one can type raises it, a tap elsewhere does not. It now asks the application which field has the cursor, so System Settings, the address bar of Edge, renaming in the Finder and the empty part of an editor raise it too (#1142, #1258). Of 63 taps recorded in eight applications, 1.2.0 judged ten wrongly; all are right now.
 - **With a keyboard connected**: click the keyboard icon in the menu bar, and from then on a tap in a text field raises it, until you type on the real keyboard again. A Bluetooth keyboard nearby no longer affects it (#704).
 - **Auto Keyboard** is a new switch in the panel of the menu bar; with it off, only the icon opens the keyboard.
+- **It turns into a trackpad**: tap the pointer key left of the space bar, and small buttons are easy to hit without a mouse, in portrait and landscape. One finger moves the pointer and its tap is a click; two fingers scroll and their tap is a right click; hold the left button below and move a finger to drag. An idea by @Troyezeng (#825, #1125).
 
 **Trackpad, keyboard cover and pen**
 

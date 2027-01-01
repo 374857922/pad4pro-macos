@@ -218,6 +218,8 @@ If the request does not show up, or you clicked Cancel, take the cover off and a
 
 Tap a text field and the on-screen keyboard rises; it goes when there is nothing to type in any more. When an application puts the cursor in a field by itself, or you take a keyboard away while typing, it stays down until you tap that field. Attach the keyboard cover, or type on an external keyboard, and it goes, and a tap in a text field does not raise it any more; to use it then, click the keyboard icon in the menu bar, and click it again to go back. On the lock screen and at the login window it is always there, at the top of the screen, or comes at a touch of the screen when a keyboard is connected. A click with a mouse does not raise it, and the keyboard icon in the menu bar opens or hides it at any time. To keep it from rising by itself, turn off Auto Keyboard in the ErhaiStatus panel of the menu bar, and use the icon alone. In landscape, hold the hide key at the bottom right to split the keyboard into two halves, and hold it again to join them.
 
+For buttons too small for a finger, tap the pointer key left of the space bar, and the keyboard turns into a trackpad: one finger moves the pointer and its tap is a click; two fingers scroll and their tap is a right click; the two fields below are the left and the right button, and holding the left one while another finger moves drags. The keyboard icon brings the keys back.
+
 Press the power key and the volume key beside it together, briefly, for a picture of the whole screen, as ⇧⌘3 does.
 
 If the keyboard of the lock screen or the login window does not show or does not respond, press the same two keys to get the system's own Accessibility Keyboard instead, and once more to go back.
