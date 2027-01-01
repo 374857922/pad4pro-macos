@@ -37,6 +37,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 
 - **Steadier motion**: above 90 Hz, display syncs handled more than 0.8 ms late went from 4.65% to none, found by @stmtc233 (#1256); the picture no longer begins to move with a long frame, by @scmmm; while a window is dragged or resized, a moving pointer no longer delays the picture by a frame, by @stmtc233.
 - **60 Hz** is a new refresh rate (#968).
+- **Video decoding**: three cases in which an application waited for seconds for a picture are fixed: the decoder gave it back empty, its message arrived while its interrupt was being cleared, or an earlier answer had come too late.
 - **The graphics driver** is TurnipMetal 1.3.0. It reports the capabilities of the families Apple 4 to Apple 6, and more of the system uses the code written for Apple's GPUs. See its [changelog](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
 
 **System performance**
