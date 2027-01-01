@@ -94,6 +94,7 @@ Formats, coverage and measurements for each area are in [Capabilities and figure
 | ✅ | Multi-boot | Coexists with Ubuntu and Android; switches via the bilingual EN/ZH touch UniXNU boot picker, the menu bar or `boot-switch` |
 | ✅ | Apple Account and iCloud | Signing in to an Apple Account, the App Store and core iCloud services (push notifications, Calendar, Find My, iCloud Drive) works; Advanced Data Protection requiring Apple's security chip is not supported |
 | ✅ | Online upgrade | Upgrades to a new version of this project on the macOS desktop: the download, restart and installation are automatic, with a rollback when it does not start; files, accounts and settings are kept |
+| ✅ | Docker and Linux virtual machines | Runs ARM64 Docker containers and Linux virtual machines; see [Virtual machines and Docker](userland/virt/README.en.md) |
 | ❌ | System updates from Apple, FileVault | Not yet supported |
 | ❌ | x86 apps | Only arm64 apps are supported |
 
@@ -104,7 +105,7 @@ Formats, coverage and measurements for each area are in [Capabilities and figure
 | ✅ | Power use and scheduling | About 2% of the battery overnight in standby, about 2 W for the whole tablet when idle with the display on; 30 Hz on a still picture, CPU and GPU frequencies that follow the load, idle hardware powered off |
 | ✅ | Low Power Mode | When turned on in System Settings, the CPU runs at up to about 2.4 GHz and the GPU at up to 607 MHz |
 | 🟡 | Sleep and wake | Deep sleep with the chip's core power domain off; the power key, opening the cover, plugging in a charger and a scheduled time wake it, and Wi‑Fi reconnects after wake; no background updates during sleep |
-| ✅ | Battery and charging | SUPERVOOC up to 80 W, direct charging with USB PD chargers that support PPS, other USB PD and QC chargers at 9 V; voltage and current follow the cell temperature, and charging stops when full; bypass power is available when plugged in for long. A computer's USB port supplies too little power, so the battery still drains |
+| ✅ | Battery and charging | SUPERVOOC up to 80 W, direct charging with USB PD chargers that support PPS, other USB PD and QC chargers at 9 V; voltage and current follow the cell temperature, and charging stops when full; bypass power is available with the original SUPERVOOC charger when plugged in for long. A computer's USB port supplies too little power, so the battery still drains |
 | ✅ | Thermal protection | Reads hardware temperatures and throttles automatically when overheating |
 
 ### Display and graphics
@@ -176,7 +177,7 @@ The computer runs one command, and everything else happens on the tablet's touch
 | :---: | :---: |
 | <a href="docs/images/front-page/installer-layout.en.jpg"><img src="docs/images/front-page/installer-layout.en.jpg" alt="The installer on the tablet: choosing a layout" width="400"></a><br>macOS alone, or alongside Android and Ubuntu | <a href="docs/images/front-page/installer.en.jpg"><img src="docs/images/front-page/installer.en.jpg" alt="The installer on the tablet: dividing the storage" width="400"></a><br>Drag a divider or enter a number to size each system |
 
-See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password if you chose them, and change the password after the first login. Layouts with Ubuntu only reserve its partitions; Ubuntu is installed later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline). "Install and update" in the boot menu upgrades, reinstalls macOS and restores Android; upgrading from 0.16.0 or earlier needs a computer once more, see [Upgrade](docs/INSTALL.en.md#upgrade).
+See the [FAQ](docs/FAQ.en.md#what-are-the-default-account-and-password) for the default account and password if you chose them, and change the password after the first login. Layouts with Ubuntu only reserve its partitions; Ubuntu is installed later with the [OnePlus Pad 2 Pro Ubuntu project](https://github.com/yzddmr6/onepluspad-2pro-mainline). "Install and update" in the boot menu upgrades, reinstalls macOS, gives [more space to macOS](docs/INSTALL.en.md#more-space-for-macos) and restores Android; upgrading from 0.16.0 or earlier needs a computer once more, see [Upgrade](docs/INSTALL.en.md#upgrade).
 
 Multi-boot, upgrades and restoring Android are covered in [Install, upgrade and recovery](docs/INSTALL.en.md); building and installing from a computer in [Building](docs/BUILD.en.md).
 
@@ -203,7 +204,7 @@ Demos and development updates are on Xiaohongshu (RED) as [yzddmr6](https://xhsl
 - [Will it erase my data, and can I go back to Android](docs/FAQ.en.md#will-it-erase-my-data-and-can-i-go-back-to-android) (erases all user data; "Restore Android" in "Install and update" goes back to stock Android)
 - [Why is there no system image to download](docs/FAQ.en.md#why-is-there-no-system-image-to-download) (the tablet downloads Apple's files itself during installation and assembles them on the device; the result contains Apple files and GPL/APSL-linked code and cannot be distributed; the Release provides the installation environment and prebuilt archives without Apple files)
 - [Can I use the App Store and iCloud](docs/FAQ.en.md#can-i-use-the-app-store-and-icloud) (App Store and core iCloud services work; Advanced Data Protection requiring Apple's security chip is unsupported)
-- [How to upgrade](docs/INSTALL.en.md#upgrade) (click "Update…" in the release notes on the macOS desktop, or choose "Check for update" in "Install and update"; user files and settings stay, also when the new version changes macOS; from 0.16.0 or earlier a computer is needed once more)
+- [How to upgrade](docs/INSTALL.en.md#upgrade) (from 1.3.0 on, click "Update…" in the release notes on the macOS desktop; from an earlier version, choose "Check for update" in "Install and update"; user files and settings stay, also when the new version changes macOS; from 0.16.0 or earlier a computer is needed once more)
 - [How do I rescue a broken installation](docs/FAQ.en.md#how-do-i-rescue-a-broken-installation) (stock bootloader stays intact, so fastboot can always start the installer again, with automatic fallback and resume support)
 
 More answers are in the [FAQ](docs/FAQ.en.md). To report a problem, open an [issue](../../issues); to contribute, read [CONTRIBUTING](CONTRIBUTING.en.md); for security issues, see [SECURITY](SECURITY.en.md).

@@ -29,6 +29,8 @@ Yes. In a clean install, choose a layout and tap "Adjust sizes", then drag the d
 
 Later, "More space for macOS" under "Install and update" in the boot menu takes space from Ubuntu or Android and keeps the data of macOS; taking it from Android erases Android's apps and data. See [More space for macOS](INSTALL.en.md#more-space-for-macos). Giving more to Ubuntu or Android takes a clean install.
 
+With partitions of your own on the tablet, updates and "Reinstall macOS" work and leave them alone. A clean install, "More space for macOS" and "Restore Android" change the partition table: back up and delete those partitions first.
+
 ### Can I install without a Linux computer
 
 Yes. Installation happens on the tablet: the computer runs `fastboot boot installer.img` once, with Google's platform-tools on Windows, macOS or Linux, and the tablet downloads, assembles and writes by itself; see [Installation](INSTALL.en.md#installation). The tablet needs Wi‑Fi with internet access.
@@ -75,12 +77,18 @@ Android is in slot B, and the boot menu starts slot A, whose boot partitions are
 
 ### An update on the tablet fails, or there is no "Check for update"
 
-Update once with a computer; all data stays. Download `installer.img` of the latest release, [enter fastboot](INSTALL.en.md#entering-fastboot), run `fastboot boot installer.img` and choose "Update to N" on the welcome screen. Do not choose "Clean install" or "Reinstall macOS": they erase macOS. After that the tablet alone is enough.
+From 1.3.0 on, when an update on the desktop fails, click "Update…" again first: what has been downloaded is kept. If the tablet returns to the desktop at once, update from the boot menu once; see [Updating on the tablet](INSTALL.en.md#updating-on-the-tablet).
 
-Two cases come from the old installer on the tablet, and trying again does not help:
+If that does not help, or the version is older, update once with a computer; all data stays. Download `installer.img` of the latest release, [enter fastboot](INSTALL.en.md#entering-fastboot), run `fastboot boot installer.img` and choose "Update to N" on the welcome screen. Do not choose "Clean install" or "Reinstall macOS": they erase macOS. After that the tablet alone is enough.
+
+These cases come from the old installer on the tablet, and trying again does not help:
 
 - It stops at "Check the tablet" with `Wrong board project ID`: the installer of 1.0.0 and earlier.
 - macOS works, but the welcome screen says "Not finished last time" and has no "Check for update" button: the installer of 1.2.0 and earlier.
+- You made partitions of your own, and it says `Unrecognized partition layout`: the installer of 1.2.0 and earlier.
+- The installer's screen stays dark: the installer of 1.2.0 and earlier.
+
+**The menu bar panel shows the version as "Previous"**: the new version failed to start twice in a row, and the tablet went back to the previous one by itself. Your data is not affected; update again. This fallback exists from 1.3.0 on.
 
 **The update finished, but the version is the same**: an update from 1.2.0 or earlier in the boot menu takes "Install and update" twice. The first time replaces only the installer; the second time choose "Update to N". See [Updating on the tablet](INSTALL.en.md#updating-on-the-tablet).
 
@@ -92,7 +100,9 @@ For an installation the tablet downloads about 110 MiB from GitHub and about 13 
 - use a network that reaches GitHub, for example a hotspot shared by a computer or phone that runs a proxy;
 - run a proxy app on a computer or phone with LAN connections allowed, and enter its address and port, for example `192.168.1.10:7890`, under "HTTP proxy (optional)" on the installer's Wi‑Fi screen; every download goes through it. Only HTTP proxies are supported; the HTTP or mixed port of most proxy apps works.
 
-This can also be changed during the download: "Change network or source" on the progress screen, and what has been downloaded is kept. When a check for updates fails, "Change network or proxy" is under the message. When the Wi‑Fi screen says that the network has no DNS server, enter an HTTP proxy by its IP address, which resolves the names.
+For an update on the macOS desktop, the mirrors are the option "Allow third-party mirrors of GitHub" in the confirmation, and the download also uses the HTTPS proxy of System Settings. The checksums always come from GitHub, so when GitHub cannot be reached at all, another network or a proxy is still needed.
+
+In the installer this can also be changed during the download: "Change network or source" on the progress screen, and what has been downloaded is kept. When a check for updates fails, "Change network or proxy" is under the message. When the Wi‑Fi screen says that the network has no DNS server, enter an HTTP proxy by its IP address, which resolves the names.
 
 ### The tablet stops in fastboot, or starts Android without the boot menu
 
@@ -211,9 +221,6 @@ A model has to fit in the memory the GPU may use, about 8.2 GiB on a tablet with
 
 Yes, to an SMB share on the local network (a Mac or a NAS) or a disk on the USB-C port. Back up and restore something unimportant once before relying on it.
 
-For buttons too small for a finger, tap the pointer key left of the space bar, and the keyboard turns into a trackpad: one finger moves the pointer and its tap is a click; two fingers scroll and their tap is a right click; the two fields below are the left and the right button, and holding the left one while another finger moves drags. The keyboard icon brings the keys back.
-
-Press the power key and the volume key beside it together, briefly, for a picture of the whole screen, as ⇧⌘3 does.
 As on a Mac with Apple silicon, Time Machine does not restore the system itself: reinstall the system with this project's installer, then bring accounts, apps and files back from the backup with Migration Assistant. “Update” keeps the user data of macOS; “Reinstall macOS” and a clean install erase it, so back up first.
 
 ### Every start asks for a restart after Migration Assistant or a Time Machine restore
@@ -239,6 +246,7 @@ Tap with a finger where you can type and the on-screen keyboard rises; it goes w
 - **To keep it from rising by itself**, turn off Auto Keyboard in the ErhaiStatus panel of the menu bar and use the icon alone.
 - **On the lock screen and at the login window** it is always there, at the top of the screen, or comes at a touch of the screen when a keyboard is connected. If it does not show or does not respond, briefly press the power key and the volume key beside it together to get the system's own Accessibility Keyboard instead, and once more to go back.
 - **In two halves**: in landscape, hold the hide key at the bottom right, and hold it again to join them.
+- **As a trackpad**: for buttons too small for a finger, tap the pointer key left of the space bar, and the keyboard turns into a trackpad: one finger moves the pointer and its tap is a click; two fingers scroll and their tap is a right click; the two fields below are the left and the right button, and holding the left one while another finger moves drags. The keyboard icon brings the keys back.
 
 ### What if the stylus does not write
 
@@ -272,24 +280,19 @@ On the desktop, briefly press the power key and the volume key beside it togethe
 
 ### Why is charging slower than the charger allows, and can the charger power the tablet directly
 
-When you open an issue, include the version, the installation layout (`--layout`), the steps to reproduce and the relevant logs.
-
-From 1.3.0 on, click the status icon in the menu bar within an hour of the problem and choose Collect Problem Report in the More menu. In up to two minutes a text file opens: read it, then attach it. It holds the version, how the last session ended, the record of the last charge, what the drivers logged in the last hour, and the last day's crashes of WindowServer, the graphics driver and the project's programs. The user's and the computer's name, the serial number and hardware addresses are struck out, no other program's log is in it, and nothing is sent by itself.
-
-For a problem outside of that, or when the desktop cannot be reached, collect what you need separately:
 The power depends on the charger, the battery level and the battery's temperature: it is lower when the battery is fuller, too cold or too warm. To see the maximum, plug in below 30% with a cool tablet.
 
 - **The original SUPERVOOC charger** gives up to 80 W, **USB PD with PPS** up to 10.5 V and 5 A.
 - **USB PD without PPS** uses only its 9 V profile, up to 3 A, also when the charger is marked 65 W or 100 W: the tablet's charging circuit cannot take the fixed profiles of 12 V and above. Docks often pass on only fixed profiles.
 - **A computer's USB port** gives too little; the battery still drains while connected.
 
-The charger can power the tablet directly: in System Settings > Battery, set the charge limit below 100% and connect the original SUPERVOOC charger. Once the level reaches the limit, the charger carries the tablet and the battery neither charges nor discharges. Run `ioreg -rc ErhaiPower -w0 | grep -o '"BypassMode"=[A-Za-z]*'` in Terminal: `Yes` means that it does so now. It says `No` for a while when the level is 1% above the limit or the battery is warm.
+The charger can power the tablet directly: connect the original SUPERVOOC charger and turn on Bypass Power in the menu bar panel. The battery stays at its current level, neither charging nor discharging, and the switch goes off when the charger is unplugged. To stop at a fixed level instead, set the charge limit below 100% in System Settings > Battery: once the level reaches the limit, the charger carries the tablet in the same way. Run `ioreg -rc ErhaiPower -w0 | grep -o '"BypassMode"=[A-Za-z]*'` in Terminal: `Yes` means that it does so now. It says `No` for a while when the level is 1% above the held level or the limit, or the battery is warm.
 
 If charging still looks wrong, collect the log under "Charging is slow or does not start" in [How to collect logs](#how-to-collect-logs).
 
 ### Is 100 °C normal for the CPU
 
-Yes. The menu bar shows the hottest spot inside the chip, which is much warmer than the case under full load. The CPU slows down from 118 °C and the GPU from 105 °C, and the tablet shuts down at 125 °C, as under Linux on the same tablet. A peak of a few seconds when the screen turns on or an app opens is normal too.
+Yes. The menu bar shows the hottest spot inside the chip, which is much warmer than the case under full load. The CPU slows down from 118 °C and the GPU from 105 °C, and the tablet shuts down at 125 °C, as under Linux on the same tablet. A peak of a few seconds when the screen turns on or an app opens is normal too. The temperature card of the menu bar panel shows the CPU, the GPU, the body and the battery separately.
 
 If it stays high while you do nothing, open Activity Monitor and sort by CPU to see which program it is. Syncing a cloud drive or indexing a newly connected disk does this, and stops when it is done.
 
@@ -299,7 +302,7 @@ For a cooler tablet, turn on Low Power Mode in System Settings > Battery: under 
 
 For a black display, change the cable first: many charging cables carry no video, so use the one that came with the display or one marked for video. If a direct USB-C connection still shows nothing, connect through the HDMI or DisplayPort of a dock.
 
-- The maximum is 5K at 60 Hz, 4K at 120 Hz and 1440p at 144 Hz; there is no 4K at 240 Hz. 4K at 120 Hz needs a display with Display Stream Compression (DSC), which some displays have to be told to use in their own menu.
+- The maximum is 5K at 60 Hz, 4K at 120 Hz and 1440p at 144 Hz; there is no 4K at 240 Hz. 4K at 120 Hz needs a display with Display Stream Compression (DSC), which some displays have to be told to use in their own menu. It starts at 60 Hz when first connected; choose 120 Hz in System Settings > Displays.
 - When a dock carries USB 3 data at the same time, the picture has half the bandwidth, and the refresh rate at 4K can be lower.
 - Only one display can be connected at a time.
 
@@ -323,6 +326,7 @@ Known limitations:
 - The system does not update data in the background during sleep (Power Nap on a Mac): the tablet wakes only when you press the power key, open the keyboard cover, press one of its keys or plug in a charger, or at a time scheduled by an app or `pmset`. A double tap does not turn the screen on.
 - The tablet has a single USB-C port: a display, peripherals and charging at once take a powered dock.
 - When you connect from the tablet to another Mac with Screen Sharing, choose Standard: High Performance uses 4:4:4 video, this chip decodes 4:2:0 only, and the picture stays black.
+- MetalFX frame interpolation is not usable yet, so leave it off in games; MetalFX upscaling works.
 - Apps cannot create `SecureEnclave` keys that ask for the password or biometrics at every use; creating one fails with an error. Keys without such a condition can be created and are protected by software, see [security](../SECURITY.en.md).
 
 ### Which settings differ from native macOS
@@ -351,9 +355,11 @@ Keep each issue to one problem and give four things:
 - the model, its memory and storage, which systems are installed, and the charger, dock or peripherals connected at the time;
 - the version of the project, see [How to check the version](#how-to-check-the-version);
 - what brings the problem about, whether it happens every time or now and then, and since which version;
-- the logs below that go with the problem.
+- the problem report, and the logs below that go with the problem.
 
-How to get them:
+**Problem report**: from 1.3.0 on, click the status icon in the menu bar within an hour of the problem and choose Collect Problem Report in the More menu. In up to two minutes a text file opens, which stays on the desktop: read it, then attach it. It holds the version, how the last session ended, the record of the last charge, what the drivers logged in the last hour, and the last day's crashes of WindowServer, the graphics driver and the project's programs. The user's and the computer's name, the serial number and hardware addresses are struck out, no other program's log is in it, and nothing is sent by itself.
+
+For a problem outside of that, or when the desktop cannot be reached, collect what you need separately:
 
 - **System log**: soon after the problem, run `log show --last 10m --style compact > ~/Desktop/system-log.txt` and attach the file.
 - **App crashes**: crash reports are in `/Library/Logs/DiagnosticReports` and `~/Library/Logs/DiagnosticReports`.

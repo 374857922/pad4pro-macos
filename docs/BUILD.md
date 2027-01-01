@@ -168,7 +168,7 @@ Preview the installation (read-only), then add --erase-android to install:
 - `--android-gib`：Android `userdata` 的大小，至少 16，默认 16；
 - `--linux-gib`：Linux 两个分区的总大小，大于 60，其中 `linux_rootfs` 固定 60，全新安装建议至少 68；升级已装的系统时传平板上两个 Linux 分区的实际总大小（例如旧版本的 64 + 1 GiB 传 65）；默认把 `userdata` 之后的空间在 Linux 和 macOS 之间对半分（相差不超过 8 MiB）。
 
-安装器从平板读取实际容量，不接受 `--disk-gib` 和 `--disk-sectors`；用了 `--android-gib`、`--linux-gib` 的，安装时要传同样的值。各布局的分区大小见[构建安装包](#构建安装包)。
+安装器从平板读取实际容量，不接受 `--disk-gib` 和 `--disk-sectors`；用了 `--android-gib`、`--linux-gib` 的，安装时要传同样的值。各布局的分区大小见[构建安装包](#构建安装包)。装好以后要扩大 macOS，用平板上的安装器，macOS 的数据保留，见[给 macOS 更多空间](INSTALL.md#给-macos-更多空间)；扩大以后再构建安装包，`--android-gib`、`--linux-gib` 传现在的大小。
 
 `macos` 分区里放的是系统盘的“存储”：一个头块、一张每页一位的位图，再是各页（格式见[架构](ARCHITECTURE.md#系统盘)）。设系统盘 `N = ceil(系统盘字节数 / 4096)` 页，`macos` 分区至少要 `4096 × (1 + ceil(N / 32768) + N)` 字节；构建按分区大小取能放下的最大系统盘，向下取整到 MiB。512 GB 时，`macos` 和 `android-macos` 的系统盘是 453578 MiB，`linux-macos` 和 `android-linux-macos` 是 226273 MiB。不连平板也可以查：
 
@@ -247,7 +247,7 @@ recipe 和构建输出里有密码等账户数据，留在自己的电脑上。
 | `erhai-prebuilt-userland.tar.zst` | 图形驱动、命令行工具、Wi‑Fi 服务、自动旋转和虚拟机工具等用户态组件（不含原厂固件） |
 | `erhai-prebuilt-kernel.tar.zst` | 自编的 XNU 内核和本项目各驱动未链接的目标文件 |
 | `erhai-prebuilt-host-tools.tar.zst` | 静态链接的 APFS 工具和 APFS 内核模块，供组装系统盘的辅助虚拟机使用 |
-| `prebuilt-manifest.json` | 版本、构建容器和每个组件的版本标识 |
+| `prebuilt-manifest.json` | 版本、构建容器和每个组件的版本标识，以及桌面升级要用的 macOS 版本和内核集合的下载位置 |
 | `installer.img` | 安装环境，单独的附件：平板上安装时用 `fastboot boot` 启动它，电脑路线也用它启动平板。它内嵌上面四个归档和清单的 SHA-256 清单 |
 | `PREBUILT-SHA256SUMS` | 上面六个文件的 SHA-256 |
 
@@ -416,6 +416,8 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-macos 
 
 ## 从电脑升级
 
+用发布版安装的平板不需要这一节：从 1.3.0 起可以直接在 macOS 桌面上升级，见[在平板上更新](INSTALL.md#在平板上更新)。这里讲用自己构建的安装包升级。
+
 每次升级都先做这三步：
 
 1. 保留旧的安装包。在同一个输出目录里构建会替换同名的 `bundle-<布局>`，而回退和续跑都要用旧的：
@@ -501,7 +503,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 
 条件：
 
-- 平板已装 macOS，并且按安装包算出的各分区和平板上的完全一致。当初用过 `--android-gib` 或 `--linux-gib` 的，构建和安装都传同样的值；
+- 平板已装 macOS，并且按安装包算出的各分区和平板上的完全一致。当初用过 `--android-gib` 或 `--linux-gib` 的，构建和安装都传同样的值；后来给 macOS 扩过空间的，传现在的大小；
 - `--layout` 里有没有 Android 要和已装的一致，这条命令不增删系统；
 - 加 `--android-backup`，见[先预览](#先预览)；
 - `--work` 用一个新目录。
@@ -696,7 +698,7 @@ python3 tools/install restore-android --serial SERIAL \
 | `the installed system disk has no System and Preboot volume in slots …: install anew`、`the installed system disk has … pages …: install anew` | 已装系统盘的布局与这一版能更换的不同 | [只重装 macOS](#只重装-macos)或全新安装 |
 | `The installed system is not this bundle's and an update bundle carries none` | 新版本带来另一个系统，而 `update-<布局>` 不含系统盘 | 改用安装包 `bundle-<布局>` |
 | `not enough free space in the container` | Data 卷剩下的空闲空间不够放新系统 | 在 macOS 里腾出空间，或只重装 macOS |
-| `macos partition size differs from bundle` | 安装包的容量参数与已装的不同 | 用安装时的 `--disk-gib`、`--android-gib`、`--linux-gib` 重新构建 |
+| `macos partition size differs from bundle` | 安装包的容量参数与已装的不同 | 用安装时的 `--disk-gib`、`--android-gib`、`--linux-gib` 重新构建；给 macOS 扩过空间的，后两个传现在的大小 |
 | `Linux presence differs from bundle layout` | 布局与已装的不同 | 用已装的布局重新构建 |
 | `Missing typed macOS partitions` | 平板上没有可识别的本项目安装 | 全新安装 |
 | `boot_a does not carry the unified Stage 0 boot image; reinstall with a full bundle` | 已装的是很早的版本 | 全新安装 |

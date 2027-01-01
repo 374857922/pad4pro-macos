@@ -168,7 +168,7 @@ The system disk's size follows from the layout and the target tablet's partition
 - `--android-gib`: the size of Android's `userdata`, at least 16, default 16;
 - `--linux-gib`: the total size of the two Linux partitions, more than 60, of which `linux_rootfs` takes a fixed 60; at least 68 is recommended for a fresh installation. To upgrade an installed system, pass the actual total of the tablet's two Linux partitions (65 for the 64 + 1 GiB of older versions); by default the space after `userdata` is split evenly between Linux and macOS (within 8 MiB).
 
-The installer reads the actual capacity from the tablet and accepts neither `--disk-gib` nor `--disk-sectors`; `--android-gib` and `--linux-gib`, when used, must be passed to it with the same values. The partition sizes of each layout are listed in [Building the bundle](#building-the-bundle).
+The installer reads the actual capacity from the tablet and accepts neither `--disk-gib` nor `--disk-sectors`; `--android-gib` and `--linux-gib`, when used, must be passed to it with the same values. The partition sizes of each layout are listed in [Building the bundle](#building-the-bundle). To enlarge macOS after the installation, use the installer on the tablet, which keeps the data of macOS; see [More space for macOS](INSTALL.en.md#more-space-for-macos). For a bundle built after that, pass the present sizes as `--android-gib` and `--linux-gib`.
 
 The `macos` partition holds the system disk's store: a header block, a bitmap with one bit per page, then the pages (format in [Architecture](ARCHITECTURE.en.md#system-disk)). For a system disk of `N = ceil(disk bytes / 4096)` pages, the `macos` partition needs at least `4096 × (1 + ceil(N / 32768) + N)` bytes; the build takes the largest system disk the partition holds, rounded down to a whole MiB. On 512 GB the system disk is 453578 MiB for `macos` and `android-macos`, and 226273 MiB for `linux-macos` and `android-linux-macos`. To query it without the tablet:
 
@@ -247,7 +247,7 @@ The prebuilt archives are seven files, all attached to the Release:
 | `erhai-prebuilt-userland.tar.zst` | The graphics driver, command-line tools, Wi‑Fi services, automatic rotation, the virtual machine tool and other userland components (no stock firmware) |
 | `erhai-prebuilt-kernel.tar.zst` | The self-built XNU kernel and the unlinked object files of this project's drivers |
 | `erhai-prebuilt-host-tools.tar.zst` | Statically linked APFS tools and the APFS kernel module for the helper virtual machine that assembles the system disk |
-| `prebuilt-manifest.json` | The version, the build container and each component's version identifier |
+| `prebuilt-manifest.json` | The version, the build container and each component's version identifier, and for the upgrade on the desktop the macOS version and where to download the kernel collection |
 | `installer.img` | The installation environment, an asset of its own: installing on the tablet starts it with `fastboot boot`, and the computer route starts the tablet with it too. It embeds the SHA-256 list of the four archives and the manifest above |
 | `PREBUILT-SHA256SUMS` | The SHA-256 of the six files above |
 
@@ -416,6 +416,8 @@ None of this writes `boot_a`.
 
 ## Upgrading from a computer
 
+A tablet installed from a release does not need this chapter: from 1.3.0 on it upgrades on the macOS desktop, see [Updating on the tablet](INSTALL.en.md#updating-on-the-tablet). This chapter is about upgrading with a bundle of your own.
+
 Every upgrade starts with these three steps:
 
 1. Keep the old bundle. A build in the same output directory replaces the `bundle-<layout>` of the same name, while going back and resuming need the old one:
@@ -501,7 +503,7 @@ python3 tools/install --serial SERIAL --bundle ~/erhai-macos/build/bundle-androi
 
 Conditions:
 
-- macOS is installed, and every partition the bundle implies matches the tablet exactly. If the installation used `--android-gib` or `--linux-gib`, pass the same values to both the build and the installer;
+- macOS is installed, and every partition the bundle implies matches the tablet exactly. If the installation used `--android-gib` or `--linux-gib`, pass the same values to both the build and the installer; where macOS was given more space since, pass the present sizes;
 - `--layout` has Android exactly when the installed layout has it; this command does not add or remove systems;
 - add `--android-backup`; see [Preview first](#preview-first);
 - `--work` is a new directory.
@@ -696,7 +698,7 @@ When the installer fails after starting the RAM installer environment (a preview
 | `the installed system disk has no System and Preboot volume in slots …: install anew`, `the installed system disk has … pages …: install anew` | The installed system disk is laid out otherwise than this version replaces | [Reinstall macOS only](#reinstalling-macos-only) or install afresh |
 | `The installed system is not this bundle's and an update bundle carries none` | The new version brings another system, and `update-<layout>` has no system disk | Use the installation bundle `bundle-<layout>` |
 | `not enough free space in the container` | The Data volume leaves less free space than the new system takes | Free space in macOS, or reinstall macOS only |
-| `macos partition size differs from bundle` | The bundle's size options differ from the installation's | Build again with the `--disk-gib`, `--android-gib` and `--linux-gib` of the installation |
+| `macos partition size differs from bundle` | The bundle's size options differ from the installation's | Build again with the `--disk-gib`, `--android-gib` and `--linux-gib` of the installation; where macOS was given more space since, pass the present sizes for the last two |
 | `Linux presence differs from bundle layout` | The layout differs from the installed one | Build again with the installed layout |
 | `Missing typed macOS partitions` | No recognisable installation of this project on the tablet | Install afresh |
 | `boot_a does not carry the unified Stage 0 boot image; reinstall with a full bundle` | A very early version is installed | Install afresh |

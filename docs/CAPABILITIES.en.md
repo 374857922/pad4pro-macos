@@ -67,6 +67,7 @@ About 99% of the time asleep is spent in deep sleep.
 | Storage, sequential read | About 4.35 GB/s (queue depth 8), 99% of Linux on the same tablet |
 | Storage, sequential write | About 2.55 GB/s |
 | Storage, 4 KiB random read | About 107,000 a second (queue depth 32) |
+| Docker and Linux virtual machines | ARM64 only, with up to 8 cores; computing on eight cores reaches 99.7% of running directly; see [Virtual machines and Docker](../userland/virt/README.en.md) |
 
 ## Graphics and compute
 
@@ -80,6 +81,7 @@ The GPU driver is [TurnipMetal](https://github.com/yzddmr6/TurnipMetal); its [ar
 | Pixels | Tile shaders, imageblocks, raster order groups, programmable blending, 2, 4 and 8 samples |
 | Resources | Sparse heaps, buffers and textures, argument buffers, indirect command buffers; textures up to 16,384 × 16,384 |
 | Shaders | Function tables, binary functions, dynamic libraries |
+| MetalFX | Spatial and temporal upscaling; frame interpolation is not available yet |
 | Other graphics interfaces | OpenGL and OpenCL; WebGL 2 and WebGPU in Safari |
 | Compute frameworks | Core ML, MPSGraph, Metal Performance Shaders; PyTorch, MLX, llama.cpp |
 | Memory for the GPU | 11.25 GiB in total and 8.25 GiB for one app on 16 GB models |
@@ -143,9 +145,10 @@ Video is 4:2:0 and progressive in both directions. The chip has no VP9 or AV1 en
 | Item | Specification or figure |
 | --- | --- |
 | Touchscreen | Up to 8 fingers; scrolling, zooming and gestures |
+| On-screen keyboard | Rises when a finger taps a text field; can switch to a trackpad with pointer movement, two-finger scrolling, left and right buttons and dragging, in portrait and landscape |
 | Stylus | 16,384 steps of pressure, tilt up to 60°, hover, eraser and side button |
-| Keyboard cover | Attached or over Bluetooth; Mac layout, media keys, Caps Lock light; battery level while attached |
-| Trackpad | Up to 5 fingers; gestures with two, three and four fingers, inertial scrolling and zoom |
+| Keyboard cover | Attached or over Bluetooth; Mac layout, media keys, Caps Lock light; battery level while attached; with the cover folded behind the tablet, the picture rotates with the tablet |
+| Trackpad | Up to 5 fingers; gestures with two, three and four fingers, inertial scrolling and zoom; pinching with the thumb and three fingers opens Apps, and spreading them shows the desktop |
 
 ## Connections
 
@@ -168,7 +171,7 @@ Video is 4:2:0 and progressive in both directions. The chip has no VP9 or AV1 en
 | QC | 9 V |
 
 - **Charge limit**: 55%–100%. At the limit an original charger powers the tablet directly and the battery rests.
-- **Bypass Power**: with a charger connected, one click in the panel of the menu bar leaves the battery at its level and the charger powers the tablet. Unplugging turns it off, and the charge limit stays as it was set.
+- **Bypass Power**: with the original SUPERVOOC charger connected, one click in the panel of the menu bar leaves the battery at its level and the charger powers the tablet. Unplugging turns it off, and the charge limit stays as it was set.
 - **Battery protection**: voltage and current follow the cell's temperature in seven steps, with no charging when it is too cold or too hot, and the final voltage falls with the number of cycles.
 - **What wakes the tablet**: the power key, opening the keyboard cover, pressing a key on it, plugging in a charger, and a scheduled time.
-- **Asleep**: Wi‑Fi is off and reconnects by itself afterwards; Bluetooth pairings and connections are kept.
+- **Asleep**: Wi‑Fi is off and reconnects by itself about 2.7 seconds after the tablet wakes; Bluetooth pairings and connections are kept.

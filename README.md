@@ -94,6 +94,7 @@
 | ✅ | 多系统 | 可与 Ubuntu、Android 共存；通过 UniXNU 中英双语触控图形启动菜单、状态栏或 `boot-switch` 切换 |
 | ✅ | Apple 账户与 iCloud | 可登录 Apple 账户、App Store 与基础 iCloud 服务（推送、日历、查找、iCloud 云盘等）；暂不支持依赖 Apple 安全芯片的高级数据保护 |
 | ✅ | 在线升级 | 在 macOS 桌面上升级到本项目的新版本，自动下载、重启和安装，启动失败时自动回退；文件、账户与设置保留 |
+| ✅ | Docker 与 Linux 虚拟机 | 支持 ARM64 的 Docker 容器与 Linux 虚拟机，用法见[虚拟机和 Docker](userland/virt/README.md) |
 | ❌ | Apple 推送的系统更新、FileVault | 暂不支持 |
 | ❌ | x86 应用 | 仅支持 arm64 应用 |
 
@@ -104,7 +105,7 @@
 | ✅ | 功耗与调度 | 待机一晚耗电约 2%，亮屏空闲时整机约 2 W；静止画面降到 30 Hz，CPU 与 GPU 按负载调频，空闲的硬件断电 |
 | ✅ | 低电量模式 | 在系统设置里打开后，CPU 最高约 2.4 GHz，GPU 最高 607 MHz |
 | 🟡 | 睡眠与唤醒 | 深度睡眠，芯片核心电源域断电；电源键、打开键盘盖、插上充电器和预约的时间都能唤醒，唤醒后 Wi‑Fi 自动重连；睡眠时不在后台更新数据 |
-| ✅ | 电池与充电 | SUPERVOOC 最高 80 W，支持 PPS 的 USB PD 充电器同样直充，其他 USB PD 与 QC 充电器以 9 V 充电；电压与电流随电芯温度调整，充满自动停止；长期插电时可切换为直供电。电脑 USB 口供电不足，连接时电量仍会下降 |
+| ✅ | 电池与充电 | SUPERVOOC 最高 80 W，支持 PPS 的 USB PD 充电器同样直充，其他 USB PD 与 QC 充电器以 9 V 充电；电压与电流随电芯温度调整，充满自动停止；接原装 SUPERVOOC 充电器长期插电时，可切换为直供电。电脑 USB 口供电不足，连接时电量仍会下降 |
 | ✅ | 温度保护 | 读取硬件温度，过热时自动降频 |
 
 ### 显示与图形
@@ -176,7 +177,7 @@
 | :---: | :---: |
 | <a href="docs/images/front-page/installer-layout.jpg"><img src="docs/images/front-page/installer-layout.jpg" alt="平板上的安装器：选择布局" width="400"></a><br>只装 macOS，或与 Android、Ubuntu 共存 | <a href="docs/images/front-page/installer.jpg"><img src="docs/images/front-page/installer.jpg" alt="平板上的安装器：分配空间" width="400"></a><br>拖动分隔条或输入数字，调整各系统的大小 |
 
-选用默认账户的，账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。含 Ubuntu 的布局只预留分区，Ubuntu 之后用[一加平板 2 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/onepluspad-2pro-mainline)安装。启动菜单中的“安装与更新”用于升级、重装 macOS 与恢复 Android；从 0.16.0 或更早的版本升级还要用一次电脑，见[升级](docs/INSTALL.md#升级)。
+选用默认账户的，账户和密码见 [FAQ](docs/FAQ.md#默认账户和密码是什么)，首次登录后请及时修改。含 Ubuntu 的布局只预留分区，Ubuntu 之后用[一加平板 2 Pro 的 Ubuntu 项目](https://github.com/yzddmr6/onepluspad-2pro-mainline)安装。启动菜单中的“安装与更新”用于升级、重装 macOS、[给 macOS 更多空间](docs/INSTALL.md#给-macos-更多空间)与恢复 Android；从 0.16.0 或更早的版本升级还要用一次电脑，见[升级](docs/INSTALL.md#升级)。
 
 多系统、升级与恢复 Android，见[安装、升级与恢复](docs/INSTALL.md)；在电脑上构建与安装，见[构建](docs/BUILD.md)。
 
@@ -201,7 +202,7 @@
 - [会清空数据吗，能装回 Android 吗](docs/FAQ.md#会清空数据吗能装回-android-吗)（会清空全部用户数据，可在“安装与更新”中选择“恢复 Android”）
 - [为什么不提供系统镜像下载](docs/FAQ.md#为什么不提供系统镜像下载)（Apple 的文件由平板在安装时自行下载并本机组装；组装结果含 Apple 文件与 GPL/APSL 链接限制，不可分发；Release 提供不含 Apple 文件的安装环境与预构建包）
 - [能用 App Store 和 iCloud 吗](docs/FAQ.md#能用-app-store-和-icloud-吗)（App Store 与基础 iCloud 服务均已支持；不支持依赖安全芯片的高级数据保护）
-- [如何升级到新版本](docs/INSTALL.md#升级)（在 macOS 桌面的更新日志里点“更新”，或在“安装与更新”中选择“检查新版本”，保留用户文件与设置，新版本更换 macOS 版本时也一样；从 0.16.0 或更早的版本升级还要用一次电脑）
+- [如何升级到新版本](docs/INSTALL.md#升级)（1.3.0 起在 macOS 桌面的更新日志里点“更新…”，从更早的版本升级时在“安装与更新”中选择“检查新版本”，保留用户文件与设置，新版本更换 macOS 版本时也一样；从 0.16.0 或更早的版本升级还要用一次电脑）
 - [装坏了怎么救](docs/FAQ.md#装坏了怎么救)（原厂引导程序不变，随时可进 fastboot 重新启动安装环境，并有自动回退与续跑恢复）
 
 完整问答见 [FAQ](docs/FAQ.md)。遇到问题请提交 [Issue](../../issues)；参与开发请阅读 [CONTRIBUTING](CONTRIBUTING.md)；安全问题请见 [SECURITY](SECURITY.md)。
