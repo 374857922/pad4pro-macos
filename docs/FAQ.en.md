@@ -248,7 +248,11 @@ The project version has a single source, `VERSION` at the source root; the commi
 
 ## How to collect logs
 
-When you open an issue, include the version, the installation layout (`--layout`), the steps to reproduce and the relevant logs:
+When you open an issue, include the version, the installation layout (`--layout`), the steps to reproduce and the relevant logs.
+
+From 1.3.0 on, click the status icon in the menu bar within an hour of the problem and choose Collect Problem Report in the More menu. In up to two minutes a text file opens: read it, then attach it. It holds the version, how the last session ended, the record of the last charge, what the drivers logged in the last hour, and the last day's crashes of WindowServer, the graphics driver and the project's programs. The user's and the computer's name, the serial number and hardware addresses are struck out, no other program's log is in it, and nothing is sent by itself.
+
+For a problem outside of that, or when the desktop cannot be reached, collect what you need separately:
 
 - **Version**: run `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version` in Terminal and copy the output, or attach the contents of `/Library/Application Support/onepluspad-2pro-macos/VERSION`.
 - **System log**: soon after the problem, run `log show --last 10m --style compact > ~/Desktop/system-log.txt` and attach the file.

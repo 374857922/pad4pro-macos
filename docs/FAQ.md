@@ -248,7 +248,11 @@ hidutil property --matching "${cover:?}" --set '{"UserKeyMapping":[]}'
 
 ## 怎么取日志
 
-提 Issue 时请附上版本、安装形态（`--layout`）、复现步骤和相关的日志：
+提 Issue 时请附上版本、安装形态（`--layout`）、复现步骤和相关的日志。
+
+1.3.0 起，问题出现后一小时内点状态栏图标，在“更多”菜单里选“收集问题报告”，最长两分钟后会打开一个文本文件，看过再附上。它包括版本、上一次是怎么结束的、最近一次充电的记录、驱动最近一小时的日志，以及窗口服务器、图形驱动和本项目的程序最近一天的崩溃记录；用户名、电脑名、序列号和硬件地址已经涂掉，不包含其他程序的日志，也不会自动发送。
+
+问题不在这些范围里，或者进不了桌面时，按下面的方法单独取：
 
 - **版本**：在终端运行 `ioreg -p IODeviceTree -n chosen -r -l | grep system-firmware-version`，复制输出；或者附上 `/Library/Application Support/onepluspad-2pro-macos/VERSION` 的内容。
 - **系统日志**：问题出现后尽快运行 `log show --last 10m --style compact > ~/Desktop/system-log.txt`，附上这个文件。

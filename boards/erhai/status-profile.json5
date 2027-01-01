@@ -103,5 +103,17 @@
         } },
     ],
   },
+  // What Collect Problem Report takes: messages of our own drivers, and crashes of our programs and of others in our graphics driver.
+  report: {
+    drivers: ["ARMPlatformStandIn", "Erhai", "Native", "Sm8750", "SoftwareAES"],
+    programs: ["Erhai", "Sm8750", "TurnipMetal", "WindowServer", "adreno-firmware", "erhai-", "libAdrenoCompiler", "sm8750-"],
+    // How the session before ended, its panic, and whether the boot guard counts this start as good.
+    sysctls: ["machdep.sm8750_last_reset", "machdep.sm8750_last_panic", "machdep.erhai_boot_guard"],
+    properties: {
+      ErhaiPower: ["TelemetryValid", "LastCharge", "ChargeModel", "ChargeHold", "OTGLog"],
+      Sm8750Thermal: ["thermal-state", "hottest-cpu-deci-c", "gpu-temp-deci-c", "skin-mC", "cpu-speed-limit", "cpu0-ceiling-khz",
+                      "cpu1-ceiling-khz", "gpu-ceiling-khz", "low-power-mode"],
+    },
+  },
   default_prefs: {},
 }
