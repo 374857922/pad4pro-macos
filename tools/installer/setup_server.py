@@ -20,7 +20,7 @@ import traceback
 import urllib.request
 
 import tablet
-from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, LEAST_GIB, need, plan, shares
+from layout import GIB, LAYOUT_SYSTEMS, LAYOUTS, LEAST_GIB, give_to_macos, need, plan, shares
 import seed_settings  # in image/, which main puts on the path
 
 RELEASE = Path('/opt/erhai/release.json')
@@ -36,6 +36,7 @@ STEPS = {
     'new-macos': ('check', 'download', 'assemble', 'boot'),   # an update whose macOS is not the installed one
     'update-installer': ('check', 'download', 'boot'),
     'restore-android': ('check', 'boot', 'partition'),
+    'resize': ('check', 'partition'),
 }
 # Nominal sizes and rates until the steps report their own: the progress bar weighs each step by its bytes.
 NOMINAL_BYTES = dict(check=64 << 20, partition=1 << 30, download=13 * GIB, assemble=24 * GIB, boot=256 << 20)
@@ -461,9 +462,15 @@ class Server(tablet.Events):
 
     def layouts(self):
         """The layouts to choose from; each part is a system, its GiB and the least it can be given, None where the
-        partitions stay as they are."""
-        probe = self.probe
-        if self.mode == 'reinstall-macos':
+        partitions stay as they are. Without regions to choose, only the sizes are asked."""
+        probe, regions = self.probe, list(tablet.REGIONS)
+        if self.mode == 'resize':
+            name, regions = probe.installed_layout(), []
+            system, gib, least = probe.can_give(name)
+            macos = shares(probe.table, name)['macos']
+            given = gib - self.sizes.get(system, gib)
+            options = [dict(id=name, parts=[[system, gib - given, least], ['macos', macos + given, macos]])]
+        elif self.mode == 'reinstall-macos':
             name = probe.installed_layout()
             options = [dict(id=name, parts=[[system, gib, None] for system, gib in shares(probe.table, name).items()])]
         else:
@@ -473,7 +480,7 @@ class Server(tablet.Events):
         names = [option['id'] for option in options]
         selected = next(name for name in (self.layout, self.stopped.get('layout'), names[0]) if name in names)
         return dict(screen='layouts', disk_gb=probe.table.sectors * 4096 // GIB, options=options, selected=selected,
-                    region=self.region, regions=list(tablet.REGIONS))
+                    region=self.region, regions=regions)
 
     def download_bytes(self):
         if self.mode in ('check-update', 'update-installer'):
@@ -806,6 +813,11 @@ class Server(tablet.Events):
             keep = [k for s, k in (('android', 'android_data'), ('android', 'android_system'), ('linux', 'linux_data'))
                     if s in had]
             table = probe.table
+        elif self.mode == 'resize':
+            erase = ['android_data'] if 'android' in self.sizes else []
+            keep = [k for s, k in (('android', 'android_data'), ('android', 'android_system'), ('linux', 'linux_data'),
+                                   ('macos', 'macos_data')) if s in had and k not in erase]
+            table = give_to_macos(probe.table, android_gib=self.sizes.get('android'), linux_gib=self.sizes.get('linux'))
         elif self.mode == 'update':
             keep = [k for s, k in (('android', 'android_data'), ('android', 'android_system'), ('linux', 'linux_data'),
                                    ('macos', 'macos_data')) if s in had]
@@ -834,6 +846,8 @@ class Server(tablet.Events):
         totals = dict(download=self.download_bytes())
         if self.mode == 'restore-android':
             totals['boot'] = 200 << 20
+        elif self.mode == 'resize':
+            totals['partition'] = 2 * self.probe.store_bytes()   # written, then read back
         return Progress(STEPS['new-macos' if self.change else self.mode], totals)
 
     def show_progress(self):
@@ -1004,7 +1018,7 @@ class Server(tablet.Events):
             # The release check failed; it runs again once a network is joined.
             self.mode = 'check-update'
             self.send(self.wifi(networks=self.scan()))
-        elif kind == 'mode' and screen == 'welcome' and action.get('value') in ('install', 'update', 'restore-android', 'reinstall-macos'):
+        elif kind == 'mode' and screen == 'welcome' and action.get('value') in ('install', 'update', 'restore-android', 'reinstall-macos', 'resize'):
             self.wifi_manage = False
             self.mode = action['value']
             self.change = None
@@ -1015,13 +1029,19 @@ class Server(tablet.Events):
                     self.history[0] = self.welcome()
             self.account = {}
             self.layout, self.sizes = None, {}
-            if self.mode in ('install', 'reinstall-macos'):
+            if self.mode in ('install', 'reinstall-macos', 'resize'):
                 self.send(self.layouts())
             elif self.mode == 'update':
                 self.change = self.probe.new_macos()
                 self.layout = self.probe.installed_layout()
                 self.send(self.wifi(networks=self.scan()) if not self.online() else self.confirm())
             else:
+                self.send(self.confirm())
+        elif kind == 'layout' and screen == 'layouts' and self.mode == 'resize':
+            system, gib, least = self.probe.can_give(self.probe.installed_layout())
+            if least <= action['sizes'][system] < gib:
+                self.sizes = {system: action['sizes'][system]}
+                self.history[-1] = self.layouts()   # what Back shows
                 self.send(self.confirm())
         elif kind == 'layout' and screen == 'layouts':
             self.layout, self.sizes = action['id'], action.get('sizes') or {}

@@ -257,6 +257,11 @@ def store_header(pages, present):
     return bytes(block)
 
 
+def present_pages(header):
+    """The pages the store with this HEADER holds."""
+    return struct.unpack_from('<Q', header, 80)[0]
+
+
 def empty_seed(path, logical):
     """The packed RAM disk the boot bundle carries for the system disk: its size and no pages (the store holds every page)."""
     Path(path).write_bytes(struct.pack('<8sIIQQ', b'DBRDISK1', 1, PAGE, logical, 0))

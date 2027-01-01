@@ -203,6 +203,16 @@ class FakeShell(LocalSerial):
         if words[0] == 'installer-device' and words[1] == 'set-next-boot':
             t.events.append(('next-boot', words[2]))
             return ''
+        if words[:2] == ['installer-device', 'write-table']:
+            fake = host.FakeSerial(t.table, b'')
+            fake.run(command)
+            before, t.table = t.table, fake.table
+            for p in before.parts:
+                if p.name == 'macos_esp' and not any((p.first, p.last) == (q.first, q.last) for q in t.table.parts):
+                    shutil.rmtree(self.root / f'espfs/sda{p.number}')
+            t.sysfs()
+            t.events.append(('table', 'gpt'))
+            return ''
         if words[:2] == ['python3', main.boot_slot.TOOL]:
             t.events.append(('mark-boot', t.name(words[2])))
             return t.mark_report
@@ -221,6 +231,11 @@ class FakeShell(LocalSerial):
             return ''
         if words[0] == 'blkdiscard':
             t.events.append(('erase', t.name(words[1])))
+            return ''
+        if words[:2] == ['resize2fs', '-P']:
+            return f'Estimated minimum size of the filesystem: {t.ext4_least}'
+        if words[:2] == ['installer-device', 'shrink-ext4']:
+            t.events.append(('shrink', t.name(words[2]), words[3]))
             return ''
         if words[0] == 'fsck.fat':
             if self.path(tablet.ESP_MOUNT).is_symlink():
@@ -257,15 +272,6 @@ class FakeShell(LocalSerial):
                 self.path(words[1].split('=', 1)[1]).write_bytes(host.captured(t.table).encode())
             elif words[1] == '--verify':
                 return 'No problems found. 1230 free sectors available.'
-            elif words[1].startswith('--set-alignment'):
-                fake = host.FakeSerial(t.table, b'')
-                fake.run(command)
-                before, t.table = t.table, fake.table
-                for p in before.parts:
-                    if p.name == 'macos_esp' and not any((p.first, p.last) == (q.first, q.last) for q in t.table.parts):
-                        shutil.rmtree(self.root / f'espfs/sda{p.number}')
-                t.sysfs()
-                t.events.append(('table', 'gpt'))
             return ''
         if words[0] == 'cat':
             return self.read(words[1]).decode()
@@ -486,10 +492,6 @@ class TabletFlows(unittest.TestCase):
         # The stock boot_a carries the boot version ABL checks, which the written boot_a keeps.
         cls.android_boot = host.sealed_android(cls.fx.android_kernel, VERSION_PROPS)
 
-    @classmethod
-    def tearDownClass(cls):
-        host.Acceptance.tearDownClass()
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -569,7 +571,7 @@ class TabletFlows(unittest.TestCase):
             channel_run, fb_run = app.channel.run, app.fb.run
 
             def on_channel(command, **kwargs):
-                if command.startswith('sgdisk --set-alignment'):
+                if command.startswith('installer-device write-table '):
                     timeline.append('gpt')
                 elif 'mount -t vfat -w' in command:
                     timeline.append('macos_esp')
@@ -1420,6 +1422,54 @@ class TabletFlows(unittest.TestCase):
                     app.run()
                 self.assertEqual(t.events, [])
 
+    def test_more_space_for_macos_leaves_the_installed_system_until_the_table_changes(self):
+        layout = 'android-linux-macos'
+        t = self.tablet()
+        self.install(layout, t)
+        app = self.installer(t, 'resize', sizes=dict(linux=65))
+        (t.root / CFG['disk'].lstrip('/')).touch()
+        linux_data = t.root / f'dev/sda{t.table.part("linux_data").number}'
+        old, t.events, before = t.table, [], t.esp()
+
+        def file_system(gib):
+            block = bytearray(1024)
+            block[0x38:0x3a], block[4:8], block[0x18:0x1c] = b'\x53\xef', (gib << 18).to_bytes(4, 'little'), (2).to_bytes(4, 'little')
+            with linux_data.open('r+b') as device:
+                device.seek(1024)
+                device.write(block)
+        happened = lambda name: lambda *args, **kwargs: t.events.append((name,))
+        move = mock.Mock(used=10, pages=30, store=mock.Mock(pages=20), copy=happened('copy'), finish=happened('finish'))
+        with mock.patch.object(tablet.store_move, 'StoreMove', return_value=move) as made, \
+                mock.patch.object(tablet.store_move, 'copy_blocks', happened('esp')), \
+                mock.patch.object(app, 'resize_esp', happened('esp files')):
+            file_system(8)
+            t.ext4_least = (5 << 18) + 1
+            with self.assertRaisesRegex(ValueError, 'home of Ubuntu needs 5.0 GiB and would have 5.0: .* Nothing was written'):
+                self.run_installer(app)
+            with linux_data.open('r+b') as device:   # btrfs: its superblock is at 64 KiB
+                device.write(bytes(4096))
+                device.seek(0x10040)
+                device.write(b'_BHRfS_M')
+            with self.assertRaisesRegex(ValueError, 'other than an ext4 file system'):
+                self.run_installer(app)
+            self.assertEqual((t.events, t.esp()), ([], before))
+            file_system(8)
+            t.ext4_least = 5 << 18
+            self.run_installer(app)
+        self.assertEqual(t.events, [('shrink', 'linux_data', '5242880K'), ('esp',), ('esp',), ('esp files',), ('copy',), ('finish',), ('table', 'gpt'), ('reboot',)])
+        new = t.table
+        self.assertEqual([(p.name, p.guid) for p in new.parts], [(p.name, p.guid) for p in old.parts])
+        self.assertEqual((new.parts[:16], new.last), (old.parts[:16], old.last))
+        self.assertEqual(new.part('linux_data').size, 5 << 30)
+        self.assertEqual(new.part(MACOS_NAME).last, old.last)
+        # Every other mode plans the layout from its sizes, and has to find the partitions where they are.
+        places = lambda table: [(p.name, p.first, p.last) for p in table.parts]
+        self.assertEqual(places(new), places(tablet.plan(new, layout, 0, android_gib=16, linux_gib=65)))
+        _, was, now, kept, beside = made.call_args[0]
+        run = lambda table, name: (table.part(name).first, table.part(name).last - table.part(name).first + 1)
+        self.assertEqual((was, now), (run(old, MACOS_NAME), run(new, MACOS_NAME)))
+        self.assertEqual((kept, beside), tuple([run(table, name) for name in ('macos_esp', 'macos_nvram')] for table in (old, new)))
+
     def test_low_battery_without_charger_stops_before_any_write(self):
         t = self.tablet()
         t.power(29, False)
@@ -1565,7 +1615,8 @@ class Protocol(unittest.TestCase):
     IDS = dict(erase={'android_data', 'android_system', 'macos_data', 'linux_data', 'all'},
                step={'check', 'partition', 'download', 'assemble', 'boot'}, reserved={'linux'},
                state={'pending', 'active', 'done'}, error={'auth', 'dhcp', 'dns', 'ip', 'proxy', 'ssid', 'timeout', None},
-               mode={'update', 'reinstall-macos', 'install', 'restore-android', 'update-installer'})
+               check={'checking', 'up_to_date', 'error'},
+               mode={'update', 'reinstall-macos', 'install', 'restore-android', 'update-installer', 'resize'})
 
     def check(self, line):
         self.assertNotIn('\n', line)
@@ -1584,6 +1635,15 @@ class Protocol(unittest.TestCase):
             for key, kind in self.DEVICE.items():
                 self.assertIsInstance(message['device'][key], kind, key)
             self.assertLessEqual(set(message['modes']), self.IDS['mode'])
+            if message['update_check']:
+                self.assertIn('state', message['update_check'])
+                self.assertIn(message['update_check']['state'], self.IDS['check'])
+        elif screen == 'layouts' and not message['regions']:   # only sizes: the system that can give space, and macOS
+            (option,) = message['options']
+            (system, gib, least), (name, _, _) = option['parts']
+            self.assertEqual(name, 'macos')
+            self.assertIn(system, LAYOUT_SYSTEMS[option['id']])
+            self.assertLessEqual(least, gib)
         elif screen == 'layouts':
             self.assertEqual([o['id'] for o in message['options']], list(LAYOUT_SYSTEMS))
             for option in message['options']:
@@ -1622,7 +1682,6 @@ class Protocol(unittest.TestCase):
     def test_a_fresh_installation_message_by_message(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t = flows.tablet()
@@ -1702,6 +1761,48 @@ class Protocol(unittest.TestCase):
         self.assertIn('STEP boot', log)
         if RECORDING:
             Path(RECORDING).write_text('\n'.join(sent) + '\n')
+
+    def test_more_space_for_macos_asks_for_sizes_only(self):
+        flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
+        TabletFlows.setUpClass()
+        flows.setUp()
+        self.addCleanup(flows.doCleanups)
+        for layout, system, least, erased in (('android-linux-macos', 'linux', 61, []), ('android-macos', 'android', 16, ['android_data'])):
+            t = flows.tablet(name=layout)
+            app = flows.installer(t, 'install', layout, sizes={system: least + 50})
+            flows.run_installer(app)
+            shell, sent, made = FakeShell(t), [], []
+
+            def make(mode, **kwargs):
+                made.append((mode, kwargs.get('sizes')))
+                return mock.Mock(boot_unmarked=False, args=mock.Mock(layout=layout), state=None, has_esp=lambda: False) if mode == 'resize' else \
+                    tablet.TabletInstaller(mode, **dict(kwargs, work=flows.dir / f'{layout}-server-work'))
+            server = setup.Server(sent.append, installer=make, mark=lambda: None, installer_options=dict(
+                shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']), assembly=t.assembly,
+                board_toml=flows.fx.board_toml, gop_toml=flows.fx.gop_toml))
+            server.start()
+            self.assertEqual(server.current()['modes'], ['update', 'reinstall-macos', 'resize', 'install', 'restore-android'])
+            server.handle(dict(action='mode', value='resize'))
+            macos = shares(t.table, layout)['macos']
+            self.assertEqual(server.current()['options'], [dict(id=layout, parts=[[system, least + 50, least], ['macos', macos, macos]])])
+            choose = lambda gib: server.handle(dict(action='layout', id=layout, region='', sizes={system: gib}))
+            for gib in (least + 50, least - 1, 0):
+                choose(gib)
+                self.assertEqual(server.current()['screen'], 'layouts')
+            choose(least)
+            confirm = server.current()
+            self.assertEqual((confirm['screen'], confirm['erase'], dict(confirm['sizes'])[system]), ('confirm', erased, least))
+            self.assertEqual(dict(confirm['sizes'])['macos'], macos + 50)
+            self.assertIn('macos_data', confirm['keep'])
+            server.handle(dict(action='back'))
+            self.assertEqual(server.current()['options'][0]['parts'], [[system, least, least], ['macos', macos + 50, macos]])
+            choose(least)
+            server.handle(dict(action='confirm'))
+            server.worker.join()
+            self.assertEqual(made[-1], ('resize', {system: least}))
+            self.assertEqual(server.current()['screen'], 'done')
+            for line in sent:
+                self.check(line)
 
     def test_account_only_when_seeding_data(self):
         server = setup.Server(lambda line: None, mark=lambda: None)
@@ -1793,7 +1894,6 @@ class Protocol(unittest.TestCase):
     def confirm_install(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t = flows.tablet()
@@ -1975,7 +2075,6 @@ class Protocol(unittest.TestCase):
     def test_work_cleanup_and_update_download_cache_reuse(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t, _ = flows.install('macos')
@@ -2031,7 +2130,6 @@ class Protocol(unittest.TestCase):
     def test_server_with_owned_work_flushes_log_and_cleans_probe(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t = flows.tablet()
@@ -2074,7 +2172,6 @@ class Protocol(unittest.TestCase):
     def test_resume_after_assemble_completed_when_esp_files_fail(self):
         flows = TabletFlows('test_low_battery_without_charger_stops_before_any_write')
         TabletFlows.setUpClass()
-        self.addCleanup(TabletFlows.tearDownClass)
         flows.setUp()
         self.addCleanup(flows.doCleanups)
         t, _ = flows.install('macos')

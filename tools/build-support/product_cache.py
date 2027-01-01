@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -413,9 +412,11 @@ def sources(directory, pattern='*', recursive=True):
     prefix = '' if root == directory else directory.relative_to(root).as_posix() + '/'
     found = []
     for name in _sources(root):
+        if not name.startswith(prefix):
+            continue
         rest = name[len(prefix):]
         base = rest.rpartition('/')[2]
-        if (name.startswith(prefix) and (recursive or '/' not in rest) and (built(name) or base == pattern)
+        if ((recursive or '/' not in rest) and (built(name) or base == pattern)
                 and fnmatch.fnmatchcase(base, pattern) and (root / name).is_file()):
             found.append(root / name)
     return found

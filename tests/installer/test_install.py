@@ -26,6 +26,9 @@ from unittest.mock import patch
 import zlib
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tests'))
+import reuse  # noqa: E402
+reuse.scripts_and_toml()
 sys.path.insert(0, str(REPO / 'tools/installer'))
 sys.path.insert(0, str(REPO / 'boot/menu'))
 import config as menu_config  # noqa: E402
@@ -80,6 +83,42 @@ HOOK = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
 AVBTOOL = REPO / 'tools/build-support/avbtool.py'
 BOOT_BYTES = 4 * 1024 * 1024
 AUX_BYTES = 5 * 4096
+
+
+# The hundreds of installations below seal the same few images and make the same few sensor packs: each is made once. And
+# nothing waits for the disk: the tests watch what is written and in which order, not a loss of power.
+os.fsync = lambda fd: None
+
+
+def seal_once(run, sealed={}):
+    def seal(cmd, **options):
+        if str(AVBTOOL) not in cmd or cmd[-2] != '--image':
+            return run(cmd, **options)
+        image = Path(cmd[-1])
+        key = tuple(cmd[:-1]), image.read_bytes()
+        if key not in sealed:
+            sealed[key] = run(cmd, **options), image.read_bytes()
+        done, data = sealed[key]
+        image.write_bytes(data)
+        return done
+    return seal
+
+
+subprocess.run = seal_once(subprocess.run)
+
+
+def pack_once(build, packs={}):
+    def run(text, stage):
+        key = text, (stage / 'persist.tar').read_bytes()
+        if key not in packs:
+            packs[key] = build(text, stage).read_bytes()
+        pack = stage / 'erhai-sensors.pack'
+        pack.write_bytes(packs[key])
+        return pack
+    return run
+
+
+sensors.build = pack_once(sensors.build)
 
 
 def mark_boot(app):
@@ -386,10 +425,10 @@ class FakeSerial:
             return self.files[command.removeprefix('cat ')].decode()
         if command.startswith('sgdisk --backup='):
             self.files['/run/gpt.bin'] = b'fixture-gpt-backup'
-        elif command.startswith('sgdisk --set-alignment='):
+        elif command.startswith('installer-device write-table '):
             parts = {p.number: p for p in self.table.parts}
             new = {}
-            for arg in shlex.split(command)[2:-1]:
+            for arg in shlex.split(command)[3:]:
                 option, value = arg.split('=', 1)
                 fields = value.split(':')
                 n = int(fields[0])
@@ -690,8 +729,11 @@ class Acceptance(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._class_tmp = tempfile.TemporaryDirectory()
-        cls_dir = Path(cls._class_tmp.name)
+        if hasattr(cls, 'esp_digest'):      # the tests on the tablet use them too, in several classes
+            return
+        directory = tempfile.TemporaryDirectory()
+        unittest.addModuleCleanup(directory.cleanup)
+        cls_dir = Path(directory.name)
         base_board = (REPO / 'boards/erhai/board.toml').read_text(encoding='utf-8')
         cls.board_toml = cls_dir / 'board.toml'
         cls.board_toml.write_text(
@@ -746,10 +788,6 @@ class Acceptance(unittest.TestCase):
             stream.write(boot)
             stream.truncate(GIB)
         cls.esp_digest = (esp_stat(cls.esp_image), main.digest(cls.esp_image))
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._class_tmp.cleanup()
 
     def setUp(self):
         # Outside the checkout: the sensor pack generator refuses private output inside it.
@@ -1067,7 +1105,7 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual((final.parts[19].first, final.parts[19].last, final.parts[19].name),
                                  (table.parts[19].first, table.last, MACOS_NAME))
                 self.assertEqual(len(final.parts), 20)
-                gpt = [c for c in app.channel.commands if c.startswith('sgdisk --set-alignment=')]
+                gpt = [c for c in app.channel.commands if c.startswith('installer-device write-table ')]
                 self.assertEqual(gpt, [])
                 self.assertFalse([c for c in app.fb.commands if 'erase' in c])
                 self.assertEqual([c[-2] for c in app.fb.commands if 'flash' in c],
@@ -1451,7 +1489,7 @@ class Acceptance(unittest.TestCase):
                 def wrap_run(command, **kwargs):
                     nonlocal active
                     result = orig_run(command, **kwargs)
-                    if str(command).startswith('sgdisk --set-alignment='):
+                    if str(command).startswith('installer-device write-table '):
                         active = True
                         bump('after-gpt')
                     return result
@@ -1585,7 +1623,7 @@ class Acceptance(unittest.TestCase):
         run = first.channel.run
 
         def disconnect(command, **kw):
-            if command.startswith('blockdev --setrw'):
+            if command.startswith('installer-device write-table '):
                 raise TimeoutError('Serial response timed out')
             return run(command, **kw)
 

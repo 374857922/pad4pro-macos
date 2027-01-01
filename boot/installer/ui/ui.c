@@ -41,11 +41,11 @@ enum {
     S_PROXY, S_PROXY_HINT, S_TAB_CONN, S_TAB_IP, S_DHCP, S_STATIC_IP, S_DHCP_HINT,
     S_IP_ADDR, S_GATEWAY, S_DNS, S_REMEMBER, S_FORGET, S_DISCONNECT, S_APPLY,
     S_CONNECT, S_CONNECTING, S_ERR_AUTH, S_ERR_DHCP, S_ERR_DNS, S_ERR_IP, S_ERR_PROXY, S_ERR_SSID, S_ERR_TIMEOUT,
-    S_CONFIRM_TITLE, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
-    S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_UPDATING, S_RESTORING, S_ETA_MIN,
+    S_CONFIRM_TITLE, S_CONFIRM_SIZES, S_CONFIRM_RESTORE, S_CONFIRM_INSTALLER, S_ERASE, S_KEEP,
+    S_SIZES, S_CHANGE, S_LINUX_LATER, S_MINUTES, S_HOLD, S_STARTING, S_INSTALLING, S_MOVING, S_UPDATING, S_RESTORING, S_ETA_MIN,
     S_CHANGE_NETWORK, S_STOPPING_DOWNLOAD,
     S_PAUSE, S_RESUME, S_CANCEL_DOWNLOAD, S_CANCELLING,
-    S_ETA_LESS, S_CHARGER, S_DONE, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
+    S_ETA_LESS, S_CHARGER, S_DONE, S_MOVED, S_RESTORED, S_DONE_INSTALLER, S_INSTALLER_REBOOT_NOTE, S_REBOOT, S_REBOOT_ANDROID,
     S_REBOOT_MENU, S_REBOOT_IN, S_REBOOTING, S_UNMARKED, S_SLOT_B, S_CHECK_UPDATE, S_CHECK_PREVIEW, S_UP_TO_DATE, S_CHECK_ERR,
     S_ERR_TITLE, S_ERR_STEP, S_ERR_HELP_LOG, S_ERR_HELP, S_RETRY, S_POWEROFF, S_POWERING_OFF, S_HOST_BUSY_TITLE,
     S_HOST_BUSY_NOTE, S_FILLING, S_PRESS_POWER, S_COUNT
@@ -141,6 +141,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_ERR_SSID] = { "请输入有效的网络名称（1–32 字节）。", "Enter a valid network name (1–32 bytes)." },
     [S_ERR_TIMEOUT] = { "连接超时。", "The connection timed out." },
     [S_CONFIRM_TITLE] = { "确认安装", "Confirm installation" },
+    [S_CONFIRM_SIZES] = { "确认调整大小", "Confirm the new sizes" },
     [S_CONFIRM_RESTORE] = { "确认恢复 Android", "Confirm restoring Android" },
     [S_CONFIRM_INSTALLER] = { "更新安装环境到 %s", "Update installer to %s" },
     [S_ERASE] = { "将清空", "Will be erased" },
@@ -153,6 +154,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_HOLD] = { "按住 2 秒开始", "Hold 2 s to start" },
     [S_STARTING] = { "正在开始…", "Starting…" },
     [S_INSTALLING] = { "正在安装", "Installing" },
+    [S_MOVING] = { "正在调整大小", "Changing the sizes" },
     [S_UPDATING] = { "正在更新", "Updating" },
     [S_RESTORING] = { "正在恢复 Android", "Restoring Android" },
     [S_ETA_MIN] = { "剩余约 %d 分钟", "About %d min left" },
@@ -165,6 +167,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_STOPPING_DOWNLOAD] = { "正在停止下载…", "Stopping download…" },
     [S_CHARGER] = { "请接上充电器，完成前不要关机。", "Keep the charger connected and do not power off until it finishes." },
     [S_DONE] = { "安装完成", "Installation complete" },
+    [S_MOVED] = { "大小已调整", "Sizes changed" },
     [S_RESTORED] = { "已恢复 Android", "Android restored" },
     [S_DONE_INSTALLER] = { "安装环境已更新", "Installer updated" },
     [S_INSTALLER_REBOOT_NOTE] = { "重启后在启动菜单选择「安装与更新」继续升级。",
@@ -224,12 +227,14 @@ static const struct name STEP_NAMES[] = {
 };
 static const struct name MODE_NAMES[] = {
     { "update", "更新到 %s", "Update to %s" }, { "reinstall-macos", "重装 macOS", "Reinstall macOS" },
-    { "install", "全新安装", "Clean install" }, { "restore-android", "恢复 Android", "Restore Android" },
+    { "resize", "给 macOS 更多空间", "More space for macOS" }, { "install", "全新安装", "Clean install" },
+    { "restore-android", "恢复 Android", "Restore Android" },
     { NULL, NULL, NULL },
 };
 static const struct name MODE_NOTES[] = {
     { "update", "数据全部保留，只换启动文件和内核", "Keeps all data; replaces the boot files and kernel" },
     { "reinstall-macos", "清空 macOS，Android 和 Ubuntu 不动", "Erases macOS; Android and Ubuntu stay" },
+    { "resize", "macOS 的数据保留，空间从 Ubuntu 或 Android 划出", "Keeps macOS and its data; the space comes from Ubuntu or Android" },
     { "install", "重新选择布局，清空全部数据，包括 Android 和 Ubuntu", "Choose a layout again; erases everything, Android and Ubuntu too" },
     { "restore-android", "移除 macOS，回到原厂 Android 布局", "Removes macOS and returns to the stock Android layout" },
     { NULL, NULL, NULL },
@@ -803,9 +808,19 @@ static void on_resize(lv_event_t *e)
     redraw();
 }
 
+/* Without regions there is nothing but the sizes to choose. */
+static int only_sizes(const cJSON *m)
+{
+    return resizable && !cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(m, "regions"));
+}
+
 static void on_resized(lv_event_t *e)
 {
     (void)e;
+    if (only_sizes(cur)) {
+        send_action("back", NULL, NULL, NULL, NULL);
+        return;
+    }
     resizing = 0;
     redraw();
 }
@@ -1594,7 +1609,7 @@ static void build_confirm(const cJSON *m)
         snprintf(a, sizeof a, T(S_CONFIRM_INSTALLER), jstr(m, "target_version") ? jstr(m, "target_version") : "");
         text(card, a, F96, C_FG, 0);
     } else {
-        text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : S_CONFIRM_TITLE), F96, C_FG, 0);
+        text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : mode_is(m, "resize") ? S_CONFIRM_SIZES : S_CONFIRM_TITLE), F96, C_FG, 0);
     }
     box(card, 0, 0, 1, 20, -1, -1, 0, 0);
     const cJSON *erase = cJSON_GetObjectItemCaseSensitive(m, "erase");
@@ -1741,7 +1756,7 @@ static void update_progress(const cJSON *m)
 
 static void build_progress(const cJSON *m)
 {
-    int title = mode_is(m, "restore-android") ? S_RESTORING :
+    int title = mode_is(m, "restore-android") ? S_RESTORING : mode_is(m, "resize") ? S_MOVING :
                 (mode_is(m, "update") || mode_is(m, "update-installer")) ? S_UPDATING : S_INSTALLING;
     lv_obj_t *left = stack(root, LV_FLEX_FLOW_COLUMN, 24);
     lv_obj_align(left, LV_ALIGN_LEFT_MID, M, 0);
@@ -1812,7 +1827,7 @@ static void build_done(const cJSON *m)
     lv_obj_t *c = box(col, 0, 0, 200, 200, C_FG, -1, 0, 100);
     check(c, 200);
     box(col, 0, 0, 1, 20, -1, -1, 0, 0);
-    text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : S_DONE), F128, C_FG, 0);
+    text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : mode_is(m, "resize") ? S_MOVED : S_DONE), F128, C_FG, 0);
     if (installer) {
         lv_obj_t *l = text(col, T(S_INSTALLER_REBOOT_NOTE), F52, C_MUTED, 2400);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
@@ -1974,6 +1989,8 @@ void ui_show(cJSON *m)
     if (!strcmp(s, "layouts")) {
         select_layout(m, jstr(m, "selected") ? jstr(m, "selected") : "");
         snprintf(sel_region, sizeof sel_region, "%s", jstr(m, "region") ? jstr(m, "region") : "");
+        if ((resizing = only_sizes(m)))
+            enter_size(0);
     }
     if (entering) {
         if (!strcmp(s, "wifi")) {

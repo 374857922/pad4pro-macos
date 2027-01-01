@@ -11,7 +11,15 @@ This release runs Docker and Linux virtual machines on the tablet itself. Extern
 
 **Docker and Linux virtual machines**
 
-- **Virtual machines** use the chip's own virtualization hardware. `krunkit` comes with the system and runs Docker and Linux virtual machines; see [how to use it](userland/virt/README.en.md). In part by @luckyyyyy (#500).
+- **Docker and Linux virtual machines** run on the tablet itself. A new kernel driver creates virtual machines through Qualcomm's Gunyah firmware; the processor executes their instructions directly and their memory is shared with macOS, so they compute almost as fast as programs outside them. The `docker` command, Lima and the Ubuntu image are used unmodified. `krunkit` comes with the system; see [how to use it](userland/virt/README.en.md). In part by @luckyyyyy (#500).
+
+| Measured on one tablet | Directly | In the virtual machine | Share |
+| --- | ---: | ---: | ---: |
+| Computing on 8 cores | 3,218 points | 3,209 points | 99.7% |
+| Computing on one core | 464 points | 440 points | 95% |
+| Copying memory | 43.7 GB/s | 46.0 GB/s | 105% |
+| Building the Linux kernel (Ubuntu against Docker) | 23.2–23.6 s | 25.5–25.9 s | 91% |
+| Random reads of 4 KiB from flash, 32 at once (Ubuntu against Docker) | 80,000–102,000 a second | 46,000–62,000 a second | 60% |
 
 **Display and graphics**
 

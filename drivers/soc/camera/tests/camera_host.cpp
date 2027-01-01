@@ -879,26 +879,27 @@ struct Board {
   uint64_t cachedPage = ~0ull;   // one 4 KiB page's translation (a frame's writes walk the pages in order)
   uint32_t cachedPageIdx = ~0u;
   bool cachedMapped = false;
-  void dmaWrite(uint64_t bus, uint8_t byte)
+  void dmaWrite(uint64_t bus, const uint8_t *bytes, size_t count)
   {
-    if ((bus >> 12) != cachedPage) {
-      cachedPage = bus >> 12;
-      const uint64_t pa = smmuTranslate(cachedPage << 12);
-      auto it = pa ? paToPageIdx.find(pa & ~0xfffull) : paToPageIdx.end();
-      if (it != paToPageIdx.end()) {
-        cachedPageIdx = it->second;
-        cachedMapped = true;
-      } else {
-        cachedPageIdx = ~0u;
-        cachedMapped = false;
-        if (pa) violations.push_back("a write master store outside the frame buffer");
+    while (count) {
+      if ((bus >> 12) != cachedPage) {
+        cachedPage = bus >> 12;
+        const uint64_t pa = smmuTranslate(cachedPage << 12);
+        auto it = pa ? paToPageIdx.find(pa & ~0xfffull) : paToPageIdx.end();
+        if (it != paToPageIdx.end()) {
+          cachedPageIdx = it->second;
+          cachedMapped = true;
+        } else {
+          cachedPageIdx = ~0u;
+          cachedMapped = false;
+          if (pa) violations.push_back("a write master store outside the frame buffer");
+        }
       }
+      const size_t offset = size_t(bus & 0xfffu), run = std::min(count, size_t(4096) - offset);
+      if (cachedMapped) std::copy_n(bytes, run, mem.begin() + std::ptrdiff_t(size_t(cachedPageIdx) * 4096u + offset));
+      else smmuFaults += run;
+      bus += run; bytes += run; count -= run;
     }
-    if (!cachedMapped) {
-      ++smmuFaults;
-      return;
-    }
-    mem[size_t(cachedPageIdx) * 4096u + size_t(bus & 0xfffu)] = byte;
   }
   unsigned interrupts = 0;
   // An edge-triggered line: a status set while another is uncleared raises nothing.
@@ -943,17 +944,19 @@ struct Board {
     sceneEgSet[si] = 1;
     const uint64_t lit = scene[si] * eg / 1000;
     const unsigned sceneValue = sceneBlack ? 64 : scene[si] ? unsigned(64 + (lit > 959 ? 959 : lit)) : 300;
-    for (unsigned y = 0; y < height; ++y)
+    std::vector<uint8_t> lines[2];   // the Bayer pattern repeats every two lines, and so does a flat scene or bars
+    for (unsigned y = 0; y < 2; ++y)
       for (unsigned x = 0; x < width; x += 4) {
         uint8_t g[5] = {};
         for (unsigned k = 0; k < 4; ++k) {
-          const unsigned px = x + k, pos = (y & 1u) * 2 + (px & 1u);
+          const unsigned px = x + k, pos = y * 2 + (px & 1u);
           const unsigned val = bars ? rgb[px * 8 / width][pos] : (sceneValue + pos > 1023 ? 1023 : sceneValue + pos);
           g[k] = uint8_t(val >> 2);
           g[4] |= uint8_t((val & 3u) << (2 * k));
         }
-        for (unsigned k = 0; k < 5; ++k) dmaWrite(base + uint64_t(y) * stride + x / 4 * 5 + k, g[k]);
+        lines[y].insert(lines[y].end(), g, g + 5);
       }
+    for (unsigned y = 0; y < height; ++y) dmaWrite(base + uint64_t(y) * stride, lines[y & 1u].data(), lines[y & 1u].size());
     r[c + kCsidRdiStatus] |= kRdiInputEof | kRdiCamifEof;
     r[c + kCsidBufStatus] |= kCsidBufRdi0;
     raise(kCsidTopBufDone);

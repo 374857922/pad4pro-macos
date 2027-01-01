@@ -197,6 +197,12 @@ The tablet has no room for a whole system disk image, so the disk is assembled d
 
 A clear page reads as zeros, as a hole in the host route's image file does, so the driver reads the same system disk as the host assembles. The installer keeps the trust cache scan in `EFI/DARWIN/scan/` on the ESP; from it, later updates on the tablet with the same macOS make a new `BOOT.BIN` and download only the one Apple file of the kernel collection and the prebuilt archives.
 
+### Enlarging the macOS partition
+
+When space before macOS is given to it (`image/store_move.py`), the new partition starts where that space starts and overlaps the old one, yet the new copy lies entirely before the old: every block to be written is known before the first write and compared, and any overlap is refused. Where the space comes from Ubuntu, `resize2fs` first shrinks the file system of `/home`. Written in turn are the copies of `macos_esp` and `macos_nvram`, the pages of the system disk in use, the metadata of the enlarged main container, the partition table inside the disk, the store's bitmap and its header. The size in the empty seed of `BOOT.BIN`, in `VERSION` and in `scan/disk.json` is changed on the copy of the ESP. All of it is then read back from the disk: the new store opens, the main container's counts of free blocks agree with its bitmaps, and the blocks in use are those of the installed system, with the internal pool at its new place. Only then is the partition table written. `apfsck` is not used here: it does not know some of the records macOS 27 writes.
+
+`tools/installer/gpt_write.py` writes the partition table: `sgdisk` computes it, the copy at the end of the disk is written and flushed, then the one at the start, so one copy is whole at any moment. Installing and restoring take the same path; it refuses while a partition is in use.
+
 ### Replacing macOS
 
 An update to another macOS version replaces the System and Preboot volumes and keeps the container's other volumes, Data among them. Both routes run the same code (`image/system_disk.py` `SystemUpdate`, `tools/installer/main.py` `write_system`), and only one write takes effect:
@@ -303,4 +309,4 @@ Drivers are source maintained directly in the tree. Directories imported whole f
 
 ## Names
 
-The OnePlus Pad 2 Pro's codename is `erhai`. Code common to the SM8750 / Adreno 830 uses the `Sm8750` / `sm8750-` (or `Adreno830`) prefix, and modules and tools specific to this tablet use `Erhai` / `erhai-`; the full rules are in the [layered naming standard](../CONTRIBUTING.en.md#layered-naming-standard).
+The OnePlus Pad 2 Pro's codename is `erhai`. Code common to the SM8750 / Adreno 830 uses the `Sm8750` / `sm8750-` (or `Adreno830`) prefix, and modules and tools specific to this tablet use `Erhai` / `erhai-`; everything new is named this way. Class and service names that stock macOS components match or look up (such as `AppleSmartBattery`) stay as macOS expects them; the project's own class names, service names and boot arguments are not stable during the preview, and the release notes mention a renaming.

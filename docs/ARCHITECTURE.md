@@ -197,6 +197,12 @@ GPU 有四条环。WindowServer 的任务走第一条，总在其他任务之前
 
 没置位的页读出来是零，和主机路线里映像文件的空洞一样，所以驱动读到的系统盘和主机组装的一致。安装器把信任缓存扫描结果存到 ESP 的 `EFI/DARWIN/scan/`，以后在平板上更新而 macOS 版本不变时，用它重新生成 `BOOT.BIN`，只下载内核集合的那一个 Apple 文件和预构建包。
 
+### 扩大 macOS 的分区
+
+把 macOS 前面的空间让给它时（`image/store_move.py`），新分区从让出的空间开头开始、和旧分区重叠，但新的一份完整写在旧的一份之前，两者不相交；要写的每一块在动手之前就已算出，逐段核对，相交就拒绝。空间来自 Ubuntu 时，先用 `resize2fs` 缩小 `/home` 的文件系统。写的内容依次是 `macos_esp`、`macos_nvram` 的副本，系统盘在用的各页，扩大后的主容器元数据，盘内分区表，存储的位图和头块。`BOOT.BIN` 里空种子的大小、`VERSION` 和 `scan/disk.json` 里的磁盘大小在 ESP 的副本上改。写完从盘上读回比对：新存储能打开，主容器的空闲块计数和位图一致，在用的块正好是旧系统的那些（内部池换到新位置）。都对才写分区表。这里不用 `apfsck`：macOS 27 写的一些记录它不认识。
+
+分区表由 `tools/installer/gpt_write.py` 写：表的内容由 `sgdisk` 算好，先写盘尾的一份并落盘，再写盘首的一份，任何时刻都有一份完整。安装和恢复用同一条路径；有分区正在使用时拒绝写。
+
 ### 更换 macOS
 
 更新到另一个 macOS 版本时，换掉 System 卷和 Preboot 卷，容器里的其他卷都留着，Data 卷在内。两条路线跑同一段代码（`image/system_disk.py` 的 `SystemUpdate`、`tools/installer/main.py` 的 `write_system`），真正生效的写入只有一次：
@@ -303,4 +309,4 @@ ESP 上放一份同样的安装环境（`EFI/erhai-installer/<版本>-<initramfs
 
 ## 名字
 
-一加平板 2 Pro 的代号是 `erhai`。SM8750 / Adreno 830 芯片通用的代码用 `Sm8750` / `sm8750-`（或 `Adreno830`）前缀，这台平板专属的模块和工具用 `Erhai` / `erhai-` 前缀，完整规则见[分层命名规范](../CONTRIBUTING.md#分层命名规范)。
+一加平板 2 Pro 的代号是 `erhai`。SM8750 / Adreno 830 芯片通用的代码用 `Sm8750` / `sm8750-`（或 `Adreno830`）前缀，这台平板专属的模块和工具用 `Erhai` / `erhai-` 前缀，新增的一律照此命名。macOS 原版组件按名字匹配或查询的类名、服务名（如 `AppleSmartBattery`）按它的期待保持；本项目自己的类名、服务名和启动参数在预览期不承诺稳定，改名在发布说明中写明。

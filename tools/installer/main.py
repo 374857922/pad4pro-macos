@@ -584,7 +584,6 @@ class Installer:
                      'sha256sum /dev/disk/by-partlabel/boot_a')
         self.preview('installer-device inspect')
         if cmd:
-            self.preview('blockdev --setrw ' + CFG['disk'])
             self.preview(shlex.join(cmd))
             self.preview('sgdisk --verify ' + CFG['disk'])
         else:
@@ -665,7 +664,6 @@ class Installer:
         """Write the planned GPT over the one read at planning, and require the kernel to read back the plan."""
         self.unchanged(original)
         if cmd:
-            self.channel.run('blockdev --setrw ' + CFG['disk'])
             self.channel.run(shlex.join(cmd))
             checked = self.channel.run('sgdisk --verify ' + CFG['disk'])
             need('No problems found' in checked, 'GPT verification failed; keep backup and stop')
