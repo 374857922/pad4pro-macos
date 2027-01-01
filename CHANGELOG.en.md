@@ -33,6 +33,13 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 - **Boot menu**: macOS, Ubuntu and Android have redrawn icons, each in its own colour, and the selected card is blue, by @percyHu1997 (#885).
 - **When a new version does not start**, the tablet stays on the previous one, and the menu bar says so, until the next update. A partition you added yourself no longer stops an update.
 
+**Menu bar**
+
+- **Temperatures** of the CPU, the GPU, the body and the battery are on one card, in sight without expanding the panel. The Customize page can turn it off.
+- **The release notes window** is larger, shows tables, pictures and links as GitHub does and only the part in the system's language, and no longer hides when you switch to another application.
+- **Boot menu**: the panel can restart into the boot menu.
+- **Problem report**: Collect Problem Report in the More menu puts the version, readings, what the drivers logged in the last hour and the related crashes into a text file on the desktop, and strikes out the user's and the computer's name, the serial number and hardware addresses. Attach it when you open an issue; it is not sent by itself.
+
 **Display, graphics and touch**
 
 - **Steadier motion**: above 90 Hz, display syncs handled more than 0.8 ms late went from 4.65% to none, found by @stmtc233 (#1256); the picture no longer begins to move with a long frame, by @scmmm; while a window is dragged or resized, a moving pointer no longer delays the picture by a frame, by @stmtc233.
@@ -67,6 +74,7 @@ Speculative loads and stores are on as they are on Apple's chips. On the same ta
 
 **Charging, cameras and sensors**
 
+- **Bypass Power**: for long use with a charger connected, one click in the panel of the menu bar leaves the battery at its level and the charger powers the tablet. Unplugging turns it off, and the charge limit stays as it was set. Suggested by @janezhcn.
 - **SUPERVOOC chargers** start fast charging again after they reset themselves, in part by @wuyi-levard.
 - **Cameras**: the rear camera of some tablets could not focus; it does now (#1193). A camera opens again after it was closed instead of being reported as in use, traced by @flashermaster (#1279), and the camera bus recovers after it got stuck, by @cyq1017. The command line tool `erhai-camera` now needs `sudo`; for applications macOS asks for permission as before.
 - **Microphones**: what “Hey Siri” hears no longer changes with the input volume (#1252), and loud sound is recorded without distortion once the input volume is turned down.
