@@ -744,6 +744,7 @@ class Server(tablet.Events):
                 self.change = self.probe.new_macos()   # none is left once the new system was committed
                 self.esp = self.probe.read_esp()
             if self.lacks_network():
+                self.history.pop()   # the confirmation, which follows the Wi-Fi screen
                 self.send(self.wifi(networks=self.scan()))
             else:
                 self.send(self.confirm())

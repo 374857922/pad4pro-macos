@@ -2156,6 +2156,23 @@ class Protocol(unittest.TestCase):
         server.handle(dict(action='back'))   # the Wi-Fi screen from before the write
         self.assertFalse(json.loads(sent[-1])['can_back'])
 
+    def test_back_after_a_retry_without_a_network(self):
+        server, sent, t = self.confirm_install()
+        t.assembly.preflight = mock.Mock(side_effect=RuntimeError('no kernel'))
+        server.handle(dict(action='confirm'))
+        server.worker.join()
+        self.assertEqual(json.loads(sent[-1])['step'], 'check')
+        with mock.patch.object(server, 'online', return_value=False):
+            server.handle(dict(action='back'))   # Retry
+        self.assertEqual(json.loads(sent[-1])['screen'], 'wifi')
+        with mock.patch.dict(os.environ):
+            server.handle(dict(action='wifi_connect', ssid='home'))
+        shown = []
+        while len(server.history) > 1:
+            shown.append(json.loads(sent[-1])['screen'])
+            server.handle(dict(action='back'))
+        self.assertEqual(shown, ['confirm', 'wifi', 'account', 'layouts'])
+
     def test_change_network_waits_for_cleanup_and_confirmation(self):
         server, sent, t = self.confirm_install()
         shell = server.options['shell']
