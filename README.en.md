@@ -70,7 +70,7 @@ All captured on the tablet; click one to enlarge it.
 | **Processor** | Snapdragon 8 Elite, all eight cores enabled, up to 4.32 GHz, with performance on par with Linux on the same device |
 | **Graphics and compute** | Adreno 830, up to 1100 MHz; Metal 4, hardware ray tracing and mesh shaders; OpenGL, OpenCL, WebGPU, PyTorch, MLX and llama.cpp are accelerated by the GPU too |
 | **Memory and storage** | 8, 12 or 16 GB of memory, 15.26 GB of it available on the 16 GB model; about 4.35 GB/s sequential reads from the internal storage |
-| **Built-in display** | 13.2 inches, 3392 × 2400, P3 wide colour; 90, 120 and 144 Hz; auto-brightness, True Tone and auto-rotation |
+| **Built-in display** | 13.2 inches, 3392 × 2400, P3 wide colour; 60, 90, 120 and 144 Hz; auto-brightness, True Tone and auto-rotation |
 | **External displays** | Up to 5K at 60 Hz, 4K at 120 Hz and 1440p at 144 Hz, with Display Stream Compression (DSC) |
 | **Video** | Hardware decoding for H.264, HEVC, VP9 and AV1, hardware encoding for H.264 and HEVC; up to 8K (VP9 up to 4K) |
 | **Sound and cameras** | Six speakers, two microphones, front and rear cameras |
@@ -93,7 +93,8 @@ Formats, coverage and measurements for each area are in [Capabilities and figure
 | ✅ | Storage | Installed on the internal storage; data persists across restarts |
 | ✅ | Multi-boot | Coexists with Ubuntu and Android; switches via the bilingual EN/ZH touch UniXNU boot picker, the menu bar or `boot-switch` |
 | ✅ | Apple Account and iCloud | Signing in to an Apple Account, the App Store and core iCloud services (push notifications, Calendar, Find My, iCloud Drive) works; Advanced Data Protection requiring Apple's security chip is not supported |
-| ❌ | Online system updates, FileVault | Not yet supported |
+| ✅ | Online upgrade | Upgrades to a new version of this project on the macOS desktop: the download, restart and installation are automatic, with a rollback when it does not start; files, accounts and settings are kept |
+| ❌ | System updates from Apple, FileVault | Not yet supported |
 | ❌ | x86 apps | Only arm64 apps are supported |
 
 ### Power
@@ -103,14 +104,14 @@ Formats, coverage and measurements for each area are in [Capabilities and figure
 | ✅ | Power use and scheduling | About 2% of the battery overnight in standby, about 2 W for the whole tablet when idle with the display on; 30 Hz on a still picture, CPU and GPU frequencies that follow the load, idle hardware powered off |
 | ✅ | Low Power Mode | When turned on in System Settings, the CPU runs at up to about 2.4 GHz and the GPU at up to 607 MHz |
 | 🟡 | Sleep and wake | Deep sleep with the chip's core power domain off; the power key, opening the cover, plugging in a charger and a scheduled time wake it, and Wi‑Fi reconnects after wake; no background updates during sleep |
-| ✅ | Battery and charging | SUPERVOOC up to 80 W, direct charging with USB PD chargers that support PPS, other USB PD and QC chargers at 9 V; voltage and current follow the cell temperature, and charging stops when full. A computer's USB port supplies too little power, so the battery still drains |
+| ✅ | Battery and charging | SUPERVOOC up to 80 W, direct charging with USB PD chargers that support PPS, other USB PD and QC chargers at 9 V; voltage and current follow the cell temperature, and charging stops when full; bypass power is available when plugged in for long. A computer's USB port supplies too little power, so the battery still drains |
 | ✅ | Thermal protection | Reads hardware temperatures and throttles automatically when overheating |
 
 ### Display and graphics
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
-| ✅ | Built-in display | 120 Hz by default, 90 Hz or 144 Hz to choose; five HiDPI scales; brightness control, auto-brightness, True Tone and auto-rotation in all four orientations |
+| ✅ | Built-in display | 120 Hz by default, 60, 90 or 144 Hz to choose; five HiDPI scales; brightness control, auto-brightness, True Tone and auto-rotation in all four orientations |
 | ✅ | Graphics | Adreno 830 hardware acceleration with [TurnipMetal](https://github.com/yzddmr6/TurnipMetal): Metal 4, ray tracing and mesh shaders; OpenGL, OpenCL and WebGPU apps are accelerated by the GPU too |
 | ✅ | Machine learning | PyTorch, MLX and llama.cpp [compute on the GPU](docs/FAQ.en.md#can-i-run-pytorch-and-language-models-on-the-gpu), so language models run locally |
 | ✅ | External displays | Over USB-C directly or through a dock, extended or mirrored, up to 5K at 60 Hz, 4K at 120 Hz and 1440p at 144 Hz, with Display Stream Compression (DSC); sound through the display; only the external display is used when the cover is closed on power |
@@ -119,7 +120,7 @@ Formats, coverage and measurements for each area are in [Capabilities and figure
 
 | Status | Feature | Notes |
 | :---: | --- | --- |
-| ✅ | Touchscreen | Native multi-touch: direct manipulation, inertial scrolling, pinch to zoom and multi-finger gestures; without a keyboard attached, tapping a text field raises the on-screen keyboard, in portrait and landscape |
+| ✅ | Touchscreen | Native multi-touch: direct manipulation, inertial scrolling, pinch to zoom and multi-finger gestures; without a keyboard attached, tapping a text field raises the on-screen keyboard, which can also switch to a trackpad, in portrait and landscape |
 | 🟡 | Stylus | Writing, pressure and tilt; [attach it once first](docs/FAQ.en.md#what-if-the-stylus-does-not-write), after which it connects by itself and charges while attached; a pen whose model is not recognised needs its type set in Terminal |
 | ✅ | Keyboard cover | Works when attached and over Bluetooth when detached; Command next to the space bar and Option outside it ([copy and paste](docs/FAQ.en.md#how-do-i-copy-and-paste-on-the-official-keyboard-cover)); media keys and the Caps Lock light work |
 | ✅ | Trackpad | Works as a native trackpad: tap, drag, inertial scrolling, zoom, and three- or four-finger swipes between desktops and to Mission Control; adjustable in System Settings |
@@ -129,7 +130,7 @@ Formats, coverage and measurements for each area are in [Capabilities and figure
 | Status | Feature | Notes |
 | :---: | --- | --- |
 | ✅ | Wi‑Fi | Connects to 5 GHz open, WPA2, WPA3 and enterprise (802.1X) networks from the system Wi‑Fi menu |
-| ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, and keeps pairings across restarts |
+| ✅ | Bluetooth | Classic and LE Bluetooth; pairs with keyboards, mice and headphones, supports the microphone of AirPods, and keeps pairings across restarts |
 | 🟡 | AirDrop | Sends and receives files with nearby Macs and iPhones, with both set to Everyone; no need to sign out of the Apple Account |
 | ✅ | USB-C peripherals | USB 3 speed, with docks, keyboards, mice, the Magic Trackpad, flash drives, class-compliant headsets and sound cards, serial devices and wired iPhones; on a powered dock the picture, the peripherals and charging work at once |
 

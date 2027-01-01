@@ -15,7 +15,7 @@ This page lists the supported formats, the specifications and the measured figur
 | GPU | 14 of 14 frequency steps, 160–1100 MHz; Metal 3 and Metal 4, with 99.87% of the system's shaders compiling |
 | Video decoding | 4 of 4 formats: H.264, HEVC, VP9 and AV1 |
 | Video encoding | 2 of 2 formats: H.264 and HEVC |
-| Screen | 3392 × 2400 at 90, 120 and 144 Hz |
+| Screen | 3392 × 2400 at 60, 90, 120 and 144 Hz |
 | Speakers, microphones | 6 of 6 speakers, two microphones |
 | Cameras | 2 of 2 |
 | Sensors | Ambient light, colour temperature, acceleration and cover; the gyroscope and the magnetometer are not offered to macOS |
@@ -74,7 +74,7 @@ The GPU driver is [TurnipMetal](https://github.com/yzddmr6/TurnipMetal); its [ar
 
 | Item | Supported |
 | --- | --- |
-| Metal | Metal 3 and Metal 4; GPU families Apple 1–3, Mac 1–2, Common 1–3 and Metal 4 |
+| Metal | Metal 3 and Metal 4; GPU families Apple 1–7, Mac 1–2, Mac Catalyst 1–2, Common 1–3 and Metal 3–4 |
 | Geometry | Tessellation, object and mesh shaders, vertex amplification, variable rasterization rate |
 | Ray tracing | In hardware: triangles, bounding boxes, instances in several levels, intersection functions and queries |
 | Pixels | Tile shaders, imageblocks, raster order groups, programmable blending, 2, 4 and 8 samples |
@@ -118,7 +118,7 @@ Video is 4:2:0 and progressive in both directions. The chip has no VP9 or AV1 en
 
 | Item | Specification or figure |
 | --- | --- |
-| Built-in screen | 13.2 inches, 3392 × 2400, P3 wide colour; 90, 120 and 144 Hz, 120 Hz by default |
+| Built-in screen | 13.2 inches, 3392 × 2400, P3 wide colour; 60, 90, 120 and 144 Hz, 120 Hz by default |
 | Scaling | Five HiDPI sizes: 1908 × 1350, 1696 × 1200, 1484 × 1050, 1272 × 900 and 1060 × 750 |
 | Automatic adjustment | Automatic brightness, True Tone, Night Shift, rotation in four directions |
 | Delay from touch to picture | 6.14 ms |
@@ -154,7 +154,7 @@ Video is 4:2:0 and progressive in both directions. The chip has no VP9 or AV1 en
 | Wi‑Fi | 802.11ax, ac and n at 5 GHz, 20–160 MHz, two spatial streams |
 | Wi‑Fi speed | Link rate 1201 Mbit/s at 80 MHz; 919 Mbit/s download over one connection |
 | Wi‑Fi security | Open, WPA2, WPA3 and enterprise (802.1X), with protected management frames |
-| Bluetooth | Classic and Low Energy; A2DP for music, CVSD and wide-band mSBC for calls |
+| Bluetooth | Classic and Low Energy; A2DP for music, CVSD and wide-band mSBC for calls, AAC-ELD for the microphone of AirPods |
 | USB-C | USB 3 host; picture, devices and charging together through a dock; supplies 5 V at 1.25 A |
 | AirDrop | Files to and from Macs and iPhones nearby |
 

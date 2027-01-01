@@ -15,7 +15,7 @@
 | GPU | 14 / 14 档频率，160–1100 MHz；支持 Metal 3 与 Metal 4，系统着色器 99.87% 可以编译 |
 | 视频解码 | 4 / 4 种格式：H.264、HEVC、VP9、AV1 |
 | 视频编码 | 2 / 2 种格式：H.264、HEVC |
-| 屏幕 | 3392 × 2400，90、120、144 Hz |
+| 屏幕 | 3392 × 2400，60、90、120、144 Hz |
 | 扬声器、麦克风 | 6 / 6 个扬声器，双麦克风 |
 | 相机 | 2 / 2 颗 |
 | 传感器 | 环境光、色温、加速度、翻盖；陀螺仪与磁力计不提供给 macOS |
@@ -74,7 +74,7 @@ GPU 驱动是 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，设计、�
 
 | 项目 | 支持 |
 | --- | --- |
-| Metal | Metal 3 与 Metal 4；GPU 系列 Apple 1–3、Mac 1–2、Common 1–3、Metal 4 |
+| Metal | Metal 3 与 Metal 4；GPU 系列 Apple 1–7、Mac 1–2、Mac Catalyst 1–2、Common 1–3、Metal 3–4 |
 | 几何 | 曲面细分、对象与网格着色器、顶点放大、可变光栅化率 |
 | 光线追踪 | 硬件加速：三角形、包围盒、多级实例、相交函数与查询 |
 | 像素 | tile 着色器、imageblock、光栅顺序组、可编程混合、2 / 4 / 8 倍多重采样 |
@@ -118,7 +118,7 @@ GPU 驱动是 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，设计、�
 
 | 项目 | 规格与指标 |
 | --- | --- |
-| 内置屏幕 | 13.2 英寸，3392 × 2400，P3 广色域；90、120、144 Hz，默认 120 Hz |
+| 内置屏幕 | 13.2 英寸，3392 × 2400，P3 广色域；60、90、120、144 Hz，默认 120 Hz |
 | 缩放 | 五档 HiDPI：1908 × 1350、1696 × 1200、1484 × 1050、1272 × 900、1060 × 750 |
 | 自动调节 | 自动亮度、原彩显示、夜览、四个方向自动旋转 |
 | 触摸到画面的延迟 | 6.14 ms |
@@ -154,7 +154,7 @@ GPU 驱动是 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)，设计、�
 | Wi‑Fi | 802.11ax / ac / n，5 GHz，20–160 MHz，两条空间流 |
 | Wi‑Fi 速度 | 80 MHz 下链路速率 1201 Mbit/s，单连接下载 919 Mbit/s |
 | Wi‑Fi 安全 | 开放、WPA2、WPA3、企业（802.1X），受保护的管理帧 |
-| 蓝牙 | 经典蓝牙与低功耗蓝牙；A2DP 音乐，CVSD 与 mSBC 宽带通话 |
+| 蓝牙 | 经典蓝牙与低功耗蓝牙；A2DP 音乐，CVSD 与 mSBC 宽带通话，AirPods 麦克风使用 AAC-ELD |
 | USB-C | USB 3 主机，扩展坞上的画面、外设与充电可同时使用；对外供电 5 V 1.25 A |
 | AirDrop | 与附近的 Mac、iPhone 双向收发文件 |
 
