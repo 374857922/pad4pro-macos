@@ -14,7 +14,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 - **When it comes up**: a tap where one can type raises it, a tap elsewhere does not. It now asks the application which field has the cursor, so System Settings, the address bar of Edge, renaming in the Finder and the empty part of an editor raise it too (#1142, #1258). Of 63 taps recorded in eight applications, 1.2.0 judged ten wrongly; all are right now.
 - **With a keyboard connected**: click the keyboard icon in the menu bar, and from then on a tap in a text field raises it, until you type on the real keyboard again. A Bluetooth keyboard nearby no longer affects it (#704).
 - **Auto Keyboard** is a new switch in the panel of the menu bar; with it off, only the icon opens the keyboard.
-- **It turns into a trackpad**: tap the pointer key left of the space bar, and small buttons are easy to hit without a mouse, in portrait and landscape. One finger moves the pointer and its tap is a click; two fingers scroll and their tap is a right click; hold the left button below and move a finger to drag. An idea by @Troyezeng (#825, #1125).
+- **It turns into a trackpad**: tap the pointer key left of the space bar, and small buttons are easy to hit without a mouse, in portrait and landscape. One finger moves the pointer and its tap is a click; two fingers scroll and their tap is a right click; hold the left button below and move a finger to drag; to move a window, drag its title bar with a finger. An idea by @Troyezeng (#825, #1125).
 
 **Trackpad, keyboard cover and pen**
 
@@ -45,6 +45,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 
 - **Steadier motion**: above 90 Hz, display syncs handled more than 0.8 ms late went from 4.65% to none, found by @stmtc233 (#1256); the picture no longer begins to move with a long frame, by @scmmm; while a window is dragged or resized, a moving pointer no longer delays the picture by a frame, by @stmtc233.
 - **60 Hz** is a new refresh rate (#968).
+- **New large windows** are ready sooner: a picture the size of the screen takes 5.2 ms from its creation to its first use by the GPU, down from 7.6 ms, by @stmtc233.
 - **Video decoding**: three cases in which an application waited for seconds for a picture are fixed: the decoder gave it back empty, its message arrived while its interrupt was being cleared, or an earlier answer had come too late.
 - **External displays**: a 4K display with DSC behind a two-lane dock starts at 4K 60 Hz. Until now it started at 1440p and had to be changed in System Settings. 4K at 120 Hz is now offered by some displays of high refresh rates that lacked it, such as the 27M1 Max (#1063).
 - **Mirroring** the screen with AirPlay, or a virtual display of BetterDisplay onto a display, no longer ends the desktop session (#983), in part by @percyHu1997.
