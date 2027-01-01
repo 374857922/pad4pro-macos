@@ -27,16 +27,18 @@ inline uint32_t adreno830ScaleSource(const GpuScale &r)
  * filter works on the encoded values, as the scaler of the panel's pipes does: the engine is told of no sRGB curve to undo. Returns the
  * number of words. */
 enum : size_t {Adreno830ScaleWords=128};               /* room for all of it */
+/* A destination other than the display's picture. fill: the rectangle gets black, in the format's units, instead of the source. */
 struct Adreno830Output {
     SurfacePixels pixels;
-    uint32_t format;
-    bool clear;
+    uint32_t format,black;
+    bool fill,nearest;
 };
 inline size_t adreno830ScaleWords(const GpuScale &r,uint64_t from,uint64_t to,uint32_t *out,const Adreno830Output *output=nullptr)
 {
     const SurfacePixels &in=r.pixels,made=output?output->pixels:gpuScalePixels(r.targetWidth,r.targetHeight);
     const uint32_t format=output?output->format:A8XX_FMT6_10_10_10_2_UNORM_DEST|A8XX_A2D_BUFFER_UBWC;
-    const uint32_t control=A8XX_A2D_BLT_CNTL(format,A8XX_R2D_FLOAT16);
+    const bool eight=(format&0xff)==A8XX_FMT6_8_8_8_8_UNORM;   /* a colour: as they are; any other format through half floats */
+    const uint32_t control=A8XX_A2D_BLT_CNTL(format,eight?A8XX_R2D_UNORM8:A8XX_R2D_FLOAT16);
     size_t count=0;
     const auto packet=[&](auto header,uint32_t what,auto... words) {
         const uint32_t all[]={0,uint32_t(words)...};
@@ -65,19 +67,25 @@ inline size_t adreno830ScaleWords(const GpuScale &r,uint64_t from,uint64_t to,ui
     reg(A8XX_RB_CCU_CACHE_CNTL,A830_RB_CCU_CACHE_CNTL_SYSMEM);
     reg(A8XX_RB_A2D_PIXEL_CNTL,0);
     reg(A8XX_TPL1_A2D_BLT_CNTL,A8XX_TPL1_A2D_BLT_CNTL_TYPE(A8XX_TEX_2D));
-    reg(A8XX_SP_A2D_OUTPUT_INFO,A8XX_SP_A2D_OUTPUT_INFO_VALUE(A8XX_OUTPUT_IFMT_2D_FLOAT,A8XX_FMT6_16_16_16_16_FLOAT));
+    reg(A8XX_SP_A2D_OUTPUT_INFO,A8XX_SP_A2D_OUTPUT_INFO_VALUE(A8XX_OUTPUT_IFMT_2D_FLOAT,eight?A8XX_FMT6_8_8_8_8_UNORM:A8XX_FMT6_16_16_16_16_FLOAT));
     const uint64_t source=from+in.offset,target=to+made.offset;
     reg(A8XX_RB_A2D_DEST_BUFFER_INFO,format,target,target>>32,made.bytesPerRow>>6);
     flags(A8XX_RB_A2D_DEST_FLAG_BUFFER_BASE,to,made);
-    if((!output || output->clear) && (uint32_t(r.destination.w)!=r.targetWidth || uint32_t(r.destination.h)!=r.targetHeight)) {
-        reg(A8XX_RB_A2D_CLEAR_COLOR_DW0,0,0,0,0);
-        draw(control,{0,0,int32_t(r.targetWidth),int32_t(r.targetHeight)});
+    if(output && output->fill) {
+        reg(A8XX_RB_A2D_CLEAR_COLOR_DW0,output->black,output->black,output->black,eight?0xff:0x3c00);
+        draw(control,r.destination);
+    }else {
+        if(!output && (uint32_t(r.destination.w)!=r.targetWidth || uint32_t(r.destination.h)!=r.targetHeight)) {
+            reg(A8XX_RB_A2D_CLEAR_COLOR_DW0,0,0,0,0);
+            draw(control,{0,0,int32_t(r.targetWidth),int32_t(r.targetHeight)});
+        }
+        const uint32_t filter=output && output->nearest?A8XX_A2D_SRC_NEAREST:A8XX_A2D_SRC_LINEAR;
+        reg(A8XX_TPL1_A2D_SRC_TEXTURE_INFO,filter|adreno830ScaleSource(r),r.width|r.height<<15,source,source>>32,in.bytesPerRow<<3);
+        flags(A8XX_TPL1_A2D_SRC_FLAG_BASE,from,in);
+        const GpuScale::Box &s=r.source;
+        reg(A8XX_GRAS_A2D_SRC_XMIN,s.x<<8,(s.x+s.w-1)<<8,s.y<<8,(s.y+s.h-1)<<8);
+        draw(control&~A8XX_A2D_BLT_CNTL_SOLID,r.destination);
     }
-    reg(A8XX_TPL1_A2D_SRC_TEXTURE_INFO,A8XX_A2D_SRC_LINEAR|adreno830ScaleSource(r),r.width|r.height<<15,source,source>>32,in.bytesPerRow<<3);
-    flags(A8XX_TPL1_A2D_SRC_FLAG_BASE,from,in);
-    const GpuScale::Box &s=r.source;
-    reg(A8XX_GRAS_A2D_SRC_XMIN,s.x<<8,(s.x+s.w-1)<<8,s.y<<8,(s.y+s.h-1)<<8);
-    draw(control&~A8XX_A2D_BLT_CNTL_SOLID,r.destination);
     op(A8XX_PM4_CP_EVENT_WRITE7,A8XX_EVENT_CCU_CLEAN_COLOR);
     return count;
 }
@@ -85,10 +93,12 @@ inline size_t adreno830ScaleWords(const GpuScale &r,uint64_t from,uint64_t to,ui
 /* The one who scales is a client of the device like any program. Its jobs go to the desktop's ring, behind the compositor's. */
 class Adreno830Scaler final {
     struct Target {IOBufferMemoryDescriptor *memory;GpuBoCreated bo;};
+    enum : uint64_t {Jobs=32,JobBytes=Adreno830ScaleWords*4};          /* in line at a time, each with words of its own */
     GpuDevice *device_=nullptr;
     GpuConnection *connection_=nullptr;
     GpuQueueCreated queue_{};
     GpuBoCreated words_{};
+    uint64_t last_=0;                                  /* the queue's value once the newest job is done */
     Target targets_[2]={};                             /* the display draws into two in turn */
     unsigned next_=0;
 
@@ -118,9 +128,9 @@ public:
     /* The connection is the scaler's from here on: one of a render server. */
     IOReturn start(GpuDevice *device,GpuConnection *connection)
     {
-        device_=device;connection_=connection;
+        device_=device;connection_=connection;last_=0;
         IOReturn status=device->createQueue(connection,&queue_);
-        if(!status)status=device->createBo(connection,kernel_task,{0,GpuPageSize,GpuBoNew,GpuBoCached|GpuBoGpuReadOnly},&words_);
+        if(!status)status=device->createBo(connection,kernel_task,{0,Jobs*JobBytes,GpuBoNew,GpuBoCached|GpuBoGpuReadOnly},&words_);
         if(status)stop();
         return status;
     }
@@ -143,23 +153,34 @@ public:
         status=adreno830ScaleSource(r) && r.source.in(r.width+(r.width&1),r.height) && r.destination.in(r.targetWidth,r.targetHeight) && gpuScaleBytes(r.pixels,r.height)<=bytes?
             reach(r.target,gpuScaleBytes(gpuScalePixels(r.targetWidth,r.targetHeight),r.targetHeight),&target):kIOReturnBadArgument;
         GpuBoCreated to{};to.iova=target;
-        if(!status)status=submit(r,source,to,nullptr);
-        device_->closeHandle(connection_,source.handle);
+        uint64_t job=0;
+        if(!status)status=submit(r,source,to,nullptr,&job);
+        device_->closeHandle(connection_,source.handle);   /* the job has the surface */
+        return status?status:finish(job);
+    }
+    /* Whether submit() has words for one more job. */
+    bool room() const {return !connection_ || last_-connection_->slots.load(queue_.value_slot)<Jobs;}
+    /* A target without a handle is not a surface, whose users wait for each other. job: for finish(). */
+    IOReturn submit(const GpuScale &r,const GpuBoCreated &source,const GpuBoCreated &target,const Adreno830Output *output,uint64_t *job)
+    {
+        const uint64_t at=last_%Jobs*JobBytes;
+        const size_t words=adreno830ScaleWords(r,source.iova,target.iova,reinterpret_cast<uint32_t *>(words_.cpu+at),output);
+        struct {GpuSubmit job;GpuIb ib;GpuSurfaceUse uses[2];} request={{queue_.handle,1,0,0,0},{words_.iova+at,uint32_t(words),GpuIbBegins},{}};
+        uint16_t uses=0;
+        if(source.handle)request.uses[uses++]={source.handle,GpuSurfaceRead,0};
+        if(target.handle)request.uses[uses++]={target.handle,GpuSurfaceWrite,0};
+        request.job.surfaces=uses;
+        const IOReturn status=device_->submit(connection_,&request,sizeof request-(2-uses)*sizeof(GpuSurfaceUse),&last_);
+        *job=last_;
         return status;
     }
-    /* The caller owns both handles. A later reader of the target must wait even on another ring. */
-    IOReturn submit(const GpuScale &r,const GpuBoCreated &source,const GpuBoCreated &target,const Adreno830Output *output)
+    /* Until the GPU is done with the job. */
+    IOReturn finish(uint64_t job)
     {
-        const size_t words=adreno830ScaleWords(r,source.iova,target.iova,reinterpret_cast<uint32_t *>(words_.cpu),output);
-        const struct {GpuSubmit job;GpuIb ib;GpuSurfaceUse uses[2];} request={{queue_.handle,1,uint16_t(output?2:1),0,0},
-            {words_.iova,uint32_t(words),GpuIbBegins},{{source.handle,GpuSurfaceRead,0},{target.handle,GpuSurfaceWrite,0}}};
-        uint64_t value=0;
-        IOReturn status=device_->submit(connection_,&request,sizeof request-(output?0:sizeof(GpuSurfaceUse)),&value);
-        const struct {GpuWait wait;GpuPoint point;} done={{UINT64_MAX,1,0},{queue_.handle,value}};
-        /* GpuDevice::sleep returns Timeout on a signal even with no deadline. Only the fence releases words_. */
-        if(!status)do {status=device_->wait(connection_,&done,sizeof done);} while(status==kIOReturnTimeout);
-        /* Skipped: it hung the GPU, or there was no memory for the surface. */
-        return !status && connection_->slots.load(queue_.fault_slot)==value?kIOReturnIOError:status;
+        const struct {GpuWait wait;GpuPoint point;} done={{UINT64_MAX,1,0},{queue_.handle,job}};
+        const IOReturn status=device_->wait(connection_,&done,sizeof done);
+        /* Skipped: it hung the GPU, or there was no memory for the surface. What is in line behind it is skipped with it. */
+        return !status && connection_->slots.load(queue_.fault_slot)>=job?kIOReturnIOError:status;
     }
 };
 #endif

@@ -39,6 +39,7 @@ This release reworks when the on-screen keyboard comes up and how the tablet is 
 - **60 Hz** is a new refresh rate (#968).
 - **Video decoding**: three cases in which an application waited for seconds for a picture are fixed: the decoder gave it back empty, its message arrived while its interrupt was being cleared, or an earlier answer had come too late.
 - **External displays**: a 4K display with DSC behind a two-lane dock starts at 4K 60 Hz. Until now it started at 1440p and had to be changed in System Settings. 4K at 120 Hz is now offered by some displays of high refresh rates that lacked it, such as the 27M1 Max (#1063).
+- **Mirroring** the screen with AirPlay, or a virtual display of BetterDisplay onto a display, no longer ends the desktop session (#983), in part by @percyHu1997.
 - **The graphics driver** is TurnipMetal 1.3.0. It reports the capabilities of the families Apple 4 to Apple 6, and more of the system uses the code written for Apple's GPUs. See its [changelog](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
 
 **System performance**
