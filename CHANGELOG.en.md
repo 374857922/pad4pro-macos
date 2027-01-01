@@ -57,6 +57,8 @@ Speculative loads and stores are on as they are on Apple's chips. On the same ta
 - **AirPods** work as a microphone (#710).
 - **After waking**, Wi-Fi is connected again in about 2 seconds, 7 in 1.2.0.
 - **AirDrop** uses the right rates with devices that only have earlier ones and connects reliably when files go back and forth; a network that refuses the tablet is reported at once. By @lester2pastm. Wi-Fi networks whose name ends in a space can be joined, by @cyq1017.
+- **After a rekey** the management frames of the access point are no longer dropped: networks with protected management frames change their keys from time to time, and those frames were then taken for replays; by @jimmytheshoebill.
+- While AirDrop is on and has found no device nearby yet, the Wi-Fi driver wakes for the next sync frame and no longer every 2 ms, by @zhang09140438-star.
 
 **Charging, cameras and sensors**
 
