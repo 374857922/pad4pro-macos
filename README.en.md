@@ -269,3 +269,13 @@ Original code is BSD-2-Clause-Patent, XNU patches APSL-2.0, code taken from Linu
 - This project is not affiliated with or endorsed by Apple, Qualcomm or OnePlus. macOS is a trademark of Apple Inc. This repository neither contains nor distributes Apple binaries or macOS system files; you obtain the system files from Apple locally, must comply with Apple's software license agreements when using them, and are responsible for confirming that you do.
 
 </details>
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=yzddmr6%2Fonepluspad-2pro-macos&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=yzddmr6/onepluspad-2pro-macos&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=yzddmr6/onepluspad-2pro-macos&type=date&legend=top-left" />
+    <img alt="The stars of this project over time" src="https://api.star-history.com/chart?repos=yzddmr6/onepluspad-2pro-macos&type=date&legend=top-left" />
+  </picture>
+</a>

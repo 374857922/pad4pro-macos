@@ -267,3 +267,13 @@
 - 本项目与 Apple、Qualcomm、OnePlus 都没有关联，也没有得到它们的认可。macOS 是 Apple Inc. 的商标。本仓库不包含、也不分发 Apple 的二进制文件和 macOS 系统文件；系统文件由你在本地从 Apple 获取，使用时须遵守 Apple 的软件许可协议，是否符合由你自己确认。
 
 </details>
+
+## Star 曲线
+
+<a href="https://www.star-history.com/?repos=yzddmr6%2Fonepluspad-2pro-macos&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=yzddmr6/onepluspad-2pro-macos&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=yzddmr6/onepluspad-2pro-macos&type=date&legend=top-left" />
+    <img alt="本项目 star 数随时间变化的曲线" src="https://api.star-history.com/chart?repos=yzddmr6/onepluspad-2pro-macos&type=date&legend=top-left" />
+  </picture>
+</a>
