@@ -36,6 +36,7 @@ struct ChargeModel {
     Levers levers;
     CellSample sample = {};           // the last good one
     bool online = false, portConnected = false, held = false, stallOff = false;
+    unsigned holdLevel = 0;           // the level in 0.01 % that Facts::chargeHold keeps, 0 none
     // At the charge limit a SUPERVOOC session stays open and carries the tablet (PumpWant::bypass), except while the
     // level crept up to limit + 1 %, until limit - 1 %, or the cell got too warm, until it is below cooledTemp.
     bool bypassCapped = false, bypassWarm = false;
@@ -77,6 +78,11 @@ struct ChargeModel {
     // Ours: 1 %, the step of a gauge that reports whole percent. An idle tablet takes less than SUPERVOOC's least 1 A.
     static constexpr unsigned kBypassDelta = 100;
     static bool validLimit(unsigned n) { return n == 0 || (n >= kLimitMin && n <= kLimitMax); }
+    // Where charging stops, in 0.01 %: the lower of the user's limit and the held level, 0 for neither.
+    unsigned endLevel(const Facts &f) const {
+        const unsigned user = validLimit(f.limit) && f.limit < kLimitMax ? f.limit * 100 : 0;
+        return holdLevel && (!user || holdLevel < user) ? holdLevel : user;
+    }
     bool full() const { return online && cell.charged(sample.soc); }
     bool raised(const Facts &f) const { return online && supply.raisedPath() && supply.risen(f); }
     // The input is changing: a 9 V request taken while VBUS is not there
@@ -179,14 +185,20 @@ struct ChargeModel {
         }
         ppsCaps(f, s);
         if (hold) { bypassActive = false; publish(now); return {}; }
+        if (!online || !f.chargeHold) {
+            if (holdLevel) held = false;   // the hysteresis was the hold's, not the limit's
+            holdLevel = 0;
+        } else if (!holdLevel && f.battery.known) {
+            holdLevel = f.battery.capacity;
+        }
+        const unsigned end = endLevel(f);
         if (f.battery.known)
-            held = validLimit(f.limit) && f.limit && f.limit < kLimitMax &&
-                (f.battery.capacity >= f.limit * 100 || (held && f.battery.capacity >= (f.limit - kLimitDelta) * 100));
+            held = end && (f.battery.capacity >= end || (held && f.battery.capacity + kLimitDelta * 100 >= end));
         if (!online || !held) {
             bypassCapped = bypassWarm = false;
         } else if (f.battery.known) {
-            if (f.battery.capacity >= f.limit * 100 + kBypassDelta) bypassCapped = true;
-            else if (f.battery.capacity <= f.limit * 100 - kBypassDelta) bypassCapped = false;
+            if (f.battery.capacity >= end + kBypassDelta) bypassCapped = true;
+            else if (f.battery.capacity + kBypassDelta <= end) bypassCapped = false;
             if (f.battery.temp < PumpRoute::cooledTemp) bypassWarm = false;
             else if (f.battery.temp >= PumpRoute::warmTemp && !pumpCell(f)) bypassWarm = true;
         }
@@ -860,8 +872,7 @@ private:
         supply.unplug(now);
         if (cell.phase == Cell::Off) return false;
         releasing = true;
-        releaseEnable = cell.phase != Cell::Full && !cell.overVoltage &&
-            cell.tempRegion > 0 && cell.tempRegion < 8 && !held;
+        releaseEnable = cell.phase != Cell::Full && !cell.overVoltage && cell.tempRegion > 0 && cell.tempRegion < 8;
         return false;
     }
 
@@ -945,7 +956,7 @@ private:
         c.phase = Cell::Normal; c.disable = true; c.fvMv = c.normalFvMv; c.fccMa = 0;
         cellPlan(c, true, p);
         p.disableFirst = !levers.applied[ChgEn].known || !levers.same(Fv, floatMv(c.normalFvMv));
-        p.enable = {true, releaseEnable && levers.same(Fv, floatMv(c.normalFvMv))};
+        p.enable = {true, releaseEnable && !held && levers.same(Fv, floatMv(c.normalFvMv))};
     }
 
     // Battery-side limit: during a PPS session the session's cell row

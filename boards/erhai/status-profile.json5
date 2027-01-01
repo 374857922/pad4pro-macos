@@ -69,6 +69,17 @@
       // mA in all, in the driver's 20 mA steps up to the LEDs' rating.
       levels: [100, 300, 600, 1000],
     },
+    {
+      id: "charge-hold",
+      kind: "iokit-level",
+      label: { en: "Bypass Power", "zh-Hans": "直供电", "zh-Hant": "直供電" },
+      symbol: "powerplug",
+      // Holds the charge where it is, so that the charger powers the tablet and not the battery. Unplugging ends it.
+      iokit: "ErhaiPower",
+      set: "erhai-charge-hold",
+      level: "ChargeHold",
+      levels: [1],
+    },
   ],
   boot_switch: {
     iokit: "ErhaiBootMailbox",

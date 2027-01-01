@@ -1074,6 +1074,54 @@ int main() {
         ea.run(5000, 1000);
         assert(ea.m.supply.pump.open && ea.m.supply.pump.acked && ea.m.pumpOpenTimeouts == 0);
     }
+    {   // The user's hold: the level of that moment is where charging stops while the source is there. An open SUPERVOOC
+        // session goes over to the bypass, and its adapter's own reset is no removal.
+        Sim s; s.brick(); s.f.usb.cidKnown = true; s.f.usb.cid = 1;
+        s.f.limit = 80; s.f.battery.capacity = 6340; s.f.battery.mv = 4050;
+        s.tick(1000);
+        s.f.pump.responded = s.f.pump.delivering = s.f.pump.needsBuckOff = true; s.f.usb.ibusUA = 0; s.tick(1000);
+        s.f.pump.buckReady = true; s.tick(1000);
+        assert(!s.m.held && !s.m.holdLevel && s.m.pumpWant.session && !s.m.pumpWant.bypass);
+        const uint32_t openSeq = s.m.supply.pump.openSeq;
+        s.f.chargeHold = true; s.tick(1000); s.tick(1000);
+        assert(s.m.held && s.m.holdLevel == 6340 && s.m.bypassActive && s.m.supply.pump.openSeq == openSeq);
+        s.f.battery.capacity = 6439; s.tick(1000); assert(s.m.bypassActive);
+        s.f.battery.capacity = 6440; s.tick(1000); assert(s.m.bypassCapped && !s.m.pumpWant.session);
+        s.f.battery.capacity = 6240; s.tick(1000); s.tick(1000);
+        assert(!s.m.bypassCapped && s.m.pumpWant.bypass && s.m.holdLevel == 6340);
+        s.f.usb.online = false; s.f.usb.vbusUV = 400000; s.f.port.connected = false; s.run(1150, 575);
+        assert(s.m.online && s.m.held && s.m.holdLevel == 6340);
+        s.f.usb.online = true; s.f.usb.vbusUV = 5000000; s.f.port.connected = true; s.run(3000, 1000);
+        assert(s.m.held && s.m.holdLevel == 6340 && s.m.pumpWant.bypass);
+        // Unplugged it ends, and the next source charges; the driver takes the request back.
+        s.f.usb.cid = 0; s.f.usb.online = false; s.f.usb.vbusUV = 0; s.f.port.connected = false; s.run(3000, 1000);
+        assert(!s.m.online && !s.m.held && !s.m.holdLevel && s.lastEnable() == 1);
+        s.f.chargeHold = false;
+        s.f.usb.cid = 1; s.f.usb.online = true; s.f.usb.vbusUV = 5000000; s.f.port.connected = true; s.run(3000, 1000);
+        assert(!s.m.held && s.m.pumpWant.session && !s.m.pumpWant.bypass && s.lastEnable() == 1);
+
+        // Within the limit's own 5 %: after the hold the charge goes on to the limit.
+        for (const bool unplug : {false, true}) {
+            Sim u; u.dcp(); u.f.limit = 80; u.f.battery.capacity = 7700; u.f.chargeHold = true; u.tick();
+            assert(u.m.held && u.lastEnable() == 0);
+            u.f.battery.capacity = 7200; u.tick(); assert(u.m.held);
+            u.f.battery.capacity = 7199; u.tick(); assert(!u.m.held && u.m.holdLevel == 7700 && u.lastEnable() == 1);
+            u.f.battery.capacity = 7700; u.tick(); assert(u.m.held && u.lastEnable() == 0);
+            if (unplug) { u.f.usb.online = u.f.port.connected = false; u.tick(); u.f.usb.online = u.f.port.connected = true; }
+            u.f.chargeHold = false; u.tick();
+            assert(!u.m.held && u.lastEnable() == 1);
+            u.f.battery.capacity = 8000; u.tick(); assert(u.m.held && u.lastEnable() == 0);
+        }
+        // Below the least limit, and where the limit is the lower one.
+        Sim lo; lo.dcp(); lo.f.battery.capacity = 1234; lo.f.chargeHold = true; lo.tick();
+        assert(lo.m.held && lo.m.holdLevel == 1234 && lo.lastEnable() == 0);
+        Sim hi; hi.dcp(); hi.f.limit = 80; hi.f.battery.capacity = 8500; hi.f.chargeHold = true; hi.tick();
+        hi.f.battery.capacity = 7500; hi.tick(); assert(hi.m.held);
+        hi.f.battery.capacity = 7499; hi.tick(); assert(!hi.m.held && hi.m.holdLevel == 8500 && hi.lastEnable() == 1);
+        // Without a source there is nothing to hold.
+        Sim off; off.f.usb.online = off.f.port.connected = false; off.f.chargeHold = true; off.tick();
+        assert(!off.m.online && !off.m.holdLevel && !off.m.held);
+    }
     {   // The port's notifications: enabled, and every one acknowledged, also one that comes while a request is out or its answer is lost.
         UsbcPan pan; uint8_t out[UsbcPan::kRequestBytes], note[32] = {}, answer[16] = {};
         for (uint8_t *m : {note, answer}) pbat_put32(m, USBC_PAN_OWNER);
@@ -1093,7 +1141,7 @@ int main() {
         assert(!pan.receive(note, 12) && !pan.receive(note, 11));
         note[0] ^= 1; assert(!pan.receive(note, 32));
     }
-    puts("PASS: source paths, 9 V fallback and backoff, cell supervision, warm full, hold, refused and lost writes, readback, transport and removal, "
+    puts("PASS: source paths, 9 V fallback and backoff, cell supervision, warm full, limit and hold, refused and lost writes, readback, transport and removal, "
          "pump sessions, retries, protections, buck tail, source reset, guessed sources, close and open timeouts, stale reports, "
          "QC detection, rise and failure, PPS entry, requests, buck, 3 A and 5 A sources, revert and hand-over, retry slot, "
          "refusals, exhausted, close timeout, SUPERVOOC first, removal");
