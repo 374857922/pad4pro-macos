@@ -611,7 +611,8 @@ mkdir -p "$OUT/host/IOKit"
 echo '#include "GpuHost.h"' > "$OUT/host/IOKit/IOTypes.h"
 flags="-O1 -DGPU_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -I$t/tests/kernel -Idrivers/common/include -Idrivers/common/rpmh -I$t/kernel -I$g/adreno830 -I$p"
 cc -std=c11 $flags -c "$p/Sm8750Rpmh.c" -o "$OUT/rpmh.o"
-c++ -std=c++23 $flags drivers/soc/gpu/tests/bandwidth-votes.cpp "$p/Sm8750BandwidthVotes.cpp" "$OUT/rpmh.o" -pthread -o "$OUT/t"
+# The driver's mutex is a pointer on the tablet and std::mutex with its owner's id here, which has no constant initializer.
+c++ -std=c++23 -Dconstinit= $flags drivers/soc/gpu/tests/bandwidth-votes.cpp "$p/Sm8750BandwidthVotes.cpp" "$OUT/rpmh.o" -pthread -o "$OUT/t"
 ASAN_OPTIONS=detect_leaks=0 "$OUT/t"
 '''
 
