@@ -533,7 +533,10 @@ tx_offset2 = [0, 0, 0, 0, 0]
 tx_lane = [255, 1, 2, 0, 0]
 micbias_mv = 2700
 adc_gain = 13
-decimator_gain_db = 28
+# What the decimator clips stays clipped. "Hey Siri" hears the sound at the decimator's gain; recordings have recording_gain_db in
+# all at full input volume, the decimator's share included.
+decimator_gain_db = 8
+recording_gain_db = 28
 # Fixed analog paths: AMIC, ADC, micbias, TX decimator (zero-based).
 paths = [[1, 1, 1, 0], [5, 4, 3, 1]]
 # Linux leaves the BOB buck-boost output at the existing system set point.

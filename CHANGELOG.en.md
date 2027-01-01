@@ -68,6 +68,7 @@ Speculative loads and stores are on as they are on Apple's chips. On the same ta
 
 - **SUPERVOOC chargers** start fast charging again after they reset themselves, in part by @wuyi-levard.
 - **Cameras**: the rear camera of some tablets could not focus; it does now (#1193). A camera opens again after it was closed instead of being reported as in use, traced by @flashermaster (#1279), and the camera bus recovers after it got stuck, by @cyq1017. The command line tool `erhai-camera` now needs `sudo`; for applications macOS asks for permission as before.
+- **Microphones**: what “Hey Siri” hears no longer changes with the input volume (#1252), and loud sound is recorded without distortion once the input volume is turned down.
 - “Hey Siri” no longer misses a call right after it starts to listen, and the count of video buffers is right, by @cyq1017; a temperature that cannot be read is no longer shown with its old value, by @lester2pastm; the memory for automatic brightness and rotation comes from the system, by @snwct.
 
 **Updating from an earlier version**

@@ -376,13 +376,14 @@ c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
 
 [[test]]
 name = "audio-output-volume"
-paths = ["drivers/soc/audio/OutputVolume.h", "drivers/soc/audio/CapturePipeline.cpp", "drivers/soc/audio/Sm8750Audio/AudioCapture.h", "drivers/soc/audio/ErhaiAudio.cpp", "drivers/soc/audio/tests/", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/soc/audio/Sm8750Audio/AudioLevelDictionary.h", "drivers/soc/audio-output/compile.py"]
+paths = ["drivers/soc/audio/OutputVolume.h", "drivers/soc/audio/CapturePipeline.cpp", "drivers/soc/audio/Sm8750Audio/AudioCapture.h", "drivers/soc/audio/ErhaiAudio.cpp", "drivers/soc/audio/tests/", "drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp", "drivers/soc/audio/Sm8750Audio/AudioLevelDictionary.h", "drivers/soc/audio-input/board-header.py", "drivers/soc/audio-output/compile.py", "boards/erhai/board.toml"]
 run = '''
 ! grep -q 'int(vol)/100' drivers/soc/audio/ErhaiAudio.cpp || exit 1
 grep -q 'erhai_output_volume_q15' drivers/soc/audio/ErhaiAudio.cpp
-grep -q 'sm8750_audio_input_q15' drivers/soc/audio/CapturePipeline.cpp
+grep -q 'sm8750_audio_recorded_sample(plain\[i\],gain,micboard::recording_makeup_q12)' drivers/soc/audio/CapturePipeline.cpp
 grep -q 'erhai_output_level_dictionary' drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp
-c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio drivers/soc/audio/tests/output_volume.cpp -lm -o "$OUT/t"
+python3 drivers/soc/audio-input/board-header.py boards/erhai/board.toml "$OUT/ErhaiMicBoard.h"
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio -I"$OUT" drivers/soc/audio/tests/output_volume.cpp -lm -o "$OUT/t"
 "$OUT/t"
 '''
 
@@ -412,6 +413,7 @@ d=drivers/soc/audio/Sm8750Audio/Sm8750AudioDevice.cpp
 grep -q '!sm8750_audio_client_type_allowed(type, isInput)) return' "$d"
 grep -q 'isTap && !sm8750_audio_tap_selector_allowed(selector)) return' "$d"
 grep -q 'options = isTap ? kIOMapReadOnly : 0' "$d"
+grep -q 'return tap ? tapRing : ring;' "$d"
 test "$(grep -c '"is running", runningForHal()' "$d")" = 3
 c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Idrivers/soc/audio drivers/soc/audio/tests/input_tap.cpp -o "$OUT/t"
 "$OUT/t"
