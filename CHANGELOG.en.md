@@ -3,6 +3,72 @@
 
 [中文](CHANGELOG.md)
 
+## 1.3.0
+
+2027-01-02
+
+This release reworks when the on-screen keyboard comes up and how the tablet is updated: a tap where one can type raises the keyboard, and a new version is installed with one click on the desktop. Pinching on the trackpad responds sooner, AirPods work as a microphone, and system calls and starting programs are faster.
+
+**On-screen keyboard**
+
+- **When it comes up**: a tap where one can type raises it, a tap elsewhere does not. It now asks the application which field has the cursor, so System Settings, the address bar of Edge, renaming in the Finder and the empty part of an editor raise it too (#1142, #1258). Of 63 taps recorded in eight applications, 1.2.0 judged ten wrongly; all are right now.
+- **With a keyboard connected**: click the keyboard icon in the menu bar, and from then on a tap in a text field raises it, until you type on the real keyboard again. A Bluetooth keyboard nearby no longer affects it (#704).
+- **Auto Keyboard** is a new switch in the panel of the menu bar; with it off, only the icon opens the keyboard.
+
+**Trackpad, keyboard cover and pen**
+
+- **Pinching to zoom** starts sooner (#980): after about 16 ms for a quick pinch, 100 ms in 1.2.0, and after about 57 ms for a slow one, 235 ms in 1.2.0.
+- **Four-finger gestures**: pinching with a thumb and three fingers opens Apps, and spreading them shows the desktop (#1071). With a thumb resting on the trackpad, the pointer and the click work as usual.
+- **The trackpad** reports 120 times a second, can be used right after typing, and leaves out only the palm that touches it, by @stmtc233. At the same setting the pointer is a little faster than before.
+- **With the keyboard cover folded behind the tablet**, the picture turns with the tablet (#1261).
+- **Pens**: tilt is accurate, by @John962-65; the OPPO Pencil 2 (Type-C) works (#1158); a first-generation OnePlus Pencil is noticed when it is attached, in part by @PomaLora and @ChromeTokyo (#1104); there is no pointer under the tip while writing (#625); connecting a OnePlus Pencil no longer opens the Keyboard Setup Assistant, by @cyq1017.
+
+**Updates and downloads**
+
+- **Updating on the desktop**: click Update in the panel of the menu bar. The download runs on the desktop, then the tablet restarts, installs and comes back to the desktop without another question. The update from 1.2.0 to this version still takes the earlier steps.
+- **Downloads** go on from where they broke off. Third-party mirrors of GitHub can be allowed, and the fastest is chosen; by default only GitHub is used. Every file is checked against the checksum from GitHub.
+- **Fresh installation**: on some tablets it stopped halfway and Android could only start its recovery, because of a wrong entry in the partition table they come with; fixed (#1283). On some tablets the installation environment had a dark screen; fixed (#1282).
+- **When a new version does not start**, the tablet stays on the previous one, and the menu bar says so, until the next update. A partition you added yourself no longer stops an update.
+
+**Display, graphics and touch**
+
+- **Steadier motion**: above 90 Hz, display syncs handled more than 0.8 ms late went from 4.65% to none, found by @stmtc233 (#1256); the picture no longer begins to move with a long frame, by @scmmm; while a window is dragged or resized, a moving pointer no longer delays the picture by a frame, by @stmtc233.
+- **60 Hz** is a new refresh rate (#968).
+- **The graphics driver** is TurnipMetal 1.3.0. It reports the capabilities of the families Apple 4 to Apple 6, and more of the system uses the code written for Apple's GPUs. See its [changelog](https://github.com/yzddmr6/TurnipMetal/blob/main/CHANGELOG.en.md).
+
+**System performance**
+
+Speculative loads and stores are on as they are on Apple's chips. On the same tablet, before and after:
+
+| | Change |
+| --- | ---: |
+| Touching a page of memory for the first time | 11.5% faster |
+| Starting and ending a process | 11% faster |
+| Opening, querying and closing a file | 8% faster |
+| Passing data through a pipe | 6% faster |
+| Walking directories with `find` | 13% faster |
+
+- Programs that split work by processor cluster are no longer ended by the system, and content written past the end of a mapped file no longer makes saving fail.
+- **Password dialogs** of Passwords, System Settings and other applications accept the right login password; after 15 wrong ones in a row, each takes five seconds.
+
+**Bluetooth and Wi-Fi**
+
+- **AirPods** work as a microphone (#710).
+- **After waking**, Wi-Fi is connected again in about 2 seconds, 7 in 1.2.0.
+- **AirDrop** uses the right rates with devices that only have earlier ones and connects reliably when files go back and forth; a network that refuses the tablet is reported at once. By @lester2pastm. Wi-Fi networks whose name ends in a space can be joined, by @cyq1017.
+
+**Charging, cameras and sensors**
+
+- **SUPERVOOC chargers** start fast charging again after they reset themselves, in part by @wuyi-levard.
+- **Cameras**: the rear camera of some tablets could not focus; it does now (#1193). A camera opens again after it was closed instead of being reported as in use, traced by @flashermaster (#1279), and the camera bus recovers after it got stuck, by @cyq1017. The command line tool `erhai-camera` now needs `sudo`; for applications macOS asks for permission as before.
+- “Hey Siri” no longer misses a call right after it starts to listen, and the count of video buffers is right, by @cyq1017; a temperature that cannot be read is no longer shown with its old value, by @lester2pastm; the memory for automatic brightness and rotation comes from the system, by @snwct.
+
+**Updating from an earlier version**
+
+- From 1.2.0, update to this version with "Install and update" in the boot menu once more; later versions can be installed from the desktop.
+- Staying on the previous version when a new one does not start begins with the next update after this one.
+- With Ubuntu on the same tablet, run `sudo tools/boot-switch/linux/install` in Ubuntu once after the update: the old one clears the count of failed starts whenever Ubuntu starts, and the tablet would not go back to the previous version.
+
 ## 1.2.0
 
 2026-12-31
