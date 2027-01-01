@@ -1118,6 +1118,17 @@ int main() {
         Sim hi; hi.dcp(); hi.f.limit = 80; hi.f.battery.capacity = 8500; hi.f.chargeHold = true; hi.tick();
         hi.f.battery.capacity = 7500; hi.tick(); assert(hi.m.held);
         hi.f.battery.capacity = 7499; hi.tick(); assert(!hi.m.held && hi.m.holdLevel == 8500 && hi.lastEnable() == 1);
+        // A charge that had ended, full or in a pump session's tail: 1 % below the held level the bypass starts again,
+        // and nothing charges.
+        for (const bool full : {true, false}) {
+            Sim e; e.brick(); e.f.battery.capacity = full ? 10000 : 9000; e.f.battery.mv = full ? 4490 : 4400;
+            e.tail(); e.run(400000); e.f.chargeHold = true; e.run(20000);
+            assert(e.m.held && e.m.supply.pump.tail && (e.m.cell.phase == Cell::Full) == full && !e.m.pumpWant.session);
+            const size_t at = e.mark();
+            e.f.battery.capacity -= 99; e.run(20000); assert(!e.m.pumpWant.session);
+            e.f.battery.capacity -= 1; e.run(20000);
+            assert(e.m.held && e.m.pumpWant.session && e.m.pumpWant.bypass && e.find(ChgEn, 1, at) < 0);
+        }
         // Without a source there is nothing to hold.
         Sim off; off.f.usb.online = off.f.port.connected = false; off.f.chargeHold = true; off.tick();
         assert(!off.m.online && !off.m.holdLevel && !off.m.held);

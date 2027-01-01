@@ -892,6 +892,9 @@ private:
             cell.update(sample, now);
             cell.chargeTime(now);
         } else {
+            // A charge that ended, at full or in a pump session's tail, keeps the pumps off. 1 % down it is over.
+            if ((cell.phase == Cell::Full || supply.pump.tail) && f.battery.capacity + kBypassDelta <= endLevel(f))
+                cell.recharge(now);
             // qcom_battmgr_buck_tick under a user hold: regions and limits only.
             cell.temperature(sample.temp);
             cell.normalLimits(sample);
