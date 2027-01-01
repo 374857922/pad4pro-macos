@@ -12,6 +12,7 @@
     directory: "/Library/Application Support/onepluspad-2pro-macos",
     // In the repository.
     upgrade: { en: "docs/INSTALL.en.md#upgrade", "zh-Hans": "docs/INSTALL.md#升级", "zh-Hant": "docs/INSTALL.md#升级" },
+    links: [{ label: { en: "Xiaohongshu", "zh-Hans": "小红书", "zh-Hant": "小紅書" }, text: "@yzddmr6", url: "https://xhslink.cn/o/7ioJZ8wAado" }],
     // The image's LaunchAgent starts the app and upgrades replace it.
     manages_app: true,
   },
@@ -30,7 +31,7 @@
     gpu_irq: { sysctl: "machdep.sm8750_gpu_irq_active" },
     gpu_temp: { iokit: "Sm8750Thermal", key: "gpu-temp-deci-c", scale: 0.1 },
     skin_temp: { iokit: "Sm8750Thermal", key: "skin-mC", scale: 0.001 },
-    refresh_rate: { iokit: "Sm8750Dpu", key: "sm8750-dpu-refresh-hz" },
+    refresh_rate: { iokit: "Sm8750Dpu", key: "sm8750-dpu-refresh-mhz", scale: 0.001 },
     brightness: { iokit: "ErhaiBacklight", key: "IODisplayParameters/brightness" },
     // The Wi-Fi driver is an Ethernet controller to macOS; the USB network is the device-mode NCM function.
     network_classes: { Sm8750WifiEthernet: "wifi", Sm8750Wifi80211: "wifi", Sm8750UsbNet: "usb" },
@@ -91,9 +92,9 @@
       { id: "linux", label: "Ubuntu", present: "have-linux", symbol: "arrow.clockwise.circle" },
       { id: "android", label: "Android", present: "have-android", symbol: "power.circle" },
       { id: "fastboot", label: "Fastboot", symbol: "wrench.and.screwdriver" },
+      { id: "menu", label: { en: "Boot Menu", "zh-Hans": "启动菜单", "zh-Hant": "啟動選單" }, symbol: "list.bullet.rectangle" },
       // Requests boot-switch can make; named when pending.
       { id: "macos", label: "macOS", button: false },
-      { id: "menu", label: { en: "Boot Menu", "zh-Hans": "启动菜单", "zh-Hant": "啟動選單" }, button: false },
       { id: "update", label: { en: "Finish Update", "zh-Hans": "完成更新", "zh-Hant": "完成更新" }, button: false,
         update: {
           command: "/usr/local/bin/erhai-update", package: "/private/var/db/erhai-update", mirrors: "--relays",
