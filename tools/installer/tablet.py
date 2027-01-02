@@ -5,11 +5,12 @@ steps (main.Installer) over the local backend (transport.LocalSerial, LocalFastb
 differently:
 
 - the backup (GPT, A-slot boot, init_boot and vendor_boot) and the resume state live in EFI/erhai-installer/ on the ESP,
-  which stays when the new GPT has it in the same place; before a GPT that takes the only backup away, the original
-  boot_a goes back to its partition;
-- boot_a is not parked and nothing is trial-booted: the new boot_a is written last, sealed with the AVB boot version of
-  the boot_a ABL accepts now; a reset before then starts what boot_a held, and the installer, started again, carries
-  on from the state on the ESP;
+  which stays when the new GPT has it in the same place; before a GPT that takes the only backup away, Android's original
+  boot images go back to their partitions;
+- boot_a is not parked and nothing is trial-booted: the new boot_a is sealed with the AVB boot version of the boot_a ABL
+  accepts now. An installation writes it last; a reset before then starts what boot_a held, and the installer, started
+  again, carries on from the state on the ESP. An update writes it before the system and the ESP files change: a reset
+  after that starts the old ones with it, as a fall back to them does, and VERSION is still the old one;
 - the system disk is assembled in place in the macos partition, or for an update to another macOS beside the installed one, in
   blocks its container has free; the ESP files come from that assembly, and the ESP carries the installer and its boot menu
   entry.
@@ -25,23 +26,25 @@ import re
 import runpy
 import shlex
 import shutil
+import stat
 import tempfile
 import urllib.request
 import uuid
 
 import isc_volumes
 import main
+import build_volumes
 import macos_release
 import store_move
 import system_disk
 from layout import CFG, ESP_NAME, ESP_WRITE, LAYOUT_SYSTEMS, MACOS_NAME, NVRAM_NAME, TYPES, Partition, Table, commands, \
     LEAST_GIB, give_to_macos, mkfs_esp, need, plan, shares
 from sparse import zero_image
-from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, quote
+from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, cmdline_words, quote
 
 REPO = main.REPO
 DIR = 'EFI/erhai-installer'
-STATE = DIR + '/state.json'
+STATE = main.STATE
 WIFI = DIR + '/wifi.json'
 WIFI_MAX = 16
 BACKUP = DIR + '/backup'
@@ -51,7 +54,10 @@ LOG = DIR + '/install.log'
 # Not the /run/esp a host's tools/install mounts through installer-server in the same session.
 ESP_MOUNT = '/run/setup-esp'
 UPDATE_DOWNLOADS = '/run/erhai/update-downloads'
-# The installer environment the boot menu entry starts, in a directory of its own (env_directory).
+# The update package userland/erhai-update leaves on macOS's Data volume, mounted at DATA_MOUNT.
+PACKAGE = 'private/var/db/erhai-update'
+DATA_MOUNT = '/run/macos-data'
+# The installer environment the boot menu entry starts, in the active or fallback slot.
 ENV = ('Image', 'initramfs.img', 'erhai.dtb', 'cmdline')
 # Whatever an earlier installation left in RAM-only work that a resumed one still needs, kept beside the state.
 PACK = 'sensors/erhai-sensors.pack'
@@ -84,12 +90,25 @@ def recipe(region, user=DESKTOP['DEFAULT_USER'], password=DESKTOP['DEFAULT_PASSW
             f'language = "{language}"\nlocale = "{locale}"\ntime_zone = "{zone}"\n')
 
 
+def environment_id(version, cmdline):
+    """Match the full digest in the signed image against the environment running after reboot."""
+    digest = cmdline_words(cmdline).get('erhai.initrd_sha256', '')
+    need(re.fullmatch('[0-9a-f]{64}', digest), 'Invalid installer environment digest')
+    return version, digest
+
+
 def menu_entry(directory=DIR, *, previous=False):
     """The boot menu entry that starts the installer from the ESP."""
     ident, title = ('previous', 'Previous installer') if previous else ('installer', 'Install and update')
     return (f'\n[[entry]]\nid = "{ident}"\ntitle = "{title}"\ntype = "linux"\npath = "/{directory}/Image"\n'
             f'initrd = "/{directory}/initramfs.img"\ndtb = "/{directory}/erhai.dtb"\nargs_file = "/{directory}/cmdline"\n')
 
+
+
+def only_roots(path, kind):
+    """PATH is what KIND (stat.S_ISREG, S_ISDIR) says, not a link to one, and nobody but root can change it."""
+    info = path.lstat()
+    return kind(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
 
 
 def assets():
@@ -194,8 +213,9 @@ class Events:
 class TabletInstaller(main.Installer):
     def __init__(self, mode, layout=None, region=None, shell=None, fastboot=None, work=None, events=None,
                  assembly=None, board_toml=main.BOARD['TOML'], gop_toml=main.BOARD['GOP'], account=None,
-                 target_release=None, sizes=None):
-        """SIZES: the GiB of Android and Linux an installation makes, where they are not the default."""
+                 target_release=None, sizes=None, relays=(), first_relay=None):
+        """SIZES: the GiB of Android and Linux an installation makes, where they are not the default. RELAYS: those the user
+        allows for GitHub's files; FIRST_RELAY, the one to ask first."""
         need(mode in MODES, f'Unknown mode {mode}')
         shell = shell or LocalSerial()
         fastboot = fastboot or LocalFastboot(shell, CFG['disk'])
@@ -203,6 +223,7 @@ class TabletInstaller(main.Installer):
         self.region = region
         self.account = account or {}
         self.target_release = target_release
+        self.relays, self.first_relay, self.routes = relays, first_relay, None
         self.events = events or Events()
         self.assembly_module = assembly
         self.outputs = {}
@@ -441,6 +462,68 @@ class TabletInstaller(main.Installer):
         with self.path(self.fb.device(MACOS_NAME)).open('rb') as device:
             return system_disk.present_pages(device.read(system_disk.PAGE)) * system_disk.PAGE
 
+    @contextmanager
+    def macos_data(self):
+        """The Data volume of the installed macOS, read-only."""
+        assembly = self.assembly()
+        pages = system_disk.store_pages(self.table.part(MACOS_NAME).size)
+        first, size = system_disk.geometry(pages * system_disk.PAGE)[1]
+        device = assembly['loop'](self.path(self.macos_device()), (1 + system_disk.bitmap_blocks(pages)) * system_disk.PAGE + first,
+                                  size, read_only=True)
+        try:
+            self.channel.run(f'[ -d /sys/module/apfs ] || insmod {assembly["MODULE"]}; mkdir -p {DATA_MOUNT}; '
+                             f'mount -t apfs -o ro,vol={build_volumes.VOLUME["Data"]} {device} {DATA_MOUNT}')
+            try:
+                yield self.path(DATA_MOUNT)
+            finally:
+                self.channel.run(f'umount {DATA_MOUNT}')
+        finally:
+            assembly['detach'](device)
+
+    def verify_package(self, image, version):
+        import ota_auth
+        need(self.ota_board, 'This OTA channel is for OPD2409 only')
+        key = bytes.fromhex(json.loads(RELEASE.read_text()).get('ota_public_key') or '')
+        need(len(key) == 32 and any(key), 'OTA public key unavailable')
+        need(image.stat().st_size == int(self.fb.variable('partition-size:boot_a'), 16), 'Unexpected installer size')
+        with image.with_name(image.name + '.sig').open('rb') as signature:
+            ota_auth.verify(key, signature.read(65), version, main.digest(image))
+
+    def take_package(self):
+        """The update package on macOS's Data volume, copied to memory, where update() looks for its downloads: its version, its
+        installer.img, its signed environment ID and whether GitHub's files may come from RELAYS. Whatever is
+        wrong with it is an exception."""
+        assembly, cache = self.assembly(), self.path(UPDATE_DOWNLOADS)
+        prebuilt = runpy.run_path(str(REPO / 'tools/build-support/prebuilt.py'))
+        manifest, image, sums = (prebuilt[name] for name in ('MANIFEST_NAME', 'INSTALLER_NAME', 'SUMS_NAME'))
+        member, archives = assembly['update_files']()
+        places = dict.fromkeys((manifest, image, image + '.sig', sums, member['file'], 'relays'), cache) | dict.fromkeys(archives, cache / 'prebuilt')
+        shutil.rmtree(cache, ignore_errors=True)
+        (cache / 'prebuilt').mkdir(parents=True)
+        with self.macos_data() as directory:
+            for name in PACKAGE.split('/'):
+                directory /= name
+                need(only_roots(directory, stat.S_ISDIR), f'{name} on the way to the update package is not root\'s alone')
+            files = [path for path in directory.iterdir() if path.name in places]
+            for path in files:
+                need(only_roots(path, stat.S_ISREG), f'{path.name} of the update package is not root\'s alone')
+            for path in files:
+                shutil.copyfile(path, places[path.name] / path.name)
+        want = assembly['parse_sha256sums']((cache / sums).read_text())
+        for name in (manifest, image):
+            need(main.digest(cache / name) == want.get(name), f'{name} of the update package is damaged')
+        version = json.loads((cache / manifest).read_text())['version']
+        need(parse_version(version), f'The update package has no version: {version!r}')
+        self.verify_package(cache / image, version)
+        with (cache / image).open('rb') as stream:
+            words = stream.read(576)[64:].split(b'\0', 1)[0].decode()   # of an Android v2 boot image
+        return dict(version=version, image=cache / image, image_size=(cache / image).stat().st_size,
+                    environment=environment_id(version, words), relays=(cache / 'relays').is_file())
+
+    def update_held(self):
+        """Whether an update that keeps macOS has all its downloads."""
+        return self.assembly()['update_held'](self.path(UPDATE_DOWNLOADS))
+
     def modes(self, esp=None):
         esp = self.read_esp() if esp is None else esp
         installed = self.installed_layout()
@@ -562,6 +645,25 @@ class TabletInstaller(main.Installer):
                 shutil.copyfile(target / 'android' / (name + '.img'), current)
         return target, record
 
+    def own_env(self):
+        """The version and installer.img URL of the environment that runs, and its environment ID."""
+        own = json.loads(self.path('/etc/erhai-installer.json').read_text())
+        return own, environment_id(own['version'], self.path('/proc/cmdline').read_text())
+
+    def routed(self, url):
+        """The sources of URL, a file of a release, in the order to ask them, which is measured once."""
+        if not self.relays or not url.startswith('https://github.com/'):
+            return url
+        if self.routes is None:
+            image = (self.target_release or {}).get('image_url') or self.own_env()[0]['url']
+            self.routes = self.assembly()['routes'](image, self.relays, self.first_relay)
+        return [prefix + url for prefix in self.routes]
+
+    def release_assets(self):
+        """Where the assembly gets this release's archives."""
+        source = assets()
+        return self.routed(source) if source else None
+
     def fetch_env(self, table):
         """This release's installer environment in EFI/erhai-installer/, which the boot menu entry starts. It is fetched before
         the assembly, so that nothing after 13 GiB of downloads needs the network, and not when the ESP holds it."""
@@ -584,7 +686,7 @@ class TabletInstaller(main.Installer):
                 self.env_bytes = done
                 return self.events.transferred(name, done, None)   # its total comes with the assembly's
             image = module['download'](
-                json.loads(self.path('/etc/erhai-installer.json').read_text())['url'], env / 'installer.img',
+                self.routed(json.loads(self.path('/etc/erhai-installer.json').read_text())['url']), env / 'installer.img',
                 module['Progress'](arrived, 'download', int(self.fb.variable('partition-size:boot_a'), 16), self.events.transfer),
                 lambda part: self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(part)}'))
             for name in ENV:
@@ -638,7 +740,7 @@ class TabletInstaller(main.Installer):
 
     def update_installer(self):
         """Download a newer release's installer.img into RAM, verify against PREBUILT-SHA256SUMS, unpack with
-        erhai-self-image --any, and stage into EFI/erhai-installer/ on the ESP. Does not set a one-time boot."""
+        erhai-self-image --any, and stage into EFI/erhai-installer/ on the ESP. Only a desktop package requests a one-time continuation."""
         self.events.step('check')
         self.check_power()
         need(self.has_esp(), 'No macOS ESP on this tablet')
@@ -660,6 +762,21 @@ class TabletInstaller(main.Installer):
         total = self.target_release['image_size']
         need(total == int(self.fb.variable('partition-size:boot_a'), 16), 'Unexpected installer size')
         self.events.step('download')
+        if 'image' in self.target_release:
+            image = self.target_release['image']
+            self.verify_package(image, version)
+            staged = self.work / 'installer-env'
+            shutil.rmtree(staged, ignore_errors=True)
+            try:
+                self.channel.run(f'erhai-self-image {quote(staged)} --from {quote(image)} --any')
+                self.check_power()
+                self.events.step('boot')
+                with self.esp(write=True) as root:
+                    self.stage_env_files(root, staged)
+                self.channel.run('installer-device set-next-boot update')
+            finally:
+                shutil.rmtree(staged, ignore_errors=True)
+            return
         module = self.assembly()
         request = urllib.request.Request(self.target_release['sums_url'])
         with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
@@ -681,7 +798,7 @@ class TabletInstaller(main.Installer):
 
         try:
             image = module['download'](
-                self.target_release['image_url'], target_image,
+                self.routed(self.target_release['image_url']), target_image,
                 module['Progress'](self.events.transferred, 'download', total, self.events.transfer),
                 check_and_unpack, limit=total)
             Path(image).unlink(missing_ok=True)
@@ -775,7 +892,7 @@ class TabletInstaller(main.Installer):
             if f'assemble:{MACOS_NAME}' in self.state['completed'] and 'files:macos_esp' not in self.state['completed']:
                 self.state['completed'] = [k for k in self.state['completed'] if k != f'assemble:{MACOS_NAME}']
             new = self.table
-            cmd, stays, returns = None, True, False
+            cmd, stays, returns = None, True, []
             # This may be another version's environment than the one that stopped.
             self.state['completed'] = [key for key in self.state['completed'] if key != 'environment:macos_esp']
             if 'files:macos_esp' not in self.state['completed'] or self.state['region'] != self.region or \
@@ -801,10 +918,9 @@ class TabletInstaller(main.Installer):
             record = self.prepare_backup(esp)
             if 'android' in LAYOUT_SYSTEMS[self.args.layout] and record['android_source']:
                 self.check_aux_boot(record['current'], record)
-            # Only restore-android writes init_boot_a and vendor_boot_a: where they are not the original ones either, boot_a alone
-            # is no way back to Android.
-            changed = [name for name in main.TRIPLET if record['android'].get(name, record['current'][name]) != record['current'][name]]
-            returns = changed == ['boot_a'] and not (stays and esp.get('android'))
+            returns = [] if stays and esp.get('android') else [
+                name for name in ('init_boot_a', 'vendor_boot_a', 'boot_a')
+                if record['android'].get(name, record['current'][name]) != record['current'][name]]
             self.state = dict(mode=self.mode, serial=self.args.serial, layout=self.args.layout, region=self.region,
                               account=bool(self.account), table=asdict(new), completed=[], esp=False, keep_android_linux=keep,
                               debug_channel=bool(esp.get('debug')))
@@ -834,11 +950,13 @@ class TabletInstaller(main.Installer):
         self.finish()
 
     def repartition(self, original, new, cmd, returns):
-        """The GPT. With RETURNS, the original boot_a is only on what that takes away: it goes back to its partition first,
-        where the next start finds it if this one stops before the new ESP holds it."""
+        """The GPT. Android's original images of the partitions RETURNS are only on what that takes away: they go back first, where
+        the next start finds them if this one stops before the new ESP holds them; boot_a, which may start the boot menu, last, and
+        vendor_boot_a after init_boot_a, which original_android() has nothing to check against."""
         if returns:
             self.unchanged(original)
-            self.fb.flash('boot_a', self.work / 'backup/android/boot_a.img')
+        for name in returns:
+            self.fb.flash(name, self.work / f'backup/android/{name}.img')
         self.write_table(original, new, cmd)
 
     def format_esp(self, table, stays, keep):
@@ -880,7 +998,7 @@ class TabletInstaller(main.Installer):
             self.assembled = self.assembly()['assemble'](
                 device=CFG['disk'] + str(table.part(MACOS_NAME).number), layout=self.args.layout, recipe=recipe_path,
                 downloads=self.downloads(), progress=self.transferred, out=self.work / 'out',
-                model=self.model['name'], product=self.product or self.model['product'], prebuilt_source=assets(), transfer=self.events.transfer)
+                model=self.model['name'], product=self.product or self.model['product'], prebuilt_source=self.release_assets(), transfer=self.events.transfer)
         finally:
             recipe_path.unlink(missing_ok=True)
         print('Assembly: ' + json.dumps(self.assembled.get('stats')), flush=True)
@@ -948,10 +1066,7 @@ class TabletInstaller(main.Installer):
             self.channel.run('installer-device set-next-boot ' + self.args.next_boot)
 
     def finish(self):
-        # Before the state goes: a stop in between resumes here.
-        self.mark_boot()
-        with self.esp(write=True) as root:
-            (root / STATE).unlink(missing_ok=True)
+        self.complete()
         print('Installation written; boot_a written last and read back.', flush=True)
         self.fb.run('reboot')
 
@@ -1020,6 +1135,7 @@ class TabletInstaller(main.Installer):
         with self.esp(write=True) as root:
             self.keep_bootloader(root)
         super().update()
+        self.channel.run('installer-device set-next-boot macos')   # whichever system is the default
         shutil.rmtree(self.path(UPDATE_DOWNLOADS), ignore_errors=True)
 
     def downloads(self):
@@ -1039,7 +1155,7 @@ class TabletInstaller(main.Installer):
         with self.esp() as root:
             return self.assembly()['update'](
                 esp=root, layout=self.args.layout, downloads=cache, progress=self.transferred,
-                out=self.work / 'out', model=self.model['name'], product=self.product_from(root), prebuilt_source=assets(), transfer=self.events.transfer)['files']
+                out=self.work / 'out', model=self.model['name'], product=self.product_from(root), prebuilt_source=self.release_assets(), transfer=self.events.transfer)['files']
 
     def assemble_beside(self, place):
         """This version's macOS assembled in PLACE, for the region the installation has, and the files that go with it."""
@@ -1053,7 +1169,7 @@ class TabletInstaller(main.Installer):
         result = assembly['assemble_beside'](
             device=self.macos_device(), place=place, layout=self.args.layout, recipe=region if region.is_file() else None,
             downloads=self.downloads(), progress=self.transferred, out=self.work / 'out',
-            model=self.model['name'], product=product, prebuilt_source=assets(), transfer=self.events.transfer)
+            model=self.model['name'], product=product, prebuilt_source=self.release_assets(), transfer=self.events.transfer)
         print('Assembly: ' + json.dumps(result['stats']), flush=True)
         self.beside = result['layout'], place['disk']
         return dict(result['files'], **{role: result['esp'] / rel for role, rel, _ in main.ESP_FILES
@@ -1093,18 +1209,17 @@ class TabletInstaller(main.Installer):
         if 'pages' in steps:
             self.events.step('boot')
 
-    def update_boot(self, boot_target, backup, backed_up, replaced, esp_device):
+    def write_boot_first(self, boot_target, backup):
         """boot_a re-hooked for this release, sealed with the boot version of the boot_a it replaces; on a failed write,
-        boot_a as it was, and the ESP files unless the system they go with was REPLACED."""
+        boot_a as it was."""
         sealed = runpy.run_path(str(main.HOOK_TOOL))['seal_boot_version'](
             boot_target, backup / 'boot_a.img', main.AVBTOOL, self.work / 'boot-sealed.img')
         try:
             self.fb.flash('boot_a', sealed)
         except (ValueError, OSError):
-            if backed_up and not replaced:
-                self.install_files(backed_up, esp_device)
             self.fb.flash('boot_a', backup / 'boot_a.img')
             raise
+        return True
 
     def resize(self):
         """Give macOS, its data kept, the space the sizes chosen take from Linux or Android (store_move.py): everything is written

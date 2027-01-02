@@ -22,7 +22,9 @@ from contextlib import contextmanager, nullcontext
 import ctypes
 import errno
 import fcntl
+import functools
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -66,6 +68,12 @@ MARKER = 'scratch.json'   # in the scratch filesystem: the geometry and macOS bu
 # Each read reports progress: at 25 KB/s (#428) 256 KiB takes about 10 s, setup_server's rate window.
 READ = 256 << 10
 CONNECTIONS, PIECE = 8, 4 * MIB   # of a release's file: in some networks each connection to GitHub is slow, and only that (#681)
+GITHUB = 'https://github.com/'
+# Relays of GitHub's files that others run: a relay's address, then the file's. They are asked only when the user allows it, and what
+# they bring is held to the digests that GitHub or this environment gives.
+RELAYS = ('https://gh-proxy.com/', 'https://ghproxy.net/', 'https://gh-proxy.org/')
+SAMPLE, SAMPLE_SECONDS = 1 * MIB, 6
+STALL, PATIENCE = 30, 120   # seconds without a byte: with another source to turn to, and without
 PREBUILT_BYTES = 18 * MIB   # v1.1.0's four archives and krunkit: 18.6 MB. The environment has their digests, not their sizes
 BLKZEROOUT = 0x127f
 PUNCH_HOLE = 0x01 | 0x02   # FALLOC_FL_KEEP_SIZE | FALLOC_FL_PUNCH_HOLE
@@ -173,10 +181,41 @@ def mount_scratch(device, directory, key):
     return 'new'
 
 
-def _get(url, destination, progress, sha256=None):
-    """URL (or a local path) into DESTINATION, checked against SHA256."""
+def routes(url, relays, first=None):
+    """URL as GitHub has it and through each of RELAYS, the fastest now in front and those that bring nothing left out; FIRST, one
+    of RELAYS, leads while it answers."""
+    if not relays or not url.startswith(GITHUB):
+        return ['']
+    brought = {}
+
+    def sample(prefix):
+        began = time.monotonic()
+        request = urllib.request.Request(prefix + url, headers={'Range': f'bytes=0-{SAMPLE - 1}'})
+        try:
+            with urllib.request.urlopen(request, timeout=SAMPLE_SECONDS) as stream:
+                size = 0
+                while stream.status == 206 and time.monotonic() - began < SAMPLE_SECONDS and (block := stream.read1(READ)):
+                    size += len(block)
+                    brought[prefix] = size / (time.monotonic() - began)
+        except (OSError, http.client.HTTPException) as error:
+            print(f'{prefix or GITHUB}: {error}', flush=True)
+    samples = [threading.Thread(target=sample, args=(prefix,), daemon=True) for prefix in ('', *relays)]
+    for thread in samples:
+        thread.start()
+    until = time.monotonic() + 2 * SAMPLE_SECONDS
+    for thread in samples:
+        thread.join(max(0, until - time.monotonic()))
+    rates = dict(brought)
+    print('Download sources: ' + (', '.join(f'{p or GITHUB} {r / 1e3:.0f} KB/s' for p, r in rates.items()) or 'none answers'),
+          flush=True)
+    return sorted(rates, key=lambda prefix: (prefix != first, -rates[prefix])) or ['']
+
+
+def _get(urls, destination, progress, sha256=None):
+    """The file at URLS, sources of the same one, or at a local path, into DESTINATION, checked against SHA256."""
+    url = urls[0] if isinstance(urls, list) else urls
     if re.match(r'https?://', str(url)):
-        return download(url, destination, progress, lambda part: _check(url, part, sha256))
+        return download(urls, destination, progress, lambda part: _check(url, part, sha256))
     with open(url, 'rb') as stream, open(destination, 'wb') as out:
         while block := stream.read(READ):
             out.write(block)
@@ -192,11 +231,12 @@ def _check(url, path, sha256):
 
 
 class Piece(threading.Thread):
-    """URL's bytes from START, over a connection of its own. What a lost connection brought is kept."""
+    """URL's bytes from START, over a connection of its own. What a lost connection brought is kept. PERSISTENT calls again what
+    the network failed, and TIMEOUT is how long it may bring nothing."""
 
-    def __init__(self, url, start, persistent, progress, limit):
+    def __init__(self, url, start, persistent, progress, limit, timeout):
         super().__init__(daemon=True)
-        self.url, self.first, self.persistent = str(url), start, persistent
+        self.url, self.first, self.persistent, self.timeout = str(url), start, persistent, timeout
         self.stopped = False
         self.data, self.error = bytearray(), None
         self.end = self.size = None   # of this piece and of the file, once the server has answered
@@ -210,9 +250,9 @@ class Piece(threading.Thread):
         at = self.first + len(self.data)
         request = urllib.request.Request(self.url, headers={'Range': f'bytes={at}-{self.first + PIECE - 1}'})
         try:
-            stream = urllib.request.urlopen(request, timeout=120)
+            stream = urllib.request.urlopen(request, timeout=self.timeout)
         except urllib.error.HTTPError as error:
-            if error.code != 416:
+            if error.code != 416 or not at:
                 raise
             self.end = self.size = at   # nothing after what is here
             return
@@ -238,7 +278,9 @@ class Piece(threading.Thread):
                 raise OSError(f'unexpected download status {stream.status}')
             if self.limit is not None and self.size is not None and self.size > self.limit:
                 raise ValueError('Download exceeds the target partition size')
+            empty = not self.size
             while block := stream.read1(min(skip, READ) or READ):
+                empty = False
                 if self.stopped:
                     return
                 self.progress.checkpoint()
@@ -251,6 +293,8 @@ class Piece(threading.Thread):
                     if end is not None and at > end:
                         raise OSError('response exceeds the declared byte range')
                     self.data += block
+        if empty:   # what a gateway may answer in the server's place (#1270)
+            raise ConnectionError(f'an empty answer (HTTP {stream.status})')
         if self.end is not None and self.first + len(self.data) < self.end:
             raise ConnectionError(f'the connection closed after {self.first + len(self.data)} of {self.size} bytes')
 
@@ -270,18 +314,31 @@ class Piece(threading.Thread):
 
 def download(url, destination, progress, check, *, limit=None):
     with progress.active(Path(destination).name):
-        return _download(url, destination, progress, check, limit)
+        return _sources(url, destination, progress, check, limit)
 
 
-def _download(url, destination, progress, check, limit=None):
+def _sources(urls, destination, progress, check, limit):
+    """The file at URLS (one, or a list of its sources) into DESTINATION, from the first source that brings what CHECK accepts."""
+    *others, last = urls if isinstance(urls, list) else [urls]
+    for url in others:
+        try:
+            return _download(url, destination, progress, check, 1, STALL, limit)
+        except InterruptedError:   # the user's doing, not the source's
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f'{url}: {error}; on to the next source', flush=True)
+    return _download(last, destination, progress, check, None, PATIENCE, limit)
+
+
+def _download(url, destination, progress, check, tries, timeout, limit):
     """URL into DESTINATION once CHECK(file) raises nothing. It arrives in DESTINATION.part, in order, which a failed attempt or a
     reset leaves for the next request to take up. A part that was taken up and fails CHECK is another file's: it is fetched
     once more, whole."""
     destination = Path(destination)
     part = destination.with_name(destination.name + '.part')
-    persistent = _fetch_inputs()['apple_aea'].persistent
+    persistent = functools.partial(_fetch_inputs()['apple_aea'].persistent, tries=tries)
     start = done = part.stat().st_size if part.is_file() else 0   # DONE: what the part holds
-    told, pieces = 0, [Piece(url, start, persistent, progress, limit)]
+    told, pieces = 0, [Piece(url, start, persistent, progress, limit, timeout)]
     with open(part, 'ab', buffering=0) as out:
         while pieces:
             first = pieces[0]
@@ -305,11 +362,12 @@ def _download(url, destination, progress, check, limit=None):
                 raise
             told = arrived
             while (last := pieces[-1]).end is not None and last.end < last.size and len(pieces) < CONNECTIONS:
-                pieces.append(Piece(url, last.end, persistent, progress, limit))
+                pieces.append(Piece(url, last.end, persistent, progress, limit, timeout))
             if waiting:
                 continue
             progress.checkpoint()
             if error := first.error:
+                progress.add(-told)   # the next source counts what the part holds itself
                 if not isinstance(error, OSError):
                     raise error
                 raise OSError(f'{destination.name}: the download keeps failing ({error}); check the network and try again, it '
@@ -322,7 +380,7 @@ def _download(url, destination, progress, check, limit=None):
         progress.add(-done)
         if not start:
             raise
-        return _download(url, destination, progress, check, limit)
+        return _download(url, destination, progress, check, tries, timeout, limit)
     os.replace(part, destination)
     return destination
 
@@ -344,8 +402,9 @@ def parse_sha256sums(text):
 
 
 def prebuilt(source, sums, cache, output, progress=None):
-    """The release's prebuilt archives from SOURCE (a release download URL or a directory), checked against SUMS (the
-    installation environment's list), unpacked into OUTPUT as tools/build's hydrate leaves them."""
+    """The release's prebuilt archives from SOURCE (a release download URL, a list of its routes or a directory), checked against
+    SUMS (the installation environment's list), unpacked into OUTPUT as tools/build's hydrate leaves them."""
+    bases = source if isinstance(source, list) else [source]
     module = runpy.run_path(str(SUPPORT / 'prebuilt.py'))
     want = parse_sha256sums(Path(sums).read_text())
     names = list(module['ARCHIVE_NAMES'].values())
@@ -353,7 +412,7 @@ def prebuilt(source, sums, cache, output, progress=None):
         raise ValueError(f'{sums} lists no {", ".join(missing)}')
     sizes = {}
     for name in names:
-        local = Path(source) / name
+        local = Path(bases[0]) / name
         sizes[name] = local.stat().st_size if local.is_file() else None
     progress = progress or Progress(None, 'download', sum(s or 0 for s in sizes.values()))
     cache.mkdir(parents=True, exist_ok=True)
@@ -361,8 +420,8 @@ def prebuilt(source, sums, cache, output, progress=None):
         if _have(cache / name, None, want[name]):
             progress.add((cache / name).stat().st_size)
             continue
-        url = f'{str(source).rstrip("/")}/{name}' if re.match(r'https?://', str(source)) else Path(source) / name
-        _get(url, cache / name, progress, want[name])
+        urls = [f'{base.rstrip("/")}/{name}' for base in bases] if re.match(r'https?://', str(bases[0])) else Path(source) / name
+        _get(urls, cache / name, progress, want[name])
     module['unpack'](cache, output)
     return output
 
@@ -609,7 +668,7 @@ def make_system(disk, size, grown, logical, layout, recipe, downloads, progress,
     source = prebuilt_source or f'{runpy.run_path(str(SUPPORT / "prebuilt.py"))["DEFAULT_RELEASE_BASE"]}/v{version}'
     ipsw, members = apple_members(build['PIN']['desktop_collection']['build'])
     prebuilt_bytes = sum((Path(source) / n).stat().st_size for n in runpy.run_path(str(SUPPORT / 'prebuilt.py'))
-                         ['ARCHIVE_NAMES'].values()) if Path(str(source)).is_dir() else PREBUILT_BYTES
+                         ['ARCHIVE_NAMES'].values()) if not isinstance(source, list) and Path(str(source)).is_dir() else PREBUILT_BYTES
     fetched = Progress(progress, 'download', prebuilt_bytes + sum(m['compressed'] for m in members.values()), transfer)
     prebuilt(source, sums, downloads / 'prebuilt', output, fetched)
     runpy.run_path(str(SUPPORT / 'wifi.py'))['place_firmware'](output / 'wifi/install', model)
@@ -779,10 +838,23 @@ def assemble_beside(device, place, layout, recipe, downloads, progress=None, *, 
     return dict(esp=esp, files=files, version=record, stats=stats, layout=made)
 
 
+def update_files():
+    """What update() downloads: the kernel collection's member, and the archives' names."""
+    return apple_members(_build()['PIN']['desktop_collection']['build'])[1]['KernelCache'], \
+        list(runpy.run_path(str(SUPPORT / 'prebuilt.py'))['ARCHIVE_NAMES'].values())
+
+
 def update_bytes():
-    """What update() downloads."""
-    _, members = apple_members(_build()['PIN']['desktop_collection']['build'])
-    return PREBUILT_BYTES + members['KernelCache']['compressed']
+    return PREBUILT_BYTES + update_files()[0]['compressed']
+
+
+def update_held(downloads, sums=SUMS):
+    """Whether DOWNLOADS holds all that update() downloads."""
+    member, archives = update_files()
+    if not _have(Path(downloads) / member['file'], member['bytes'], member['sha256']):
+        return False
+    want = parse_sha256sums(Path(sums).read_text())
+    return all(_have(Path(downloads) / 'prebuilt' / name, None, want.get(name)) for name in archives)
 
 
 def update(esp, layout, downloads, progress=None, *, product, out=None, model=None, prebuilt_source=None, sums=SUMS,

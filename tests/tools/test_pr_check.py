@@ -786,8 +786,14 @@ class PrCheckTests(unittest.TestCase):
                                                   encoding='utf-8')
                 run_git(repo, 'add', '.')
                 run_git(repo, 'commit', '-q', '-m', f'drivers: value {n}')
-            self.assertIn('(3 host test runs)', self.run_check(repo, '--base', 'main').stdout)
-            res = self.run_check(repo, '--base', 'main', '--release')
+            env = {**os.environ, 'XDG_CACHE_HOME': str(Path(tmp) / 'cache')}
+            self.assertIn('(3 host test runs)', self.run_check(repo, '--base', 'main', env=env).stdout)
+            # What passed is not run again until its files change; a release runs it all the same.
+            self.assertIn('(0 host test runs)', self.run_check(repo, '--base', 'main', env=env).stdout)
+            (repo / 'drivers/a.c').write_text('// SPDX-License-Identifier: BSD-2-Clause-Patent\nint b;\n', encoding='utf-8')
+            run_git(repo, 'commit', '-q', '-am', 'drivers: another name')
+            self.assertIn('(1 host test runs)', self.run_check(repo, '--base', 'main', env=env).stdout)
+            res = self.run_check(repo, '--base', 'main', '--release', env=env)
             self.assertIn('(1 host test runs)', res.stdout)
             self.assertRegex(res.stdout, r'NOTE tests slowest: touched \d+ s')
             (repo / 'drivers/README.md').write_text('<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->\n# Drivers\n',

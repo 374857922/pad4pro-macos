@@ -198,7 +198,8 @@ struct Board {
   bool titanStuck = false, rearAbsent = false, frontAbsent = false, sdaStuck = false, pllNoLock = false;
   bool requireMxc = false, mxcVoted = false;   // CAMCC stalls without MXC (the tablet's case is unknown: the strict model)
   uint16_t rearId = 0xc658, frontId = 0xd154;
-  int vrmFail = -1, wrongMv = -1;
+  int vrmFail = -1, wrongMv = -1, slowOff = -1;   // slowOff: this rail still reads as on right after its vote is withdrawn
+  bool lagging = false;
   uint16_t wrongMvValue = 0;
   bool rearReleased = false, smmuHeld = false;
   std::map<unsigned,uint8_t> resetRegs;
@@ -1129,6 +1130,7 @@ struct Board {
       if (cmds[i].reg == kVrmEnable) {
         const bool was = l.en & 0x80;
         l.en = cmds[i].value ? 0x80 : 0;
+        if (int(rail) == slowOff) lagging = !cmds[i].value;
         if (!was && cmds[i].value) {
           if (rail == kRailRearLens) {
             lens.railAt = now;
@@ -1402,6 +1404,7 @@ struct TestOps {
     r.mv = uint16_t(vs[0] | vs[1] << 8);
     r.mode = me[0];
     r.en = me[1];
+    if (int(rail) == b.slowOff && b.lagging) { r.en = 0x80; b.lagging = false; }
     r.read = true;
     return 0;
   }
@@ -1506,7 +1509,7 @@ static void testBoard() {
   CHECK(r.b.stores==before && survey.mclk.read); verify(r.b);
 }
 static bool sensorRailsOff(const Board &b) {
-  for (unsigned i=0;i<kRailCount;++i) if (!kRails[i].phy && b.railOn(i)) return false;
+  for (unsigned i=0;i<kRailCount;++i) if (!sharedRail(i) && b.railOn(i)) return false;
   return true;
 }
 static bool phyRailsOn(const Board &b, const Sensor &s) { return b.railOn(s.phyRails[0]) && b.railOn(s.phyRails[1]); }
@@ -1897,6 +1900,20 @@ static void testLens() {
     CHECK(!l.r.b.railOn(kRailRearLens));
     verify(l.r.b);
   }
+  for (const auto &[mv, works] : {std::pair{2960, true}, {3008, true}, {3100, false}}) {   // another voter holds the supply above the request
+    LiveRun l(false);
+    l.r.b.wrongMv = kRailRearLens;
+    l.r.b.wrongMvValue = uint16_t(mv);
+    const auto &res = l.run();
+    CHECK(res.ok && l.r.ops.liveFrames == 8 && l.r.ops.lensReady == std::vector<bool>{works} && !l.r.b.railOn(kRailRearLens));
+    verify(l.r.b);
+  }
+  for (const auto &[mv, works] : {std::pair{2960, true}, {3100, false}}) {   // and has it on before the camera
+    LiveRun l(false);
+    l.r.b.ldo[kRailRearLens].en = 0x80;
+    l.r.b.ldo[kRailRearLens].mv = uint16_t(mv);
+    CHECK(l.run().ok && l.r.ops.lensReady == std::vector<bool>{works} && l.r.b.railOn(kRailRearLens));
+  }
   {   // the front camera has none
     LiveRun l(true);
     l.r.ops.lensAt = {{1, 400}};
@@ -2240,6 +2257,76 @@ static void testCciWaitPastErrors() {
   CHECK(fr.clearedRstDone);
 }
 
+static void testCciResetTimeoutReinitialises() {
+  struct FakeCci {
+    uint32_t irq = 0;
+    bool dropM1Reset = true;
+    unsigned fullResets = 0, irqMaskWrites = 0, timingWrites = 0;
+    bool sawM1Reset = false;
+    uint32_t lastScl = 0;
+    static uint32_t rd(void *c, uint32_t off) {
+      auto *f = static_cast<FakeCci *>(c);
+      if (off == kCciHwVersion) return 0x10020000u;
+      if (off == kCciIrqStatus) return f->irq;
+      return 0;
+    }
+    static void wr(void *c, uint32_t off, uint32_t v, const char *) {
+      auto *f = static_cast<FakeCci *>(c);
+      if (off == kCciIrqMask) {
+        ++f->irqMaskWrites;
+      } else if (off == cciSclCtl(kCciMaster)) {
+        ++f->timingWrites;
+        f->lastScl = v;
+      } else if (off == kCciIrqClear) {
+        f->irq &= ~v;
+      } else if (off == kCciHaltReq) {
+        f->irq |= cciHaltAck(kCciMaster);
+      } else if (off == kCciResetCmd) {
+        if (v == kCciResetM1) {
+          f->sawM1Reset = true;
+          if (!f->dropM1Reset) f->irq |= kCciRstDone;
+        } else if (v == kCciResetAll) {
+          ++f->fullResets;
+          f->irq |= kCciRstDone;
+        }
+      } else if (off == kCciQueueStart) {
+        f->irq |= cciQReport(kCciMaster, 0);
+      }
+    }
+    static void udelay(void *, unsigned) {}
+  };
+  FakeCci f;
+  CciMaster cci(CciIo{&f, FakeCci::rd, FakeCci::wr, FakeCci::udelay});
+  CciTiming t{};
+  t.thigh = 0x12;
+  t.tlow = 0x34;
+  CHECK(cci.init(t) == CciResult::ok);
+  CHECK(f.fullResets == 1 && f.irqMaskWrites == 1 && f.timingWrites == 1);
+  // Force a queue NACK followed by a timed-out master-1 reset: recover() must re-run init(timing_) and keep ready=true.
+  f.irq = cciNack(kCciMaster, 0);
+  uint8_t val[3] = {0x00, 0x01, 0x5a};
+  CHECK(cci.write(0x36, val, 3) == CciResult::nack);
+  CHECK(f.sawM1Reset);
+  CHECK(f.fullResets == 2 && f.irqMaskWrites == 2 && f.timingWrites == 2);
+  CHECK(f.lastScl == ((uint32_t(t.thigh) << 16) | t.tlow));
+  CHECK(cci.ready);
+  // Subsequent transfer succeeds without reopening CCI.
+  f.irq = 0;
+  CHECK(cci.write(0x36, val, 3) == CciResult::ok);
+}
+
+// A regulator that is read before it has followed the withdrawn vote leaves the camera usable.
+static void testRailsThatFollowLate() {
+  for (const Sensor &sensor : kSensors) for (int rail : sensor.supply) {
+    if (sharedRail(unsigned(rail))) continue;
+    LiveRun l(&sensor == &kSensors[1]);
+    l.r.b.slowOff = rail;
+    const auto &res = l.run();
+    dumpOnFailure(l, res, "RailsThatFollowLate");
+    CHECK(res.ok && res.cleanOff && !l.r.b.lagging && sensorRailsOff(l.r.b));
+  }
+}
+
 static void testRearEvenExposureCeiling() {
   LiveRun l(false);
   l.opt.ae = true;
@@ -2268,9 +2355,11 @@ int main() {
   testPairLayout(); testLiveTargets(); testLens();
   testPllStandbyReopen();
   testAntiBanding();
+  testRailsThatFollowLate();
   testRearEvenExposureCeiling();
   testSmmuL3ScatterGatherAndLifecycle();
   testCciWaitPastErrors();
+  testCciResetTimeoutReinitialises();
   printf("camera_host: %s (%d failures)\n",failures ? "FAILED":"L1-L4, failure cleanup, UserClient leases, L3 SMMU and alternating live targets passed",failures);
   return failures ? 1:0;
 }

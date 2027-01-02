@@ -1,21 +1,24 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+
+> Desktop OTA requires matching 1.3+ builds of this fork’s menu, installer and desktop. For older systems use the signed installer first.
+
 <div align="center">
 
 # Native macOS on OPPO Pad 4 Pro (OPD2409)
 
-**OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`) adaptation branch based on upstream `v1.2.0`**
+**OPPO Pad 4 Pro (`OPD2409` / `OP615CL1`, Project ID `24924`) adaptation branch based on upstream `v1.3.0`**
 
-[![base](https://img.shields.io/badge/base-v1.2.0-brightgreen)](CHANGELOG.en.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
+[![base](https://img.shields.io/badge/base-v1.3.0-brightgreen)](CHANGELOG.en.md) ![board](https://img.shields.io/badge/board-OPD2409%20(24924)-blue) ![macOS](https://img.shields.io/badge/macOS-27.3.1%20(26C91)-lightgrey) [![license](https://img.shields.io/badge/license-BSD--2--Clause--Patent-blue)](LICENSES/)
 
 [Upstream `v1.0.0`](#upstream-v100-official-release) · [On-Tablet Upgrade](#recommended-on-tablet-upgrade-to-v110-no-build-required) · [Computer Upgrade](#fallback-computer-assisted-upgrade) · [Hardware Verification](#hardware-verification-status) · [Repo Additions](#opd2409-additions-kept-here) · [Docs](#documentation) · [简体中文](README.md)
 
 </div>
 
-> **DP branch** (`integration/oppo-dp`) includes OPPO revision `53c69bed` and upstream `v1.2.0`. The upgrade reports and prebuilt packages below are upstream's. Use matching [builds from this fork](docs/BUILD.en.md) for its USB-C display changes, double-tap wake, and signed GitHub or LAN installer updates. Back up your data and keep the previous installer.
+> **DP branch** (`integration/oppo-dp`) includes OPPO revision `53c69bed` and upstream `v1.3.0`. The upgrade reports and prebuilt packages below are upstream's. Use matching [builds from this fork](docs/BUILD.en.md) for its USB-C display changes, double-tap wake, and signed GitHub or LAN installer updates. Back up your data and keep the previous installer.
 >
 > Use `erhai-wake` or `sysctl machdep.erhai_touch_double_tap_wake` for screen-off and deep sleep gestures. Closing the lid disables gesture wake. Test both cable orientations, hotplug, sleep, audio and powered docks.
 >
-> This branch now includes upstream `dev` (`ede33955`). TurnipMetal `13d1782c` already fixes shader stage tracking. The [old test patch](tests/turnipmetal/retain-stages.patch) is only for reproducing 1.0.0 tests.
+> This branch now includes upstream `dev` (`9a7f8d0d`). TurnipMetal `59a4371f` already fixes shader stage tracking. The [old test patch](tests/turnipmetal/retain-stages.patch) is only for reproducing 1.0.0 tests.
 >
 > DP users should use [this fork’s releases](https://github.com/374857922/pad4pro-macos/releases) or select “Include beta” in the installer. The v1.1.0 instructions below describe the upstream release. The new resize feature is in source only on this branch. Taking space from Android erases Android user data.
 
